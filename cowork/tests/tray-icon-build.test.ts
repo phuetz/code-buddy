@@ -1,5 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -24,6 +25,24 @@ describe('tray icon build helper', () => {
 
     expect(winSection).toContain('resources/tray-icon.ico');
     expect(winSection).not.toContain('resources/tray-icon.png');
+  });
+
+  it('ships the macOS menu bar icon and refuses to package without it', () => {
+    const macSection = fs.readFileSync(builderConfigPath, 'utf8').split('\nmac:')[1] ?? '';
+    for (const [name, size] of [['tray-iconTemplate.png', 22], ['tray-iconTemplate@2x.png', 44]] as const) {
+      const file = path.resolve(process.cwd(), 'resources', name);
+      const png = fs.readFileSync(file);
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([size, size]);
+      expect(macSection).toContain(`resources/${name}`);
+      // The general *.png rule had kept it out of the repository, hence out of the package.
+      // 1 means « not ignored »; 128 means that Git failed. --no-index: a tracked file is never reported otherwise.
+      expect(spawnSync('git', ['check-ignore', '--no-index', '-q', file]).status).toBe(1);
+    }
+    const { buildCheckList } = createRequire(import.meta.url)('../scripts/pre-build-check.js');
+    for (const name of ['tray-iconTemplate.png', 'tray-iconTemplate@2x.png']) {
+      expect(buildCheckList('darwin', 'arm64')).toContainEqual(
+        expect.objectContaining({ relPath: `resources/${name}`, type: 'file', severity: 'fatal' }));
+    }
   });
 
   it('packages built-in skills only when they actually ship in the repo', () => {

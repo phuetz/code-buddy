@@ -24,7 +24,6 @@ exécution des tests d'intégration IA interrompue par timeout.
 
 Attendu : Execution des tests d'integration du fournisseur d'IA
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/ai-test/terminal.txt)
 
 ## Invocation prévue
 

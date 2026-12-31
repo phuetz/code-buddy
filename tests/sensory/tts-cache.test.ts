@@ -124,4 +124,51 @@ describe('TtsCache — reuse repeated syntheses + count usage', () => {
     };
     expect(Object.values(afterFlush.entries)[0]!.hits).toBe(3);
   });
+
+  // La langue d'environnement n'entre pas dans l'identité : v2 ne la reçoit
+  // pas, la clé de cache n'en porte donc pas, et l'entrée publiée non plus.
+  it.each([
+    ['sans variable d’environnement', undefined, undefined],
+    ['avec modèle v2 et langue fr dans l’environnement', 'eleven_multilingual_v2', 'fr'],
+  ])('publie la voix réelle et le modèle, pas la clé de cache entière (%s)', async (_label, envModel, envLanguage) => {
+    const library = await mkdtemp(path.join(os.tmpdir(), 'ttslib-'));
+    const previous = {
+      dir: process.env.CODEBUDDY_TTS_LIBRARY_DIR,
+      publish: process.env.CODEBUDDY_TTS_LIBRARY_PUBLISH,
+      model: process.env.CODEBUDDY_ELEVENLABS_MODEL,
+      language: process.env.CODEBUDDY_ELEVENLABS_LANGUAGE,
+    };
+    process.env.CODEBUDDY_TTS_LIBRARY_DIR = library;
+    delete process.env.CODEBUDDY_TTS_LIBRARY_PUBLISH;
+    if (envModel) process.env.CODEBUDDY_ELEVENLABS_MODEL = envModel;
+    else delete process.env.CODEBUDDY_ELEVENLABS_MODEL;
+    if (envLanguage) process.env.CODEBUDDY_ELEVENLABS_LANGUAGE = envLanguage;
+    else delete process.env.CODEBUDDY_ELEVENLABS_LANGUAGE;
+    try {
+      cache().store(
+        'Bonjour.',
+        'elevenlabs:abc:model=eleven_multilingual_v2:format=pcm_24000',
+        src,
+      );
+      await import('../../src/sensory/elevenlabs-library.js');
+      await new Promise((resolve) => setImmediate(resolve));
+      const index = JSON.parse(readFileSync(path.join(library, 'index.json'), 'utf8')) as {
+        entries: { voice?: string; model?: string; language?: string }[];
+      };
+      expect(index.entries).toHaveLength(1);
+      expect(index.entries[0]?.voice).toBe('elevenlabs:abc');
+      expect(index.entries[0]?.model).toBe('eleven_multilingual_v2');
+      expect(index.entries[0]?.language).toBeUndefined();
+    } finally {
+      if (previous.dir === undefined) delete process.env.CODEBUDDY_TTS_LIBRARY_DIR;
+      else process.env.CODEBUDDY_TTS_LIBRARY_DIR = previous.dir;
+      if (previous.publish === undefined) delete process.env.CODEBUDDY_TTS_LIBRARY_PUBLISH;
+      else process.env.CODEBUDDY_TTS_LIBRARY_PUBLISH = previous.publish;
+      if (previous.model === undefined) delete process.env.CODEBUDDY_ELEVENLABS_MODEL;
+      else process.env.CODEBUDDY_ELEVENLABS_MODEL = previous.model;
+      if (previous.language === undefined) delete process.env.CODEBUDDY_ELEVENLABS_LANGUAGE;
+      else process.env.CODEBUDDY_ELEVENLABS_LANGUAGE = previous.language;
+      await rm(library, { recursive: true, force: true });
+    }
+  });
 });

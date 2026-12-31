@@ -105,6 +105,22 @@ function extractMessageText(message: unknown): string {
   return JSON.stringify(message);
 }
 
+/**
+ * Agents live on the same machine, the LAN or a private mesh, so private
+ * addresses are normal here. Link-local ones only serve host metadata.
+ */
+function isAgentUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+    && !/^169\.254\./.test(host) && !/^(?:fe[89ab][0-9a-f]:|::ffff:a9fe:)/.test(host) && host !== 'metadata.google.internal';
+}
+
 interface A2ARouter extends Router { a2aClient?: A2AAgentClient; }
 
 export function createA2AProtocolRoutes(): Router {
@@ -240,13 +256,12 @@ export function createA2AProtocolRoutes(): Router {
 
   // ── Fleet endpoints (V0.3 — register/heartbeat for cross-host spokes) ──
   //
-  // Auth: scope 'read' (lower than 'admin') so any tailnet client can register.
-  // Mesh privé Tailscale = sécurité de base ; ouvrir 'admin' uniquement aux
-  // opérations destructives (tasks/send arbitraire).
+  // Auth: 'admin'. A registered agent receives the prompts routed to its skills,
+  // so adding, keeping alive or removing one decides where they go.
 
   // Register a remote agent's card (called by spoke at boot)
   // Body : { name: string, url: string, card: AgentCard }
-  router.post('/agents/register', requireScope('read'), (req, res) => {
+  router.post('/agents/register', requireScope('admin'), (req, res) => {
     const { name, url, card } = req.body || {};
     if (!name || typeof name !== 'string' ||
         !url || typeof url !== 'string' ||
@@ -255,6 +270,10 @@ export function createA2AProtocolRoutes(): Router {
       res.status(400).json({
         error: 'Missing or invalid fields. Required: name (string), url (string), card.skills (array)',
       });
+      return;
+    }
+    if (!isAgentUrl(url)) {
+      res.status(400).json({ error: 'Invalid url: expected http(s)://host[:port], without credentials or link-local address' });
       return;
     }
     client.registerRemoteCard(String(name), {
@@ -266,7 +285,7 @@ export function createA2AProtocolRoutes(): Router {
   });
 
   // Heartbeat — called periodically by spoke to maintain liveness
-  router.post('/agents/:name/heartbeat', requireScope('read'), (req, res) => {
+  router.post('/agents/:name/heartbeat', requireScope('admin'), (req, res) => {
     const ok = client.touchRemoteAgent(String(req.params.name));
     if (!ok) {
       res.status(404).json({ error: 'agent not registered' });
@@ -276,7 +295,7 @@ export function createA2AProtocolRoutes(): Router {
   });
 
   // Unregister — called by spoke on graceful shutdown
-  router.delete('/agents/:name', requireScope('read'), (req, res) => {
+  router.delete('/agents/:name', requireScope('admin'), (req, res) => {
     const ok = client.unregisterRemoteAgent(String(req.params.name));
     if (!ok) {
       res.status(404).json({ error: 'agent not registered' });

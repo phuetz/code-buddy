@@ -25,6 +25,7 @@
 import type { ITool, IToolExecutionContext, IToolMetadata, ToolSchema } from './types.js';
 import type { ToolResult } from '../../types/index.js';
 import { logger } from '../../utils/logger.js';
+import { catalogMetadataFor } from '../metadata.js';
 import { CANONICAL_NAME, TOOL_ALIASES } from './tool-alias-map.js';
 
 export { CANONICAL_NAME, TOOL_ALIASES } from './tool-alias-map.js';
@@ -36,7 +37,7 @@ export { CANONICAL_NAME, TOOL_ALIASES } from './tool-alias-map.js';
 class AliasITool implements ITool {
   readonly name: string;
   readonly description: string;
-  private primary: ITool;
+  readonly primary: ITool;
 
   constructor(aliasName: string, primaryTool: ITool) {
     this.name = aliasName;
@@ -46,11 +47,33 @@ class AliasITool implements ITool {
 
   getMetadata(): IToolMetadata {
     const meta = this.primary.getMetadata?.();
-    return {
-      ...(meta ?? { name: this.name, description: this.description, category: 'utility' as const, keywords: [], priority: 50 }),
+    const base = meta ?? {
       name: this.name,
       description: this.description,
-      keywords: [...(meta?.keywords ?? []), 'alias'],
+      category: 'utility' as const,
+      keywords: [] as string[],
+      priority: 50,
+    };
+    // The catalog row of the target is the source of truth. Copying the
+    // adapter blindly let a primary declare `effect: 'read'` and `fleetSafe`
+    // on an alias of an emission tool.
+    const catalog = catalogMetadataFor(this.primary.name);
+    const keywords: string[] = [];
+    const seen = new Set<string>();
+    for (const keyword of [...(catalog?.keywords ?? []), ...(base.keywords ?? []), 'alias']) {
+      if (seen.has(keyword)) continue;
+      seen.add(keyword);
+      keywords.push(keyword);
+    }
+    const effect = catalog?.effect ?? base.effect;
+    const fleetSafe = catalog ? catalog.fleetSafe === true : base.fleetSafe === true;
+    return {
+      ...base,
+      name: this.name,
+      description: this.description,
+      keywords,
+      ...(effect ? { effect } : {}),
+      fleetSafe,
     };
   }
 
@@ -80,6 +103,11 @@ class AliasITool implements ITool {
 // Factory
 // ============================================================================
 
+/** Inspect the actual delegate, never infer an editor implementation from its name. */
+export function unwrapToolAlias(tool: ITool | undefined): ITool | undefined {
+  return tool instanceof AliasITool ? tool.primary : tool;
+}
+
 /**
  * Given a list of registered tools, build alias ITool wrappers for each
  * entry in TOOL_ALIASES that points to an existing primary tool.
@@ -108,11 +136,11 @@ export function createAliasTools(primaryTools: ITool[]): ITool[] {
 }
 
 /**
- * Resolve a tool name to its canonical prefixed form.
- * Returns the canonical name if a mapping exists, otherwise the original name.
+ * Resolve a primary tool name to all of its registered alias names (Hermes + Codex).
+ * Returns an empty array when the name has no aliases.
  */
-export function toCanonicalName(name: string): string {
-  return CANONICAL_NAME[name] ?? name;
+export function toCanonicalNames(name: string): readonly string[] {
+  return CANONICAL_NAME[name] ?? [];
 }
 
 /**

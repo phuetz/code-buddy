@@ -538,7 +538,10 @@ describe('TextEditorTool', () => {
 
   describe('Undo Operation', () => {
     it('should undo create by removing file', async () => {
-      mockVfs.exists.mockResolvedValue(false);
+      mockVfs.exists
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true);
+      mockVfs.readFile.mockResolvedValue('content');
       mockVfs.ensureDir.mockResolvedValue(undefined);
       mockVfs.writeFile.mockResolvedValue(undefined);
       mockVfs.remove.mockResolvedValue(undefined);
@@ -546,7 +549,7 @@ describe('TextEditorTool', () => {
       await editor.create(path.join(testDir, 'file.ts'), 'content');
       const result = await editor.undoEdit();
 
-      expect(result.success).toBe(true);
+      expect(result.success, result.error).toBe(true);
       expect(mockVfs.remove).toHaveBeenCalled();
     });
 

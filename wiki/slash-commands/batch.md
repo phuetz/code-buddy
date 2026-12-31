@@ -24,7 +24,6 @@ Décomposer un objectif et exécuter ses unités en parallèle.
 
 Attendu : Validation des arguments sans démarrer de tâche multi-agents.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/batch/terminal.txt)
 
 ## Invocation prévue
 

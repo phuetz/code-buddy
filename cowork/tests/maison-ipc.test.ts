@@ -50,7 +50,7 @@ describe('Maison IPC projection', () => {
       }),
       readPresence: async () => ({
         hasMatch: true,
-        name: 'Patrice',
+        name: 'Auteur',
         aliases: [],
         confidence: 0.97,
         hasUnknownFace: false,
@@ -67,11 +67,19 @@ describe('Maison IPC projection', () => {
       status: 'ready',
       snapshot: {
         day: { kind: 'holiday', holidayName: '14 juillet' },
-        presence: { state: 'present', displayName: 'Patrice' },
+        presence: { state: 'present', displayName: 'Auteur' },
         mode: 'normal',
       },
       foodProfile: { configured: false, constraintCount: 0 },
     });
+  });
+
+  it('DEF-05 (recette 11/10) : provenance et présence portent des codes que l’interface traduit', async () => {
+    const payload = await readMaisonSnapshot(deps);
+    expect(payload.snapshot.provenance).toMatchObject({ kind: 'calendar' });
+    expect(['clock', 'calendar', 'calendar-presence']).toContain(payload.snapshot.provenance?.basis);
+    if (payload.snapshot.provenance?.basis !== 'clock') expect(payload.snapshot.provenance?.source).toBeTruthy();
+    expect(['confirmed-masked', 'camera', 'camera-confidence']).toContain(payload.snapshot.presence?.detailCode);
   });
 
   it('redacts the matched identity in guest mode', async () => {
@@ -112,13 +120,13 @@ describe('Maison IPC projection', () => {
     });
     await deps.homeModeStore!.setMode('guests');
     const payload = await readMaisonSnapshot(deps);
-    expect(payload.snapshot.presence).toMatchObject({ state: 'present' });
+    expect(payload.snapshot.presence).toMatchObject({ state: 'present', detailCode: 'confirmed-masked' });
     expect(payload.snapshot.presence).not.toHaveProperty('displayName');
     expect(payload.snapshot.presence?.detail).toContain('masquée');
-    expect(payload.activeTimers[0]?.label).toBe('Minuteur 1');
+    expect(payload.activeTimers[0]).toMatchObject({ label: '', privateLabelIndex: 1 });
     expect(payload.snapshot.nextMeal).toEqual({
-      title: 'Repas planifié',
-      detail: 'Titre et horaire masqués pour protéger la vie privée.',
+      title: '', private: true,
+      detailCode: 'private',
       origin: 'unknown',
       state: 'planned',
     });
@@ -156,8 +164,8 @@ describe('Maison IPC projection', () => {
     const payload = await readMaisonSnapshot(deps);
 
     expect(payload.snapshot.presence).toMatchObject({ state: 'unknown' });
-    expect(payload.activeTimers[0]?.label).toBe('Minuteur 1');
-    expect(payload.snapshot.nextMeal).toMatchObject({ title: 'Repas planifié', origin: 'unknown' });
+    expect(payload.activeTimers[0]).toMatchObject({ label: '', privateLabelIndex: 1 });
+    expect(payload.snapshot.nextMeal).toMatchObject({ title: '', private: true, origin: 'unknown' });
     expect(payload.snapshot.nextMeal).not.toHaveProperty('whenLabel');
     expect(payload.foodProfile).toEqual({ configured: false, constraintCount: 0, unknownCount: 0 });
     expect(JSON.stringify(payload)).not.toMatch(/médicament personnel|Dîner surprise confidentiel|20:15/);
@@ -189,10 +197,10 @@ describe('Maison IPC projection', () => {
     const payload = await readMaisonSnapshot(deps);
     expect(payload.snapshot.nextMeal).toMatchObject({
       title: 'Ratatouille maison',
-      whenLabel: 'Déjeuner · 2026-07-14 13:00',
+      slot: 'lunch', localDate: '2026-07-14', localTime: '13:00',
       origin: 'manual',
       state: 'planned',
     });
-    expect(payload.snapshot.nextMeal?.detail).not.toMatch(/calorie|santé|diagnostic/i);
+    expect(payload.snapshot.nextMeal?.detailCode).toBe('local-plan');
   });
 });

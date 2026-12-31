@@ -39,6 +39,7 @@ const workerHarness = vi.hoisted(() => {
     exitCode: number | null;
   };
 
+  let readyDelay = 0;
   const responses: Response[] = [];
   const processes: FakeProcess[] = [];
 
@@ -94,17 +95,21 @@ const workerHarness = vi.hoisted(() => {
   const createInterface = vi.fn(({ input }: { input: FakeStream }) => {
     const reader = Object.assign(new FakeEmitter(), { close: vi.fn() });
     input.reader = reader;
-    queueMicrotask(() => reader.emit('line', JSON.stringify({ ready: true })));
+    const announce = () => reader.emit('line', JSON.stringify({ ready: true, verified: true }));
+    if (readyDelay) setTimeout(announce, readyDelay);
+    else queueMicrotask(announce);
     return reader;
   });
 
   return {
     createInterface,
+    delayReady(ms: number): void { readyDelay = ms; },
     processes,
     queueResponses(...next: Response[]): void {
       responses.push(...next);
     },
     reset(): void {
+      readyDelay = 0;
       responses.length = 0;
       processes.length = 0;
       spawn.mockClear();
@@ -142,6 +147,28 @@ afterEach(() => {
 });
 
 describe('speech reaction — persistent STT workers', () => {
+  it('conversation: bounds readiness AND decoding by one deadline (no silent 20 seconds)', async () => {
+    vi.stubEnv('CODEBUDDY_VOICE_CONVERSATION', 'true');
+    vi.stubEnv('CODEBUDDY_CONVERSATION_STT_TIMEOUT_MS', '50');
+    vi.stubEnv('CODEBUDDY_SPEECH_WORKER_READY_TIMEOUT_MS', '1000');
+    vi.stubEnv('CODEBUDDY_SPEECH_WORKER_TIMEOUT_MS', '50');
+    workerHarness.delayReady(100);
+    workerHarness.queueResponses('timeout');
+    const { transcribeWavWithMetadata } = await loadSpeechReaction();
+    await import('../../src/sensory/conversation-stt.js');
+    vi.useFakeTimers();
+    const started = Date.now();
+    const result = transcribeWavWithMetadata('/synthetic.wav', 'faster-whisper');
+    const rejected = expect(result).rejects.toThrow(/deadline|timed out/i);
+    await vi.advanceTimersByTimeAsync(160);
+    await rejected;
+    // Old code waits 100 ms for ready, then starts another 50 ms timer.
+    const writes = workerHarness.processes[0]?.stdin.write;
+    expect(writes).not.toHaveBeenCalled();
+    expect(workerHarness.processes[0]?.kill).toHaveBeenCalled();
+    expect(Date.now() - started).toBe(160);
+  });
+
   it('logs actionable diagnostics once, then announces one inactive sherpa-rs streak', async () => {
     vi.stubEnv('CODEBUDDY_SPEECH_FALLBACK', 'true');
     vi.stubEnv('CODEBUDDY_SHERPA_EMPTY_THRESHOLD', '3');

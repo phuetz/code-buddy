@@ -24,7 +24,6 @@ consultation de l'état actuel du mode TDD (inactif).
 
 Attendu : Affichage de l'etat actuel du mode TDD
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/tdd/terminal.txt)
 
 ## Invocation prévue
 

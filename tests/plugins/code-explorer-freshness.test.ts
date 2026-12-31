@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { CodeExplorerManager } from '../../src/plugins/code-explorer/CodeExplorerManager.js';
+import { gitNullDevice } from '../../src/utils/git-safety.js';
 
 const OLD = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -164,7 +165,7 @@ describe('freshness trust and branch changes', () => {
 
   it('checks a real Git history without a shell, including a rewind', () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: {
-      ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: gitNullDevice(),
       GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test',
       GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test',
     } }).trim();

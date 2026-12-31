@@ -49,9 +49,9 @@ Référence visuelle :
 [`designs/code-buddy-flow-studio-concept.png`](designs/code-buddy-flow-studio-concept.png).
 
 Audit de parité et backlog vérifié :
-[`audits/flow-studio-audit-2026-07-11.md`](audits/flow-studio-audit-2026-07-11.md).
+Internal validation record (not included in the public tree).
 
-## Production hybride MySoulmate et YouTube
+## Production hybride avec un catalogue compagnon et YouTube
 
 La production commerciale n'utilise pas un moteur unique :
 
@@ -67,7 +67,7 @@ Flow est un handoff assisté par navigateur : il ne tente pas de transformer les
 crédits de l'abonnement Google AI Ultra en crédits API, ne se connecte pas au
 compte et ne publie rien automatiquement.
 
-Depuis le dépôt MySoulmate, préparer un seul Short en simulation :
+Depuis la racine du projet contenant le dossier `youtube-shorts-workspace`, préparer un seul Short en simulation :
 
 ```bash
 npx tsx ~/code-buddy/scripts/mysoulmate/export-google-flow-batch.ts \
@@ -104,7 +104,7 @@ reçu affiché et tous les contrôles explicites :
 npx tsx scripts/mysoulmate/review-google-flow-results.ts \
   --receipt /chemin/imports-flow/<batch>/receipt.json \
   --receipt-sha <sha256-du-recu> \
-  --reviewer Patrice --reason "Contrôle image par image" \
+  --reviewer "Relecteur" --reason "Contrôle image par image" \
   --checks identity,anatomy,motion,cleanEnd,noSpeech,noTextOrLogo,safeContent
 ```
 
@@ -115,7 +115,7 @@ Le rendu LongCat commercial possède un preflight sans génération :
 
 ```bash
 npx tsx ~/code-buddy/scripts/mysoulmate/render-youtube-short-batch.ts \
-  --plan ~/DEV/MySoulmate/youtube-shorts-workspace/plan.json \
+  --plan ./youtube-shorts-workspace/plan.json \
   --all --preflight
 ```
 
@@ -133,7 +133,7 @@ revue humaine puis le bundle privé sont deux commandes séparées :
 ```bash
 npx tsx scripts/mysoulmate/review-youtube-master.ts technical --video /chemin/master.mp4
 npx tsx scripts/mysoulmate/review-youtube-master.ts review \
-  --video /chemin/master.mp4 --reviewer Patrice --reason "Master vérifié" \
+  --video /chemin/master.mp4 --reviewer "Relecteur" --reason "Master vérifié" \
   --checks voice,lipSync,identity,anatomy,captions,disclosure,editorial
 npx tsx scripts/mysoulmate/review-youtube-master.ts bundle \
   --video /chemin/master.mp4 --review-receipt /chemin/master.mp4.review.<sha>.json \

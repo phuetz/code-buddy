@@ -1,7 +1,6 @@
 import { isLoopbackHost } from './origin-check.js';
 
-export const UNAUTHENTICATED_NETWORK_BIND_CODE =
-  'SERVER_UNAUTHENTICATED_NETWORK_BIND' as const;
+export const UNAUTHENTICATED_NETWORK_BIND_CODE = 'SERVER_UNAUTHENTICATED_NETWORK_BIND' as const;
 
 export interface ServerExposureInput {
   host: string;
@@ -29,12 +28,27 @@ const REMOTE_FLEET_RECOMMENDATION =
   '`--no-auth`, and configure the same `JWT_SECRET` plus peer credentials on every participant.';
 
 /**
+ * Explicit, operator-written opt-in that lets `startServer` keep an
+ * unauthenticated non-loopback listener. Only the exact value `true` counts.
+ */
+export const ALLOW_UNAUTHENTICATED_NETWORK_ENV = 'CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK' as const;
+
+const OPT_IN_RECOMMENDATION =
+  `To keep this unsafe listener anyway, set \`${ALLOW_UNAUTHENTICATED_NETWORK_ENV}=true\` ` +
+  'in the service environment (anonymous network callers then hold the admin scope on /api/a2a).';
+
+export function isUnauthenticatedNetworkAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[ALLOW_UNAUTHENTICATED_NETWORK_ENV] === 'true';
+}
+
+/**
  * Diagnose the one server exposure combination that is never safe by itself:
  * an unauthenticated listener reachable beyond the local machine.
  *
- * The diagnostic is deliberately non-blocking. Fleet/A2A deployments may bind
- * to a LAN or tailnet address explicitly; they remain supported when JWT auth
- * and the peer credentials are configured.
+ * The diagnostic itself only reports. `startServer` refuses an unsafe bind
+ * through {@link assertServerExposureAllowed} unless the operator opted in.
+ * Fleet/A2A deployments may bind to a LAN or tailnet address explicitly; they
+ * remain supported when JWT auth and the peer credentials are configured.
  */
 export function diagnoseServerExposure(input: ServerExposureInput): ServerExposureDiagnostic {
   const host = input.host.trim();
@@ -43,7 +57,11 @@ export function diagnoseServerExposure(input: ServerExposureInput): ServerExposu
   const unsafe = networkExposed && !input.authEnabled;
 
   if (unsafe) {
-    const recommendations = [LOCAL_ONLY_RECOMMENDATION, REMOTE_FLEET_RECOMMENDATION];
+    const recommendations = [
+      LOCAL_ONLY_RECOMMENDATION,
+      REMOTE_FLEET_RECOMMENDATION,
+      OPT_IN_RECOMMENDATION,
+    ];
     return {
       code: UNAUTHENTICATED_NETWORK_BIND_CODE,
       status: 'warn',
@@ -77,4 +95,27 @@ export function diagnoseServerExposure(input: ServerExposureInput): ServerExposu
     message,
     recommendations: [],
   };
+}
+
+/**
+ * Fail closed on an unauthenticated non-loopback bind (`--no-auth` is
+ * documented as loopback-only). Anonymous callers get the admin scope, and the
+ * A2A surface stays network-reachable in that mode, so the server must not
+ * open such a socket without the explicit opt-in.
+ */
+export function assertServerExposureAllowed(
+  input: ServerExposureInput,
+  env: NodeJS.ProcessEnv = process.env
+): ServerExposureDiagnostic {
+  const diagnostic = diagnoseServerExposure(input);
+  if (diagnostic.unsafe && !isUnauthenticatedNetworkAllowed(env)) {
+    const error = new Error(
+      `[${UNAUTHENTICATED_NETWORK_BIND_CODE}] Refusing to listen on non-loopback host ` +
+        `"${diagnostic.host || '(empty host)'}" with authentication disabled: \`--no-auth\` is ` +
+        `loopback-only. ${diagnostic.recommendations.join(' ')}`
+    ) as Error & { code: typeof UNAUTHENTICATED_NETWORK_BIND_CODE };
+    error.code = UNAUTHENTICATED_NETWORK_BIND_CODE;
+    throw error;
+  }
+  return diagnostic;
 }

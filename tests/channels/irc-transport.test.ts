@@ -214,6 +214,36 @@ describe('IRCChannel real TCP transport', () => {
     expect(mock.received.some((l) => l === 'JOIN #cb')).toBe(true);
   });
 
+  it('reprise 1: addresses private replies to the sender and separates private conversations', async () => {
+    const { resetSessionIsolator } = await import('../../src/channels/core.js');
+    channel = new IRCChannel(makeConfig());
+    const messages: InboundMessage[] = [];
+    channel.on('message', (message: InboundMessage) => {
+      if (message.sender.id === 'alice' || message.sender.id === 'bob') {
+        messages.push(message);
+        void channel!.send({ channelId: message.channel.id, content: `ACK-${message.sender.id}` });
+      }
+    });
+    try {
+      await channel.connect();
+      mock.sendToClient(':alice!a@h PRIVMSG cbbot :bonjour');
+      mock.sendToClient(':bob!b@h PRIVMSG cbbot :salut');
+      await waitFor(() => mock.received.filter((line) => line.includes(':ACK-')).length === 2);
+      expect(mock.received.filter((line) => line.includes(':ACK-'))).toEqual([
+        'PRIVMSG alice :ACK-alice', 'PRIVMSG bob :ACK-bob',
+      ]);
+      expect(messages.map((message) => message.channel)).toMatchObject([
+        { id: 'alice', name: 'alice', isDM: true, isGroup: false },
+        { id: 'bob', name: 'bob', isDM: true, isGroup: false },
+      ]);
+      expect(messages[0]?.sessionKey).toBeTruthy();
+      expect(messages[1]?.sessionKey).toBeTruthy();
+      expect(messages[0]?.sessionKey).not.toBe(messages[1]?.sessionKey);
+    } finally {
+      resetSessionIsolator();
+    }
+  });
+
   it('gates connect() on the 001 welcome — does NOT resolve on TCP connect alone', async () => {
     // Server accepts the TCP connection and the handshake but never sends 001.
     // If connect() resolved on the TCP 'connect' event it would succeed here;
@@ -320,4 +350,31 @@ describe('IRCAdapter intentional disconnect', () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(scheduleSpy).not.toHaveBeenCalled();
   });
+});
+
+it('lot A: replays a queued reply after a real IRC socket reconnects', async () => {
+  vi.stubEnv('CODEBUDDY_CHANNEL_OFFLINE_QUEUE', 'true');
+  const { ChannelManager } = await import('../../src/channels/core.js');
+  const mock = await startMockIrcServer({ sendWelcomeMessage: false });
+  const channel = new IRCChannel({ type: 'irc', enabled: true, server: '127.0.0.1', port: mock.port, nick: 'qa', channels: ['#cb'], retryDelayMs: 50, connectTimeoutMs: 2000 });
+  const manager = new ChannelManager();
+  manager.registerChannel(channel);
+  try {
+    await manager.connectAll();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    mock.dropClient();
+    await waitFor(() => !channel.getStatus().connected);
+    const retryIndex = timers.mock.calls.findIndex(([, delay]) => typeof delay === 'number' && delay >= 50 && delay <= 550);
+    expect(retryIndex).toBeGreaterThanOrEqual(0);
+    expect((timers.mock.results[retryIndex]!.value as NodeJS.Timeout).hasRef()).toBe(true);
+    expect(await channel.send({ channelId: '#cb', content: 'queued-on-wire' })).toMatchObject({ success: false, queued: true });
+    await waitFor(() => mock.received.includes('PRIVMSG #cb :queued-on-wire'), 5000);
+    expect(mock.received.filter((line) => line === 'PRIVMSG #cb :queued-on-wire')).toHaveLength(1);
+  } finally {
+    await manager.disconnectAll();
+    manager.unregisterChannel('irc');
+    await new Promise<void>((resolve) => mock.server.close(() => resolve()));
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  }
 });

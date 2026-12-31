@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../../../../src/security/imported-skill-host.js';
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -24,6 +26,7 @@ function extractUrl(output: string): string | undefined { return output.match(/h
 export class DeployService {
   async detectCli(target: Exclude<DeployTarget, 'zip'>): Promise<string | null> {
     for (const candidate of CLI_BY_TARGET[target]) {
+      if (importedHostRefusal()) return null;
       try { await execFileAsync(whichCommand(), [candidate]); return candidate; } catch { /* candidate absent — try the next one */ }
     }
     return null;
@@ -38,7 +41,12 @@ export class DeployService {
       if (!stat?.isDirectory()) return fail('Build directory does not exist');
       const preferred = request.target ?? 'zip';
       if (preferred !== 'zip') {
+        const refusal = importedHostRefusal();
+        if (refusal) return fail(refusal.error);
+        checkAutomaticNetwork('deployment');
         const cli = await this.detectCli(preferred);
+        const lateRefusal = importedHostRefusal();
+        if (lateRefusal) return fail(lateRefusal.error);
         if (cli) {
           try {
             const { stdout, stderr } = await execFileAsync(cli, deployArgs(preferred, buildDir), { cwd: projectRoot });

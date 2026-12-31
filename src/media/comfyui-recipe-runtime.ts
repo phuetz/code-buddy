@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, realpath } from 'node:fs/promises';
@@ -656,7 +657,7 @@ export class ComfyUIRecipeRuntime {
   ): Promise<Response> {
     return boundedOperation(async (boundedSignal) => {
       try {
-        return await this.fetchImpl(url, { ...init, redirect: 'error', signal: boundedSignal });
+        return await guardedModelFetch(this.fetchImpl)(url, { ...init, redirect: 'error', signal: boundedSignal });
       } catch (error) {
         if (boundedSignal.aborted) throw abortLikeError(signal, 'NETWORK_TIMEOUT');
         throw new ComfyUIRecipeRuntimeError(

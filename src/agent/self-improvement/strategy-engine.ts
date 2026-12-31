@@ -12,6 +12,8 @@ import { resolveAutonomy, type Autonomy } from './engine.js';
 import { EvolutionaryArchive } from './evolutionary-archive.js';
 import { validateStrategyProposal, type StrategyEvaluator, type ValidateStrategyOptions } from './strategy-gate.js';
 import type { StrategyProposer } from './strategy-proposer.js';
+import { runComposition, type CompositionReport } from './strategy-compose.js';
+import { DomStrategyProposer, InvStrategyProposer, type FramedStrategyProposer } from './strategy-framed.js';
 import { ReplayStrategyEvaluator } from './strategy-replay.js';
 import { StrategyStore } from './strategy-store.js';
 import type { StrategyGateOutcome, StrategyProposal, StrategyScope, StrategySpec } from './strategy-types.js';
@@ -29,6 +31,10 @@ export interface StrategyCycleResult {
   gate: StrategyGateOutcome | null;
   applied: boolean;
   notes: string[];
+}
+
+export interface StrategyComposedCycleResult extends StrategyCycleResult {
+  composition: CompositionReport;
 }
 
 export interface StrategyImprovementEngineOptions {
@@ -69,6 +75,80 @@ export class StrategyImprovementEngine {
 
   get activeStrategy(): StrategySpec {
     return this.store.resolveActive(this.scope);
+  }
+
+  /**
+   * Framed variant (opt-in, `--compose` / `CODEBUDDY_SELF_IMPROVE_STRATEGIES_COMPOSE`):
+   * INV + DOM candidates, each gated separately, then a composite that re-passes the
+   * SAME gate; only the composite can be installed. KEEP_BASE installs nothing.
+   * `runCycle` is untouched and remains the default.
+   */
+  async runComposedCycle(
+    experiences: Experience[],
+    proposers: readonly FramedStrategyProposer[] = [new InvStrategyProposer(this.now), new DomStrategyProposer(this.now)],
+  ): Promise<StrategyComposedCycleResult> {
+    const startedAt = this.now().toISOString();
+    const parent = this.store.resolveActive(this.scope);
+    const base = {
+      kind: 'strategy_improvement_cycle' as const,
+      startedAt,
+      autonomy: this.autonomy,
+      scope: this.scope,
+      parentId: parent.id,
+    };
+    const keepOnAccept = this.autonomy === 'auto-apply';
+    let composition: CompositionReport;
+    try {
+      composition = await runComposition({
+        parent,
+        experiences,
+        proposers,
+        evaluator: this.evaluatorFactory(experiences),
+        store: this.store,
+        gateOptions: { ...this.gateOptions, keepOnAccept, scope: this.scope },
+        now: this.now,
+      });
+    } catch (err) {
+      const note = `composition failed: ${err instanceof Error ? err.message : String(err)}`;
+      return {
+        ...base,
+        proposalId: null,
+        candidate: null,
+        rationale: null,
+        gate: null,
+        applied: false,
+        notes: [note],
+        composition: { candidates: [], decisions: [], composite: null, compositeProposal: null, gate: null, keepBase: true, compositeAttempts: 0, notes: [note] },
+      };
+    }
+    const gate = composition.gate;
+    const proposal = composition.compositeProposal;
+    const applied = !!gate && gate.accepted && !!gate.appliedRef;
+    if (applied && gate && proposal) {
+      try {
+        this.archive.append({
+          proposalId: proposal.id,
+          kind: 'strategy',
+          targetScenarioId: `strategy:${this.scope}`,
+          experienceId: proposal.experienceIds[0],
+          delta: gate.paired ? gate.paired.wins - gate.paired.losses : 1,
+          scoreAfter: gate.paired?.pImprove ?? 1,
+          appliedRef: gate.appliedRef,
+        });
+      } catch (err) {
+        gate.reasons.push(`archive append failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    return {
+      ...base,
+      proposalId: proposal?.id ?? null,
+      candidate: gate && gate.rejectionReason !== 'schema' ? composition.composite : null,
+      rationale: proposal?.rationale ?? null,
+      gate,
+      applied,
+      notes: [...composition.notes, ...(gate ? gate.reasons : [])],
+      composition,
+    };
   }
 
   async runCycle(experiences: Experience[]): Promise<StrategyCycleResult> {
@@ -138,4 +218,16 @@ export class StrategyImprovementEngine {
       notes: gate.reasons,
     };
   }
+}
+
+/**
+ * The ONE switch between the historical cycle and the composed one, for callers
+ * that read the environment (the idle self-trigger). Unset ⇒ `runCycle`.
+ */
+export async function runStrategyCycleForEnv(
+  engine: StrategyImprovementEngine,
+  experiences: Experience[],
+  composeEnabled: boolean,
+): Promise<StrategyCycleResult> {
+  return composeEnabled ? engine.runComposedCycle(experiences) : engine.runCycle(experiences);
 }

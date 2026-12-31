@@ -13,7 +13,7 @@ describe('applySessionUpdate', () => {
     const sessions: Session[] = [];
     const updates = {
       title: 'Remote Session',
-      status: 'idle',
+      status: 'idle' as const,
       createdAt: 1700000000000,
       updatedAt: 1700000000000,
       cwd: '/tmp',

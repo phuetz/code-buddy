@@ -24,7 +24,6 @@ affichage du tableau de bord et des paramètres de sécurité.
 
 Attendu : Affichage du tableau de bord et des parametres de securite
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/security/terminal.txt)
 
 ## Invocation prévue
 

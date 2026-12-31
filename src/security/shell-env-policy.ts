@@ -74,12 +74,15 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   // Substitution de module / de bibliothèque à l'interpréteur ou au chargeur
   'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP',
   'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH',
+  'ENV', 'BASH_ENV', 'BASH_FUNC_*',
   'PERL5LIB', 'PERL5OPT', 'RUBYLIB', 'RUBYOPT', 'GEM_PATH', 'GEM_HOME',
   // Cloud providers
   'AWS_*', 'OPENAI_*', 'ANTHROPIC_*', 'GOOGLE_*API*',
   'AZURE_*', 'DIGITALOCEAN_*', 'HETZNER_*',
   'GROK_API*', 'MORPH_API*', 'EXA_API*', 'BRAVE_API*',
   'PERPLEXITY_API*', 'OPENROUTER_API*', 'PICOVOICE_*',
+  // Cluster and container configuration can grant access to credentials.
+  'KUBECONFIG', 'KUBE_CONFIG_*', 'DOCKER_CONFIG',
   // Databases
   'DATABASE_URL', 'MONGO_*', 'REDIS_*', 'POSTGRES_*', 'MYSQL_*',
   'SUPABASE_*',
@@ -111,7 +114,7 @@ function globMatch(pattern: string, str: string): boolean {
 /** True when a URL-ish value embeds `user:password@` or `user@`. */
 export function hasUrlCredentials(value: string | undefined): boolean {
   if (!value) return false;
-  return /^[a-z][a-z0-9+.-]*:\/\/[^/@\s]+@/i.test(value.trim());
+  return /^(?:[a-z][a-z0-9+.-]*:\/\/)?[^/@\s]+@/i.test(value.trim());
 }
 
 function matchesAny(patterns: string[], key: string): boolean {

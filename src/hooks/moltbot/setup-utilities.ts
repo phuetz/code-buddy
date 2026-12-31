@@ -1,3 +1,4 @@
+import { readForEdit } from '../../security/project-file.js';
 /**
  * Moltbot Setup Utilities
  *
@@ -19,7 +20,7 @@ import {
   DEFAULT_INTRO_HOOK_TEMPLATE,
   DEFAULT_GLOBAL_INTRO_TEMPLATE,
 } from "./config.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
 
 // ============================================================================
 // Setup Check
@@ -185,7 +186,7 @@ export function disableMoltbotHooks(workingDirectory: string = process.cwd()): v
 
   if (fs.existsSync(configPath)) {
     try {
-      const config = readJsonAtomicSync<MoltbotHooksConfig | null>(configPath, null, { mode: 0o600 });
+      const config = readForEdit<MoltbotHooksConfig | null>(configPath, null, { mode: 0o600 });
       if (!config) return;
 
       config.intro.enabled = false;
@@ -276,7 +277,7 @@ export function formatSetupStatus(workingDirectory: string = process.cwd()): str
 
   // Session Persistence Status
   lines.push("💾 SESSION PERSISTENCE (Context Continuity)");
-  const sessionsDir = path.join(os.homedir(), ".codebuddy", "sessions");
+  const sessionsDir = DEFAULT_MOLTBOT_CONFIG.persistence.storagePath;
   if (fs.existsSync(sessionsDir)) {
     try {
       const sessions = fs.readdirSync(sessionsDir).filter(f => f.endsWith(".json"));
@@ -291,7 +292,7 @@ export function formatSetupStatus(workingDirectory: string = process.cwd()): str
 
   // Command Logging Status
   lines.push("📝 COMMAND LOGGING (Security Audit)");
-  const logsDir = path.join(os.homedir(), ".codebuddy", "logs");
+  const logsDir = DEFAULT_MOLTBOT_CONFIG.commandLog.logPath;
   if (fs.existsSync(logsDir)) {
     try {
       const logs = fs.readdirSync(logsDir).filter(f => f.endsWith(".log"));

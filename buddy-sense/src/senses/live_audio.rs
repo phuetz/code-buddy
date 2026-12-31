@@ -1725,6 +1725,36 @@ mod tests {
         assert_eq!(event.payload["prewarmOnly"], true);
     }
 
+    /// Mesure 8/11 (fins de phrases coupées) : une phrase dite avec une pause
+    /// interne de `pause_ms` doit-elle donner un ou deux énoncés au VAD seul ?
+    fn utterances_for_internal_pause(endpoint_ms: u64, pause_ms: u64) -> usize {
+        let mut seg = Segmenter::new(0.05, FRAME_MS, endpoint_ms);
+        let mut count = 0;
+        let mut stream = Vec::new();
+        stream.extend(frames_of(0, 3));
+        stream.extend(frames_of(12_000, 50)); // 1 s de parole
+        stream.extend(frames_of(0, (pause_ms / FRAME_MS) as usize));
+        stream.extend(frames_of(12_000, 50)); // 1 s de parole
+        stream.extend(frames_of(0, 40)); // silence final
+        for frame in stream {
+            if seg.push(&frame).is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn internal_pause_longer_than_endpoint_splits_the_sentence() {
+        // Défaut 420 ms : en dessous la phrase reste entière, au-dessus elle est coupée en deux.
+        for pause_ms in [300u64, 400] {
+            assert_eq!(utterances_for_internal_pause(DEFAULT_MIC_ENDPOINT_MS, pause_ms), 1, "pause {pause_ms} ms");
+        }
+        for pause_ms in [440u64, 600, 800] {
+            assert_eq!(utterances_for_internal_pause(DEFAULT_MIC_ENDPOINT_MS, pause_ms), 2, "pause {pause_ms} ms");
+        }
+    }
+
     #[test]
     fn strips_confirmed_endpoint_silence_before_stt() {
         let mut seg = Segmenter::new(0.05, FRAME_MS, 420);

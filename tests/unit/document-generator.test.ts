@@ -1,9 +1,15 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { executeGenerateDocument, generateDocument } from '../../src/tools/document-generator.js';
 import { DocumentTool } from '../../src/tools/document-tool.js';
+
+// The generator now refuses destinations outside the workspace: these cases
+// write into per-test temp dirs, so the temp root is the workspace.
+beforeAll(() => { resetWorkspaceIsolation(); getWorkspaceIsolation({ workspaceRoot: tmpdir() }); });
+afterAll(() => { resetWorkspaceIsolation(); });
 
 function invalidXmlCharacters(value: string): string[] {
   return Array.from(value).filter((char) => {

@@ -208,7 +208,7 @@ describe('bookmarks-ipc accessor injection', () => {
     registerBookmarksIpcHandlers({ getBookmarksService: () => svc as never });
 
     await expect(handler('bookmarks.toggle')(fakeEvent, { sessionId: 's', messageId: 'm', preview: 'p' }))
-      .resolves.toEqual({ bookmarked: false });
+      .resolves.toMatchObject({ error: expect.any(String) });
     await expect(handler('bookmarks.list')(fakeEvent)).resolves.toEqual([]);
     await expect(handler('bookmarks.remove')(fakeEvent, 1)).resolves.toEqual({ success: false });
 
@@ -217,14 +217,14 @@ describe('bookmarks-ipc accessor injection', () => {
       .resolves.toEqual({ bookmarked: true });
   });
 
-  it('swallows a throwing service into the safe default (try/catch preserved)', async () => {
+  it('distinguishes a failed toggle from a successful removal', async () => {
     const svc = makeBookmarks();
     svc.toggle.mockImplementation(() => {
       throw new Error('db exploded');
     });
     registerBookmarksIpcHandlers({ getBookmarksService: () => svc as never });
     await expect(handler('bookmarks.toggle')(fakeEvent, { sessionId: 's', messageId: 'm', preview: 'p' }))
-      .resolves.toEqual({ bookmarked: false });
+      .resolves.toMatchObject({ error: expect.any(String) });
   });
 
   it('passes list args (projectId + limit) through with documented defaults', async () => {

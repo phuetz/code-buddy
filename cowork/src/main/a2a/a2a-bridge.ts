@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * A2ABridge — Claude Cowork parity Phase 3 step 19 + GAP 1 (task polling)
  *
@@ -27,6 +28,7 @@ import * as path from 'path';
 import os from 'os';
 import { app } from 'electron';
 import { log, logWarn } from '../utils/logger';
+import { assessDiscoverUrl } from './discover-url-policy';
 import type { ServerEvent, A2ATask, A2ATaskStatus } from '../../renderer/types';
 
 export interface AgentSkill {
@@ -163,11 +165,15 @@ export class A2ABridge {
 
   async discover(url: string): Promise<{ success: boolean; card?: AgentCard; error?: string }> {
     try {
-      const base = url.replace(/\/$/, '');
-      const cardUrl = `${base}/.well-known/agent.json`;
-      const res = await fetch(cardUrl, {
+      const verdict = await assessDiscoverUrl(url);
+      if (!verdict.ok || !verdict.cardUrl) {
+        return { success: false, error: verdict.error ?? 'URL refused' };
+      }
+      const cardUrl = verdict.cardUrl;
+      const res = await modelFetch(cardUrl, {
         method: 'GET',
         headers: { accept: 'application/json' },
+        redirect: 'error',
       });
       if (!res.ok) {
         return { success: false, error: `HTTP ${res.status} ${res.statusText}` };
@@ -255,7 +261,7 @@ export class A2ABridge {
 
     try {
       const base = agent.url.replace(/\/$/, '');
-      const res = await fetch(`${base}/tasks/send`, {
+      const res = await modelFetch(`${base}/tasks/send`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -301,13 +307,16 @@ export class A2ABridge {
     id: string,
     taskId: string
   ): Promise<{ success: boolean; error?: string }> {
+    const tracked = this.tasks.get(taskId);
+    if (tracked && tracked.task.agentId !== id) return { success: false, error: 'Task belongs to another agent' };
+    // Stop local observation synchronously, even if the remote POST stalls or fails.
+    if (tracked) this.stopPolling(taskId);
     await this.load();
     const agent = this.agents.get(id);
     if (!agent) return { success: false, error: 'Agent not found' };
-    const tracked = this.tasks.get(taskId);
     try {
       const base = agent.url.replace(/\/$/, '');
-      const res = await fetch(`${base}/tasks/${encodeURIComponent(taskId)}/cancel`, {
+      const res = await modelFetch(`${base}/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
       });
@@ -321,7 +330,6 @@ export class A2ABridge {
           updatedAt: Date.now(),
         };
         tracked.task = updated;
-        this.stopPolling(taskId);
         this.emitTaskUpdate(updated);
       }
       return { success: true };
@@ -344,18 +352,31 @@ export class A2ABridge {
   private startPolling(tracked: TrackedTask): void {
     const taskId = tracked.task.taskId;
     const startedAt = Date.now();
+    const controller = new AbortController();
+    tracked.abortController = controller;
+    const { signal } = controller;
+    let inFlight = false;
 
     const poll = async () => {
-      if (!this.tasks.has(taskId)) return; // removed
+      if (signal.aborted) return;
+      if (Date.now() - startedAt >= POLL_TIMEOUT_MS) {
+        this.completeWithError(tracked, 'Polling timeout (10 min)');
+        return;
+      }
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const res = await fetch(
-          `${tracked.agentUrl}/tasks/${encodeURIComponent(taskId)}`
+        const res = await modelFetch(
+          `${tracked.agentUrl}/tasks/${encodeURIComponent(taskId)}`,
+          { signal }
         );
+        if (signal.aborted) return;
         if (!res.ok) {
           this.completeWithError(tracked, `HTTP ${res.status} ${res.statusText}`);
           return;
         }
         const data = (await res.json()) as TaskResponse;
+        if (signal.aborted) return;
         const newStatus = normalizeStatus(data.status?.status);
         const result = extractAgentReply(data);
         const changed =
@@ -378,13 +399,12 @@ export class A2ABridge {
           this.stopPolling(taskId);
           return;
         }
-        if (Date.now() - startedAt > POLL_TIMEOUT_MS) {
-          this.completeWithError(tracked, 'Polling timeout (10 min)');
-          return;
-        }
       } catch (err) {
+        if (signal.aborted) return;
         // Transient error — log but keep polling, the next tick may succeed
         logWarn(`[A2ABridge] poll(${taskId}) failed:`, err);
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -400,26 +420,31 @@ export class A2ABridge {
     tracked.abortController = ac;
 
     void (async () => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+      const cancel = () => { void reader?.cancel().catch(() => {}); };
       try {
-        const res = await fetch(
+        const res = await modelFetch(
           `${tracked.agentUrl}/tasks/${encodeURIComponent(taskId)}/stream`,
           {
             headers: { accept: 'text/event-stream' },
             signal: ac.signal,
           }
         );
-        if (!res.ok || !res.body) {
+        if (ac.signal.aborted || !res.ok || !res.body) {
+          void res.body?.cancel().catch(() => {});
+          if (ac.signal.aborted) return;
           // Fall back to polling
           logWarn(`[A2ABridge] SSE stream failed for ${taskId}, falling back to poll`);
           this.startPolling(tracked);
           return;
         }
-        const reader = res.body.getReader();
+        reader = res.body.getReader();
+        ac.signal.addEventListener('abort', cancel, { once: true });
         const decoder = new TextDecoder();
         let buffer = '';
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done || ac.signal.aborted) break;
           buffer += decoder.decode(value, { stream: true });
           const events = buffer.split('\n\n');
           buffer = events.pop() ?? '';
@@ -448,10 +473,14 @@ export class A2ABridge {
           }
         }
       } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
+        if (ac.signal.aborted) return;
         logWarn(`[A2ABridge] SSE error for ${taskId}:`, err);
-        this.startPolling(tracked); // fall back
+      } finally {
+        ac.signal.removeEventListener('abort', cancel);
+        reader?.releaseLock();
       }
+      // A clean EOF without a terminal event also needs bounded polling.
+      if (!ac.signal.aborted) this.startPolling(tracked);
     })();
   }
 

@@ -7,8 +7,17 @@
  * real browser + an entitled xAI subscription, so it's exercised manually.
  */
 
-import { describe, it, expect } from 'vitest';
-import { __test } from '../../src/providers/xai-oauth.js';
+import { mkdirSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  __test,
+  clearXaiCredentials,
+  getXaiAuthFilePath,
+  readXaiLoginStatus,
+  xaiLoginNeedsReauth,
+} from '../../src/providers/xai-oauth.js';
+import { writeJsonAtomicSync } from '../../src/utils/atomic-write.js';
 
 /** Build a minimal unsigned JWT with the given claims (header.payload.sig). */
 function fakeJwt(claims: Record<string, unknown>): string {
@@ -141,5 +150,87 @@ describe('xai-oauth — JWT expiry', () => {
 
   it('treats opaque tokens as not-expiring (reactive refresh only)', () => {
     expect(__test.isAccessTokenExpiring('opaque-token')).toBe(false);
+  });
+});
+
+describe('xai-oauth — whoami status without the token', () => {
+  const accessSecret = fakeJwt({
+    email: 'qa@example.test',
+    plan: 'SuperGrok',
+    exp: Math.floor(Date.now() / 1000) + 3600,
+  });
+  const refreshSecret = 'qa-refresh-not-real';
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearXaiCredentials();
+  });
+
+  function writeAuth(
+    tokens: { access_token: string; refresh_token?: string },
+    discovery?: { token_endpoint: string }
+  ): void {
+    const path = getXaiAuthFilePath();
+    mkdirSync(dirname(path), { recursive: true });
+    writeJsonAtomicSync(
+      path,
+      {
+        tokens,
+        ...(discovery
+          ? {
+              discovery: {
+                authorization_endpoint: 'https://auth.x.ai/oauth/authorize',
+                ...discovery,
+              },
+            }
+          : {}),
+      },
+      { mode: 0o600 }
+    );
+  }
+
+  it('reports absent when no credentials are stored', async () => {
+    rmSync(getXaiAuthFilePath(), { force: true });
+    await expect(readXaiLoginStatus()).resolves.toEqual({ state: 'absent' });
+    expect(xaiLoginNeedsReauth()).toBe(false);
+  });
+
+  it('reports a connected login with plan and remaining time, never the tokens', async () => {
+    writeAuth({ access_token: accessSecret, refresh_token: refreshSecret });
+    const status = await readXaiLoginStatus();
+    expect(status.state).toBe('connected');
+    expect(status.plan).toBe('SuperGrok');
+    expect(status.email).toBe('qa@example.test');
+    expect(status.expiresInSeconds).toBeGreaterThan(3500);
+    // The whoami display stays presence-only (integration 19/11): only the
+    // status object is checked here, and it never carries a token.
+    const printed = JSON.stringify(status);
+    expect(printed).not.toContain(accessSecret);
+    expect(printed).not.toContain(refreshSecret);
+  });
+
+  it('reports expired and asks for a new login when refresh returns invalid_grant', async () => {
+    const expired = fakeJwt({
+      email: 'qa@example.test',
+      plan: 'SuperGrok',
+      exp: Math.floor(Date.now() / 1000) - 60,
+    });
+    writeAuth(
+      { access_token: expired, refresh_token: refreshSecret },
+      { token_endpoint: 'http://127.0.0.1/xai-token' }
+    );
+    const fetchMock = vi.fn(
+      async () => new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const status = await readXaiLoginStatus();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(status.state).toBe('expired');
+    expect(status.refreshCode).toBe('invalid_grant');
+    expect(status.plan).toBe('SuperGrok');
+    expect(xaiLoginNeedsReauth()).toBe(true);
+    const printed = JSON.stringify(status);
+    expect(printed).not.toContain(expired);
+    expect(printed).not.toContain(refreshSecret);
   });
 });

@@ -33,7 +33,8 @@ export function resolvePathAgainstWorkspace(
  * Handles `.` and `..` segment normalization.
  */
 function joinRelativePath(basePath: string, relativePath: string): string {
-  const isWin = isWindowsDrivePath(basePath) || isUncPath(basePath);
+  const unc = isUncPath(basePath);
+  const isWin = isWindowsDrivePath(basePath) || unc;
   const sep = isWin ? '\\' : '/';
 
   const base = basePath.replace(/[/\\]+$/, '');
@@ -41,7 +42,7 @@ function joinRelativePath(basePath: string, relativePath: string): string {
   const joined = `${base}${sep}${rel}`;
 
   // Normalize separators then resolve `.` / `..` segments
-  const normalized = joined.replace(/[/\\]+/g, sep);
+  const normalized = (unc ? sep : '') + joined.replace(/[/\\]+/g, sep);
   const parts = normalized.split(sep);
   const resolved: string[] = [];
 
@@ -53,22 +54,24 @@ function joinRelativePath(basePath: string, relativePath: string): string {
   //                                  floor = 1
   //   - POSIX absolute /           → splits to ['', …]
   //                                  floor = 1
-  const floor = isUncPath(basePath) ? 4 : 1;
+  const floor = unc ? 4 : 1;
 
   for (const part of parts) {
     if (part === '.') continue;
-    if (part === '..' && resolved.length > floor) {
-      resolved.pop();
+    if (part === '..') {
+      if (resolved.length > floor) resolved.pop();
     } else {
       resolved.push(part);
     }
   }
 
-  const result = resolved.join(sep);
+  const result = resolved.length === 1 && (resolved[0] === '' || isWindowsDrivePath(basePath))
+    ? resolved[0] + sep
+    : resolved.join(sep);
 
   // Post-resolve prefix check: ensure the path root prefix is preserved.
   // For POSIX paths the root is '/', for Windows drives it's 'X:', for UNC it's '\\\\server\\share'.
-  const rootPrefix = isUncPath(basePath)
+  const rootPrefix = unc
     ? parts.slice(0, 4).join(sep)
     : isWindowsDrivePath(basePath)
       ? parts[0] // e.g. 'C:'

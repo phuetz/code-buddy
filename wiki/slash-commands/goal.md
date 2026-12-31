@@ -24,7 +24,6 @@ consultation du statut de l'objectif persistant en l'absence d'objectif actif.
 
 Attendu : Affichage de l'etat actuel de l'objectif persistant et de la boucle Ralph
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/goal/terminal.txt)
 
 ## Invocation prévue
 

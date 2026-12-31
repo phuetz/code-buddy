@@ -143,3 +143,17 @@ function truncate(text: string, maxLen: number): string {
   if (text.length <= maxLen) return text;
   return text.substring(0, maxLen - 3).trimEnd() + '...';
 }
+
+/** Title for a persisted CLI session, with the historical heuristic as fallback. */
+export async function generateSessionTitle(firstMessage: string, fallback?: string): Promise<string> {
+  if (process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true' && firstMessage?.trim()) {
+    const { tryLocalSubtask } = await import('../providers/local-subtasks.js');
+    const title = await tryLocalSubtask([
+      { role: 'system', content: 'Write only a short session title in the user’s language, up to 60 characters.' },
+      { role: 'user', content: firstMessage.slice(0, 1000) },
+    ]);
+    const firstLine = title?.split(/\r?\n/, 1)[0]?.replace(/^["'`]+|["'`]+$/g, '').trim();
+    if (firstLine) return truncate(firstLine, MAX_TITLE_LENGTH);
+  }
+  return fallback ?? generateConversationTitle(firstMessage);
+}

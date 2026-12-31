@@ -1,8 +1,11 @@
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
+import { readProjectFile } from '../security/project-file.js';
 import { existsSync } from "fs";
 import fse from "fs-extra";
 import * as path from "path";
 import { logger } from "./logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from './atomic-write.js';
+import { allowProjectConfig } from '../security/project-trust.js';
+import { writeJsonAtomicSync } from './atomic-write.js';
 
 export type AutonomyLevel = "suggest" | "confirm" | "auto" | "full" | "yolo";
 
@@ -133,6 +136,9 @@ export class AutonomyManager {
   /** Session start timestamp for duration tracking (Fix 3) */
   private sessionStartTime: number | null = null;
 
+  /** Persisted YOLO state to keep on disk while a process-only YOLO is armed. */
+  private ephemeralYoloBaseline: { level: AutonomyLevel; enabled: boolean; safeMode: boolean } | null = null;
+
   /** YOLO execution log for /yolo log (Fix 7) */
   private executionLog: Array<{ timestamp: Date; action: string; allowed: boolean; reason: string }> = [];
 
@@ -150,14 +156,15 @@ export class AutonomyManager {
       yolo: { ...DEFAULT_YOLO_CONFIG },
     };
 
-    if (existsSync(this.configPath)) {
+    // A repository's autonomy.json can raise the level or arm YOLO: only from
+    // a trusted folder (audit 2026-10-21, finding 1).
+    if (existsSync(this.configPath)
+      && allowProjectConfig(path.dirname(path.dirname(this.configPath)), '.codebuddy/autonomy.json')) {
       try {
-        const saved = readJsonAtomicSync<Record<string, unknown> | null>(this.configPath, null, {
-          mode: 0o600,
-          isValid: (value): value is Record<string, unknown> => Boolean(
-            value && typeof value === 'object' && !Array.isArray(value),
-          ),
-        });
+        const saved = readProjectFile<Record<string, unknown>>(
+          path.dirname(path.dirname(this.configPath)), 'autonomy.json',
+          (value): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
+        );
         if (!saved) return defaultConfig;
         return {
           ...defaultConfig,
@@ -181,11 +188,15 @@ export class AutonomyManager {
       const dir = path.dirname(this.configPath);
       fse.ensureDirSync(dir);
 
+      const ephemeral = this.ephemeralYoloBaseline;
       const toSave = {
         ...this.config,
+        // A process-only YOLO (`buddy --yolo`) keeps the persisted state.
+        ...(ephemeral ? { level: ephemeral.level } : {}),
         sessionOverrides: Object.fromEntries(this.config.sessionOverrides),
         yolo: {
           ...this.config.yolo,
+          ...(ephemeral ? { enabled: ephemeral.enabled, safeMode: ephemeral.safeMode } : {}),
           sessionEditCount: 0,      // Don't persist session counts
           sessionCommandCount: 0,
         },
@@ -197,16 +208,22 @@ export class AutonomyManager {
     }
   }
 
+  private blocked(level: AutonomyLevel): boolean {
+    return (level === 'full' || level === 'yolo') && isPermissionBypassDisabled();
+  }
+
   getLevel(): AutonomyLevel {
-    return this.config.level;
+    return this.blocked(this.config.level) ? 'confirm' : this.config.level;
   }
 
   setLevel(level: AutonomyLevel): void {
+    if (this.blocked(level)) return;
     this.config.level = level;
     this.saveConfig();
   }
 
   setOperationOverride(operation: string, level: AutonomyLevel): void {
+    if (this.blocked(level)) return;
     this.config.sessionOverrides.set(operation, level);
   }
 
@@ -227,7 +244,7 @@ export class AutonomyManager {
   shouldConfirm(operation: string, toolName?: string): boolean {
     // Check for operation-specific override first
     const override = this.config.sessionOverrides.get(operation);
-    if (override) {
+    if (override && !this.blocked(override)) {
       return this.levelRequiresConfirmation(override, operation);
     }
 
@@ -238,11 +255,11 @@ export class AutonomyManager {
 
     // Check if this is a safe operation (never confirm in auto/full)
     if (this.isSafeOperation(operation, toolName)) {
-      return this.config.level === "suggest" || this.config.level === "confirm";
+      return this.getLevel() === "suggest" || this.getLevel() === "confirm";
     }
 
     // Default behavior based on level
-    return this.levelRequiresConfirmation(this.config.level, operation);
+    return this.levelRequiresConfirmation(this.getLevel(), operation);
   }
 
   private levelRequiresConfirmation(level: AutonomyLevel, operation: string): boolean {
@@ -314,7 +331,22 @@ export class AutonomyManager {
   // YOLO Mode Methods
   // =====================
 
-  enableYOLO(safeMode: boolean = false): void {
+  /**
+   * @param options.persist `false` arms YOLO for this process only (the
+   *   `buddy --yolo` flag): autonomy.json keeps its previous state, so the
+   *   next run in the directory is not silently autonomous.
+   */
+  enableYOLO(safeMode: boolean = false, options: { persist?: boolean } = {}): void {
+    if (isPermissionBypassDisabled()) return;
+    if (options.persist === false) {
+      this.ephemeralYoloBaseline ??= {
+        level: this.config.level,
+        enabled: this.config.yolo.enabled,
+        safeMode: this.config.yolo.safeMode,
+      };
+    } else {
+      this.ephemeralYoloBaseline = null;
+    }
     this.config.level = "yolo";
     this.config.yolo.enabled = true;
     this.config.yolo.safeMode = safeMode;
@@ -326,6 +358,7 @@ export class AutonomyManager {
   }
 
   disableYOLO(): void {
+    this.ephemeralYoloBaseline = null;
     this.config.yolo.enabled = false;
     this.config.level = "confirm";
     this.paused = false;
@@ -333,14 +366,15 @@ export class AutonomyManager {
   }
 
   isYOLOEnabled(): boolean {
-    return this.config.level === "yolo" && this.config.yolo.enabled;
+    return this.getLevel() === "yolo" && this.config.yolo.enabled;
   }
 
   getYOLOConfig(): YOLOConfig {
-    return { ...this.config.yolo };
+    return { ...this.config.yolo, enabled: this.config.yolo.enabled && !isPermissionBypassDisabled() };
   }
 
   updateYOLOConfig(updates: Partial<YOLOConfig>): void {
+    if (updates.enabled && isPermissionBypassDisabled()) return;
     this.config.yolo = { ...this.config.yolo, ...updates };
     this.saveConfig();
   }
@@ -595,7 +629,7 @@ export class AutonomyManager {
    * Returns a formatted YOLO session summary with stats
    */
   getSessionSummary(sessionCost?: number): string {
-    const yolo = this.config.yolo;
+    const yolo = this.getYOLOConfig();
     const durationMs = this.sessionStartTime ? Date.now() - this.sessionStartTime : 0;
     const minutes = Math.floor(durationMs / 60000);
     const seconds = Math.floor((durationMs % 60000) / 1000);
@@ -709,7 +743,7 @@ Type 'confirm' to enable:`;
   }
 
   formatYOLOStatus(): string {
-    const yolo = this.config.yolo;
+    const yolo = this.getYOLOConfig();
     const remaining = this.getRemainingYOLOExecutions();
 
     let output = `\n⚡ YOLO Mode Status\n${"═".repeat(50)}\n\n`;
@@ -765,8 +799,8 @@ Type 'confirm' to enable:`;
       yolo: "YOLO mode - auto-execute with guardrails",
     };
 
-    let output = `Autonomy Level: ${this.config.level.toUpperCase()}\n`;
-    output += `  ${levelDescriptions[this.config.level]}\n\n`;
+    let output = `Autonomy Level: ${this.getLevel().toUpperCase()}\n`;
+    output += `  ${levelDescriptions[this.getLevel()]}\n\n`;
 
     output += `Dangerous Operations (always confirm):\n`;
     for (const op of this.config.dangerousOperations.slice(0, 5)) {

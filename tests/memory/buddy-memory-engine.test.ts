@@ -1,29 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
-import { homedir, tmpdir } from 'os';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   CollectiveKnowledgeGraph,
   resetCollectiveKnowledgeGraph,
 } from '../../src/memory/collective-knowledge-graph.js';
-import { BuddyMemoryClient } from '../../src/memory/buddy-memory-client.js';
+import { resolveBuddyMemoryBin, BuddyMemoryClient } from '../../src/memory/buddy-memory-client.js';
 
 // The Rust engine MVP (Phase 1): keyword recall over the shared JSONL ledger via a sidecar.
 // Skips cleanly where the binary isn't built.
 function findBin(): string | null {
-  const env = process.env.CODEBUDDY_BUDDY_MEMORY_BIN;
-  if (env && existsSync(env)) return env;
-  const roots = [
-    join(process.cwd(), 'buddy-memory', 'target'), // in-tree sidecar
-    join(homedir(), 'DEV', 'buddy-memory', 'target'), // standalone fallback
-  ];
-  for (const root of roots) {
-    for (const sub of ['release', 'debug']) {
-      const p = join(root, sub, 'buddy-memory');
-      if (existsSync(p)) return p;
-    }
-  }
-  return null;
+  return resolveBuddyMemoryBin();
 }
 const bin = findBin();
 const hasBin = bin !== null;

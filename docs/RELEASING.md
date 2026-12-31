@@ -20,6 +20,11 @@ it is not part of this procedure. Its dry run is not a publication approval.
 3. Update `package.json`, the root entries in `package-lock.json`, `CHANGELOG.md`,
    and `docs/RELEASE-NOTES-X.Y.Z.md`. Keep README installation instructions and
    feature limitations consistent. Cowork is a separate package and release.
+   With dependencies installed, `npm version X.Y.Z --no-git-tag-version`
+   regenerates the versioned source links in `docs/environment-variables.md`.
+   For a manual version edit, run `npx tsx scripts/generate-environment-reference.ts`.
+   Include the generated page in the candidate and verify it with
+   `npx tsx scripts/generate-environment-reference.ts --check`.
 4. Run `npm run validate` with appropriate test path filters for the change,
    plus the deterministic release suites `npm test -- tests/fleet tests/kanban`
    and `node scripts/ci-audit-gate.mjs`. Build and inspect a fresh package.
@@ -54,10 +59,19 @@ After the concrete candidate, package and CI results pass final technical review
    and attached tarball, and a fresh installed-package smoke. Report the actual
    published version and links only after these checks.
 
-`prepublishOnly` cleans and builds; `prepack` builds, strips source maps and writes
-`dist/codebuddy-runtime.json`. The final workflow package can therefore differ in
-build metadata from a local preview. Compare the published artifact, not just its
-version string. Build timestamps and source revisions are not interchangeable.
+`prepublishOnly` cleans and builds; `prepack` builds, strips source maps and pack-excluded
+compiled tests, writes `codebuddy-runtime.json` (including `distDigest` and CLI binary SHA-256
+attestations in `distribution.bins`), and runs `scripts/check-npm-package.mjs --strict-provenance`.
+In `release.yml`, the workflow packs the tarball once, runs `npm run verify:candidate`
+(`scripts/verify-candidate-package.mjs`) against that exact `.tgz` (verifying tarball SHA-256,
+unpacked manifest and binary hashes, isolated installation `buddy --version` and
+`buddy runtime status --json`, plus divergent-manifest detection), and publishes that verified
+tarball with `--provenance` while attaching both `.tgz` and `.tgz.sha256` to the GitHub release.
+Compare the published artifact and its SHA-256, not just its version string. Build metadata and
+source revisions are not interchangeable.
+
+For a local check, `npm run verify:candidate -- --pack` builds a tarball and runs the
+same verification. Use `--tarball <archive.tgz>` to verify an existing archive.
 
 ## If publication is interrupted
 

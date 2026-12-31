@@ -13,6 +13,7 @@
 // Mock dependencies
 
 import { BashTool } from '../../src/tools/bash';
+import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
 import path from 'path';
 import os from 'os';
 
@@ -39,9 +40,15 @@ jest.mock('../../src/utils/self-healing', () => ({
 
 const isWindows = process.platform === 'win32';
 const itUnix = isWindows ? it.skip : it;
+const shellConfiguration = getShellConfiguration();
 // BashTool runs its commands through PowerShell on Windows (getShellConfiguration),
 // where `ls -la` binds `-la` to no Get-ChildItem parameter and fails.
 const listDirectoryCommand = isWindows ? 'Get-ChildItem -Force' : 'ls -la';
+const noOutputSuccessCommand = shellConfiguration.shell === 'powershell' ? '$null' : 'true';
+
+function environmentVariableCommand(name: string): string {
+  return shellConfiguration.shell === 'powershell' ? `$env:${name}` : `printenv ${name}`;
+}
 
 describe('BashTool', () => {
   let bashTool: BashTool;
@@ -144,15 +151,17 @@ describe('BashTool', () => {
   describe('Timeout Handling', () => {
     // sleep is not available on Windows
     (isWindows ? test.skip : test)('should timeout long-running commands', async () => {
-      // Use a command that reliably runs for a long time
-      const result = await bashTool.execute('sleep 5', 500);
+      const started = performance.now();
+      const result = await bashTool.execute('sleep 60', 500);
+      const elapsed = performance.now() - started;
       expect(result.success).toBe(false);
-      // May timeout or fail with error
-      expect(result.error).toBeDefined();
-    }, 5000);
+      expect(result.error).toMatch(/timed?\s*out/i);
+      // Bien avant la fin naturelle de la commande, même sur une machine chargée.
+      expect(elapsed).toBeLessThan(18_000);
+    }, 20_000);
 
     test('should complete fast commands within timeout', async () => {
-      const result = await bashTool.execute('true', 5000);
+      const result = await bashTool.execute(noOutputSuccessCommand, 5000);
       expect(result.success).toBe(true);
     });
   });
@@ -245,7 +254,7 @@ describe('BashTool', () => {
 
   describe('Output Handling', () => {
     test('should handle empty output', async () => {
-      const result = await bashTool.execute('true');
+      const result = await bashTool.execute(noOutputSuccessCommand);
       expect(result.success).toBe(true);
       // Empty output returns a success message
       expect(result.output).toBeDefined();
@@ -272,13 +281,13 @@ describe('BashTool', () => {
 
   describe('Environment Variables', () => {
     test('should have access to PATH', async () => {
-      const result = await bashTool.execute('printenv PATH');
+      const result = await bashTool.execute(environmentVariableCommand('PATH'));
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
     });
 
     test('should have HOME set', async () => {
-      const result = await bashTool.execute('printenv HOME');
+      const result = await bashTool.execute(environmentVariableCommand('HOME'));
       expect(result.success).toBe(true);
       // Just check it's set, actual value may vary in test environment
       expect(result.output).toBeDefined();

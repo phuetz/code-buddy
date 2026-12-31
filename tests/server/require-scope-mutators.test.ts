@@ -37,12 +37,15 @@ describe('inline mutator scope enforcement', () => {
   let chatKey: string;
   let adminKey: string;
   let previousCsrfProtection: string | undefined;
+  let previousProfile: string | undefined;
   // Admin mutators really run (e.g. /api/auth-profiles/reset saves ~/.codebuddy/auth-profiles.json):
   // the server gets a throwaway HOME so the operator profile is never touched.
   const home = createIsolatedHome('scope-mutators-home-');
 
   beforeAll(async () => {
     home.enter();
+    previousProfile = process.env.CODEBUDDY_HOME;
+    process.env.CODEBUDDY_HOME = join(home.path, '.codebuddy');
     previousCsrfProtection = process.env.CSRF_PROTECTION;
     process.env.CSRF_PROTECTION = 'false';
     chatKey = createApiKey({
@@ -85,6 +88,8 @@ describe('inline mutator scope enforcement', () => {
     // Flush singletons bound to the isolated home before restoring the environment.
     const { resetAuthProfileManager } = await import('../../src/auth/profile-manager.js');
     resetAuthProfileManager();
+    if (previousProfile === undefined) delete process.env.CODEBUDDY_HOME;
+    else process.env.CODEBUDDY_HOME = previousProfile;
     home.leave();
   });
 

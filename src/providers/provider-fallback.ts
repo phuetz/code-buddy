@@ -1,3 +1,4 @@
+import { isOnThisComputer } from './address-key.js';
 import { hasCodexCredentials } from './codex-oauth.js';
 import {
   findRuntimeProvider,
@@ -25,6 +26,10 @@ export interface RuntimeFallbackProvider extends ResolvedRuntimeProvider {
   fallbackSource: RuntimeFallbackSource;
   profileId?: string;
   profileManager?: RuntimeAuthProfilePool;
+}
+
+export function isLocalFailoverCandidate(fallback: RuntimeFallbackProvider): boolean {
+  return fallback.authMode === 'local' && isOnThisComputer(fallback.provider, fallback.baseURL);
 }
 
 export interface RuntimeFallbackResolveOptions {

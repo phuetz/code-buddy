@@ -24,7 +24,6 @@ Consulter les statistiques de performance.
 
 Attendu : Resume des statistiques de performance
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/stats/terminal.txt)
 
 ## Invocation prévue
 

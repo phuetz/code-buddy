@@ -55,6 +55,7 @@ describe('session transcript audit', () => {
 
   it('adds audit issues for non-terminal and malformed turn journal state', () => {
     const audit = auditSessionTranscript('s1', [], {
+      replay: { sessionId: 's1', path: '', exists: true, totalEventCount: 0, malformedLineCount: 0, pendingTurnCount: 0, runCount: 0, runs: [] },
       sessionId: 's1',
       path: '/tmp/s1.jsonl',
       exists: true,
@@ -95,6 +96,7 @@ describe('session transcript audit', () => {
 
   it('repairs missing user messages from recoverable turn submissions', () => {
     const journal = {
+      replay: { sessionId: 's1', path: '', exists: true, totalEventCount: 0, malformedLineCount: 0, pendingTurnCount: 0, runCount: 0, runs: [] },
       sessionId: 's1',
       path: '/tmp/s1.jsonl',
       exists: true,
@@ -166,6 +168,7 @@ describe('session transcript audit', () => {
 
   it('does not repair unrecoverable submitted turns', () => {
     const journal = {
+      replay: { sessionId: 's1', path: '', exists: true, totalEventCount: 0, malformedLineCount: 0, pendingTurnCount: 0, runCount: 0, runs: [] },
       sessionId: 's1',
       path: '/tmp/s1.jsonl',
       exists: true,
@@ -256,6 +259,7 @@ describe('session transcript audit', () => {
 
   it('repairs non-terminal journal turns with an idempotent interruption marker', () => {
     const journal = {
+      replay: { sessionId: 's1', path: '', exists: true, totalEventCount: 0, malformedLineCount: 0, pendingTurnCount: 0, runCount: 0, runs: [] },
       sessionId: 's1',
       path: '/tmp/s1.jsonl',
       exists: true,

@@ -60,7 +60,7 @@ describe('SmartCompactionEngine fallback summary — failed tool preservation', 
 
   /** Run the real fallback path and return the aggressive summary text. */
   async function summaryOf(messages: Message[]): Promise<string> {
-    const { messages: out, result } = await engine.compact(messages);
+    const { messages: out, result } = await engine.compact([...messages, user('next request')]);
     expect(result.strategy).toBe('aggressive');
     const summaryMsg = out.find(
       (m) => typeof m.content === 'string' && m.content.includes('[Conversation context:'),

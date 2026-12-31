@@ -1,6 +1,7 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'node:path';
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import {
   extractJson,
   generateEditProposal,
@@ -39,55 +40,56 @@ describe('extractJson', () => {
 });
 
 describe('generateEditProposal', () => {
-  const repoPath = path.resolve('D:/CascadeProjects/grok-cli-weekend');
+  let repoPath: string;
+  let dispatch: AgenticCodingEditProposalProducerDispatch;
   const allowedPaths = ['docs/example.md', 'src/hello.ts'];
 
   beforeEach(async () => {
-    await fs.mkdir(repoPath, { recursive: true });
+    repoPath = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-edit-proposal-'));
     await fs.writeFile(
       path.join(repoPath, 'task.json'),
       JSON.stringify({ allowedPaths }),
       'utf8'
     );
+
+    dispatch = {
+      kind: 'agentic-coding-edit-proposal-producer-dispatch',
+      generatedAt: new Date().toISOString(),
+      allowedTools: ['file_read', 'rg', 'git_status'],
+      disallowedActions: [],
+      input: {
+        repo: repoPath,
+        taskFile: path.join(repoPath, 'task.json'),
+        proposalPromptFile: path.join(repoPath, 'prompt.md'),
+      },
+      output: {
+        editProposalFile: path.join(repoPath, 'edit-proposal.json'),
+        reviewCommand: { executable: 'buddy', args: [] },
+        schema: {},
+      },
+      currentState: {
+        approvalState: 'draft',
+        workflow: {
+          nodeErrors: [],
+          blockedNodeIds: [],
+          nodes: [],
+          edges: [],
+        },
+      },
+      runPolicy: {
+        cwd: repoPath,
+        maxToolRounds: 5,
+        mode: 'data_only_edit_proposal',
+      },
+      messages: [
+        { role: 'user', content: 'Generate edits.' }
+      ],
+    };
   });
 
   afterEach(async () => {
-    await fs.rm(path.join(repoPath, 'task.json'), { force: true });
+    await fs.rm(repoPath, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
-
-  const dispatch: AgenticCodingEditProposalProducerDispatch = {
-    kind: 'agentic-coding-edit-proposal-producer-dispatch',
-    generatedAt: new Date().toISOString(),
-    allowedTools: ['file_read', 'rg', 'git_status'],
-    disallowedActions: [],
-    input: {
-      repo: repoPath,
-      taskFile: path.join(repoPath, 'task.json'),
-      proposalPromptFile: path.join(repoPath, 'prompt.md'),
-    },
-    output: {
-      editProposalFile: path.join(repoPath, 'edit-proposal.json'),
-      reviewCommand: { executable: 'buddy', args: [] },
-      schema: {},
-    },
-    currentState: {
-      approvalState: 'draft',
-      workflow: {
-        nodeErrors: [],
-        blockedNodeIds: [],
-        nodes: [],
-        edges: [],
-      },
-    },
-    runPolicy: {
-      cwd: repoPath,
-      maxToolRounds: 5,
-      mode: 'data_only_edit_proposal',
-    },
-    messages: [
-      { role: 'user', content: 'Generate edits.' }
-    ],
-  };
 
   it('runs a tool loop and returns a valid edit proposal', async () => {
     // We will simulate 2 chat calls:
@@ -212,6 +214,70 @@ describe('generateEditProposal', () => {
     );
 
     expect(result.summary).toBe('Fix secret');
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps reads and searches inside the contract paths, links included', async () => {
+    const outsideRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-outside-'));
+    try {
+      await fs.mkdir(path.join(repoPath, 'docs/sub'), { recursive: true });
+      await fs.mkdir(path.join(repoPath, 'src'));
+      const write = (file: string) => fs.writeFile(path.join(repoPath, file), `needle in ${file}\n`);
+      await Promise.all(['docs/a.md', 'docs/sub/b.md', 'docs/.hidden.md', 'src/other.ts', 'outside.txt', 'single.md'].map(write));
+      await fs.writeFile(path.join(repoPath, 'docs/option.md'), 'a --hidden word\n');
+      await fs.writeFile(path.join(outsideRepo, 'far.md'), 'needle far away\n');
+      await fs.symlink('../outside.txt', path.join(repoPath, 'docs/link.md'));
+      await fs.symlink(outsideRepo, path.join(repoPath, 'docs/linked'));
+      await fs.symlink(outsideRepo, path.join(repoPath, 'elsewhere'));
+      const call = (name: string, args: object, index: number) =>
+        ({ id: String(index), type: 'function', function: { name, arguments: JSON.stringify(args) } });
+      const tool_calls = [
+        call('rg', { query: 'needle' }, 0), call('rg', { query: '--hidden' }, 1),
+        call('file_read', { path: 'docs/link.md' }, 2), call('file_read', { path: 'docs/linked/far.md' }, 3),
+        call('file_read', { path: 'docs/a.md' }, 4),
+      ];
+      const chat = vi.fn()
+        .mockResolvedValueOnce({ choices: [{ message: { role: 'assistant', tool_calls } }] })
+        .mockResolvedValueOnce({ choices: [{ message: { role: 'assistant', content: JSON.stringify({
+          summary: 'Test fixture', edits: [{ type: 'replace_text', path: 'docs/a.md', find: 'needle', replace: 'pin' }],
+        }) } }] });
+      // The scope given by the caller wins over the task file, which may be missing on resume.
+      await generateEditProposal(
+        { ...dispatch, input: { ...dispatch.input, taskFile: '' } },
+        { chat } as unknown as CodeBuddyClient,
+        ['docs/...', 'single.md', 'elsewhere/...', 'absent.md'],
+      );
+      const outputs: string[] = chat.mock.calls[1]?.[0]
+        .filter((message: CodeBuddyMessage) => message.role === 'tool').map((message: CodeBuddyMessage) => message.content);
+      const files = (output: string) => (JSON.parse(output) as Array<{ file: string }>).map(match => match.file).sort();
+      expect(files(outputs[0]!)).toEqual(['docs/a.md', 'docs/sub/b.md', 'single.md']);
+      expect(files(outputs[1]!)).toEqual(['docs/option.md']);
+      expect(outputs[2]).toContain('outside the allowed paths');
+      expect(outputs[3]).toContain('outside the allowed paths');
+      expect(outputs[4]).toBe('needle in docs/a.md\n');
+    } finally {
+      await fs.rm(outsideRepo, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it('accepts a canonical file under a ./ scope and refuses traversal', async () => {
+    await fs.writeFile(dispatch.input.taskFile, JSON.stringify({ allowedPaths: ['./docs/...'] }));
+    await fs.mkdir(path.join(repoPath, 'docs'));
+    await fs.writeFile(path.join(repoPath, 'docs/example.md'), 'allowed fixture');
+    await fs.writeFile(path.join(repoPath, 'outside.txt'), 'outside fixture');
+    const tool_calls = ['docs/example.md', './docs/../outside.txt', 'docs/../outside.txt'].map((file, index) => ({
+      id: String(index), type: 'function', function: { name: 'file_read', arguments: JSON.stringify({ path: file }) },
+    }));
+    const chat = vi.fn()
+      .mockResolvedValueOnce({ choices: [{ message: { role: 'assistant', tool_calls } }] })
+      .mockResolvedValueOnce({ choices: [{ message: { role: 'assistant', content: JSON.stringify({
+        summary: 'Test fixture', edits: [{ type: 'replace_text', path: 'docs/example.md', find: 'allowed', replace: 'edited' }],
+      }) } }] });
+    await generateEditProposal(dispatch, { chat } as unknown as CodeBuddyClient);
+    const outputs = chat.mock.calls[1]?.[0].filter((message: CodeBuddyMessage) => message.role === 'tool');
+    expect(outputs.map((message: CodeBuddyMessage) => message.content)).toEqual([
+      'allowed fixture', expect.stringContaining('outside the allowed contract paths'),
+      expect.stringContaining('outside the allowed contract paths'),
+    ]);
   });
 
   it('handles git_status and ripgrep mock tool calls', async () => {

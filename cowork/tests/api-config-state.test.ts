@@ -1,3 +1,4 @@
+import { defaultModelOf } from '../src/shared/model-data';
 import { describe, expect, it } from 'vitest';
 import type { AppConfig } from '../src/renderer/types';
 import fs from 'node:fs';
@@ -15,6 +16,8 @@ import {
 } from '../src/renderer/hooks/useApiConfigState';
 
 const hookPath = path.resolve(process.cwd(), 'src/renderer/hooks/useApiConfigState.ts');
+
+const DEFAULT_OPENAI = defaultModelOf('openai');
 
 describe('api config state helpers', () => {
   it('maps provider/protocol to profile key and back', () => {
@@ -292,12 +295,12 @@ describe('api config state helpers', () => {
       activeProfileKey: 'custom:openai',
       apiKey: '',
       baseUrl: 'https://api.openai.com/v1',
-      model: 'gpt-5.4',
+      model: DEFAULT_OPENAI,
       profiles: {
         'custom:openai': {
           apiKey: '',
           baseUrl: 'https://api.openai.com/v1',
-          model: 'gpt-5.4',
+          model: DEFAULT_OPENAI,
         },
       },
       isConfigured: false,
@@ -306,7 +309,17 @@ describe('api config state helpers', () => {
     const snapshot = buildApiConfigSnapshot(config, FALLBACK_PROVIDER_PRESETS);
     expect(snapshot.profiles['custom:openai'].useCustomModel).toBe(true);
     expect(snapshot.profiles['custom:openai'].customModel).toBe('');
-    expect(snapshot.profiles['custom:openai'].model).toBe('gpt-5.4');
+    expect(snapshot.profiles['custom:openai'].model).toBe(DEFAULT_OPENAI);
+  });
+
+  it('keeps the model a user saved when the shipped default changes', () => {
+    const config = {
+      provider: 'custom', customProtocol: 'openai', activeProfileKey: 'custom:openai', apiKey: '',
+      baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.3-codex', isConfigured: true,
+      profiles: { 'custom:openai': { apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.3-codex' } },
+    } as AppConfig;
+    const { useCustomModel, customModel, model } = buildApiConfigSnapshot(config, FALLBACK_PROVIDER_PRESETS).profiles['custom:openai'];
+    expect(useCustomModel ? customModel : model).toBe('gpt-5.3-codex');
   });
 
   it('exposes updated preset lists and custom guidance', () => {
@@ -316,7 +329,7 @@ describe('api config state helpers', () => {
     );
     expect(FALLBACK_PROVIDER_PRESETS.openai.models.map((item) => item.id)).not.toContain('gpt-5.2');
     expect(FALLBACK_PROVIDER_PRESETS.anthropic.models.map((item) => item.id)).toContain(
-      'claude-sonnet-4-6'
+      'claude-sonnet-5-5'
     );
     expect(FALLBACK_PROVIDER_PRESETS.gemini.models.map((item) => item.id)).toContain(
       'gemini-3.1-pro-preview'

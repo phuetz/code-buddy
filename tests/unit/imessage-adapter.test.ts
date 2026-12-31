@@ -290,8 +290,8 @@ describe('IMessageAdapter', () => {
 
     it('should return chat list', async () => {
       const chats = [
-        { guid: 'chat-1', displayName: 'Alice', participants: ['alice@icloud.com'], lastMessage: 'Hey' },
-        { guid: 'chat-2', displayName: 'Bob', participants: ['bob@icloud.com'] },
+        { guid: 'chat-1', displayName: 'Alice', participants: ['alice@example.com'], lastMessage: 'Hey' },
+        { guid: 'chat-2', displayName: 'Bob', participants: ['bob@example.com'] },
       ];
 
       setupFetchRouter({
@@ -460,7 +460,7 @@ describe('IMessageAdapter', () => {
         {
           guid: 'msg-in-1',
           text: 'Hey there!',
-          handle: 'alice@icloud.com',
+          handle: 'alice@example.com',
           chatGuid: 'chat-1',
           dateCreated: new Date(Date.now() + 1000).toISOString(),
           isFromMe: false,
@@ -468,7 +468,7 @@ describe('IMessageAdapter', () => {
         {
           guid: 'msg-in-2',
           text: 'How are you?',
-          handle: 'bob@icloud.com',
+          handle: 'bob@example.com',
           chatGuid: 'chat-2',
           dateCreated: new Date(Date.now() + 2000).toISOString(),
           isFromMe: false,
@@ -500,7 +500,7 @@ describe('IMessageAdapter', () => {
       const firstCall = messageHandler.mock.calls[0][0];
       expect(firstCall.id).toBe('msg-in-1');
       expect(firstCall.content).toBe('Hey there!');
-      expect(firstCall.sender).toBe('alice@icloud.com');
+      expect(firstCall.sender).toBe('alice@example.com');
       expect(firstCall.chatGuid).toBe('chat-1');
 
       const secondCall = messageHandler.mock.calls[1][0];

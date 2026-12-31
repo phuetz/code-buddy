@@ -340,12 +340,18 @@ describe('declared provider failover (CODEBUDDY_PROVIDER_FALLBACK)', () => {
 
   it('LOCAL_ONLY skips a cloud backup', async () => {
     process.env.CODEBUDDY_PROVIDER_FALLBACK = 'true';
-    process.env.CODEBUDDY_LOCAL_ONLY = 'true';
+    process.env.CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY = 'true';
     mockCreate.mockRejectedValueOnce(quotaError());
     const client = new CodeBuddyClient('primary-key', 'grok-code-fast-1', 'https://api.x.ai/v1', {
       fallbackProviders: [openaiFallback()],
     });
     await expect(client.chat([{ role: 'user', content: 'hello' }], [])).rejects.toThrow('usage_limit_reached');
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    // CODEBUDDY_LOCAL_ONLY also covers the primary: nothing leaves the machine.
+    delete process.env.CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY;
+    process.env.CODEBUDDY_LOCAL_ONLY = 'true';
+    resetProviderHealthStoreForTests();
+    await expect(client.chat([{ role: 'user', content: 'hello' }], [])).rejects.toThrow('CODEBUDDY_LOCAL_ONLY');
     expect(mockCreate).toHaveBeenCalledTimes(1);
   });
 

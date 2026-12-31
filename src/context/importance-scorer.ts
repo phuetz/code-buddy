@@ -6,7 +6,7 @@
  * the scoring logic from EnhancedContextCompressor into a configurable utility.
  */
 
-import { CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { textFromMessageContent } from './token-counter.js';
 import type { ContentType } from './types.js';
 

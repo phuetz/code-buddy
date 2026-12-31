@@ -22,7 +22,6 @@ affichage de la liste de toutes les branches de conversation.
 
 Attendu : Affichage de la liste de toutes les branches de conversation
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/branches/terminal.txt)
 
 ## Invocation prévue
 

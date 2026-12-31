@@ -27,13 +27,13 @@ describe('Session Intelligence routing', () => {
   it('recognises a loopback Lemonade profile as the fastest conversational path', () => {
     const sets = [
       {
-        id: 'deep-local', name: 'Deep local', provider: 'custom', customProtocol: 'openai', activeProfileKey: 'deep',
-        profiles: { deep: { apiKey: 'lemonade', baseUrl: 'http://127.0.0.1:13305/api/v1', model: 'Qwen3.6-35B-A3B-MTP-GGUF' } },
+        id: 'deep-local', name: 'Deep local', provider: 'custom', customProtocol: 'openai', activeProfileKey: 'custom:openai',
+        profiles: { 'custom:openai': { apiKey: 'lemonade', baseUrl: 'http://127.0.0.1:13305/api/v1', model: 'Qwen3.6-35B-A3B-MTP-GGUF' } },
         enableThinking: false, updatedAt: '',
       },
       {
-        id: 'voice-lemonade', name: 'Voice Lemonade', provider: 'custom', customProtocol: 'openai', activeProfileKey: 'voice',
-        profiles: { voice: { apiKey: 'lemonade', baseUrl: 'http://127.0.0.1:13305/api/v1', model: 'Qwen2.5-1.5B-Instruct-GGUF-Q4_K_M' } },
+        id: 'voice-lemonade', name: 'Voice Lemonade', provider: 'custom', customProtocol: 'openai', activeProfileKey: 'custom:openai',
+        profiles: { 'custom:openai': { apiKey: 'lemonade', baseUrl: 'http://127.0.0.1:13305/api/v1', model: 'Qwen2.5-1.5B-Instruct-GGUF-Q4_K_M' } },
         enableThinking: false, updatedAt: '',
       },
     ] as ApiConfigSet[];
@@ -43,6 +43,16 @@ describe('Session Intelligence routing', () => {
       model: 'Qwen2.5-1.5B-Instruct-GGUF-Q4_K_M',
       executionLocation: 'local',
     });
+  });
+
+  it('does not borrow token latency or runtime identity from an earlier turn', () => {
+    const current = { totalMs: 250, model: 'B', measuredAt: 2 };
+    const intelligence = appendLatencyMeasurement({
+      thinkingLevel: 'minimal', fastMode: true, executionLocation: 'local', latencyBudgetMs: 700,
+      lastLatency: { firstTokenMs: 5000, configSetId: 'old', measuredAt: 1 },
+    }, current);
+    expect(intelligence.lastLatency).toEqual(current);
+    expect(summarizeLatencyHistory(intelligence)).toMatchObject({ p50Ms: 250, consecutiveBudgetBreaches: 0 });
   });
 
   it('keeps a bounded latency history and detects consecutive budget misses', () => {

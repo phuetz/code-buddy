@@ -12,10 +12,8 @@
 
 import Store from 'electron-store';
 import { log, logWarn } from '../utils/logger';
-import {
-  createEncryptedStoreWithKeyRotation,
-  getLegacyDerivedKeyHexes,
-} from '../utils/store-encryption';
+import { createEncryptedStoreWithKeyRotation } from '../utils/store-encryption';
+import { openEncryptedStoreKeys } from '../utils/store-key-material';
 
 export interface RemoteBackendConfig {
   /** Base URL of the remote backend, e.g. `ws://host:3001` or `http://host:3000`. */
@@ -35,19 +33,24 @@ const DEFAULT_REMOTE_BACKEND_CONFIG: RemoteBackendConfig = {
 type RemoteBackendConfigRecord = RemoteBackendConfig & Record<string, unknown>;
 
 class RemoteBackendConfigStore {
-  private store: Store<RemoteBackendConfig>;
+  private encryptedStore: Store<RemoteBackendConfig> | null = null;
 
-  constructor() {
-    this.store = createEncryptedStoreWithKeyRotation<RemoteBackendConfigRecord>({
-      stableKey: 'open-cowork-remote-backend-stable-v1',
-      legacyKeys: [
-        ...getLegacyDerivedKeyHexes({
-          moduleDirname: __dirname,
-          stableSeed: 'open-cowork-remote-backend-stable-v1',
-          legacySeed: 'open-cowork-remote-backend-v1',
-          salt: 'open-cowork-remote-backend-salt',
-        }),
-      ],
+  /** Ouverture au premier accès, après que l'application est prête. */
+  private get store(): Store<RemoteBackendConfig> {
+    if (!this.encryptedStore) {
+      this.encryptedStore = this.openEncryptedStore();
+    }
+    return this.encryptedStore;
+  }
+
+  private openEncryptedStore(): Store<RemoteBackendConfig> {
+    const storeKeys = openEncryptedStoreKeys({
+      scope: 'remoteBackend',
+      moduleDirname: __dirname,
+    });
+    return createEncryptedStoreWithKeyRotation<RemoteBackendConfigRecord>({
+      stableKey: storeKeys.stableKey,
+      legacyKeys: storeKeys.legacyKeys,
       storeOptions: {
         name: 'remote-backend-config',
         projectName: 'open-cowork',

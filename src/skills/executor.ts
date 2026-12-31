@@ -92,19 +92,17 @@ export class SkillExecutor extends EventEmitter {
         arguments: context.request ? context.request.split(/\s+/) : [],
         workingDir: context.cwd,
       };
-      if (skill.content.rawMarkdown) {
-        skill.content.rawMarkdown = resolver.resolve(skill.content.rawMarkdown, skillCtx);
+      // Never reparse substituted arguments as shell syntax, including when
+      // the registry reuses the same skill for another scheduled invocation.
+      const content = { ...skill.content };
+      for (const field of ['rawMarkdown', 'description'] as const) {
+        const template = content[field];
+        if (template) content[field] = resolveBashInjections(template, context.cwd, skill.sourcePath);
       }
-      if (skill.content.description) {
-        skill.content.description = resolver.resolve(skill.content.description, skillCtx);
-      }
-
-      // CC11: Resolve !`command` bash injections
-      if (skill.content.rawMarkdown) {
-        skill.content.rawMarkdown = resolveBashInjections(skill.content.rawMarkdown, context.cwd);
-      }
-      if (skill.content.description) {
-        skill.content.description = resolveBashInjections(skill.content.description, context.cwd);
+      skill = { ...skill, content };
+      for (const field of ['rawMarkdown', 'description'] as const) {
+        const template = content[field];
+        if (template) skill.content[field] = resolver.resolve(template, skillCtx);
       }
 
       // Execute based on skill content

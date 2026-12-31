@@ -25,7 +25,6 @@ Une occurrence remplacée dans invoice.js ; git-after.txt confirme QA\_REPLACED 
 
 Attendu : Le marqueur QA\_CHANGE dans invoice.js devient QA\_REPLACED, modification prouvée par git diff.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/replace/terminal.txt)
 
 ## Invocation prévue
 

@@ -35,7 +35,11 @@ export const BLOCKED_PATTERNS: RegExp[] = [
   /\b(?:invoke-expression|iex)(?=\s|$)/i, // Invoke arbitrary PowerShell text
   /\|\s*(?:invoke-expression|iex)(?=\s|$)/i, // Download/decode pipe to iex
   /\bremove-item\b(?=[^|;&\r\n]*\s-(?:recurse|r)\b)(?=[^|;&\r\n]*\s-(?:force|fo)\b)/i,
+  /\bclear-disk\b/i,                    // Remove partition information and disk data
+  /\binitialize-disk\b/i,               // Initialize a Windows disk
+  /\bremove-partition\b/i,              // Remove a Windows disk partition
   /\bformat-volume\b/i,                 // Format a Windows volume
+  /\b(?:stop|restart)-computer\b/i,     // Shut down or restart the Windows host
   /\bset-executionpolicy\b/i,           // Weaken PowerShell script policy
   /\breg(?:\.exe)?\s+delete\b/i,        // Delete registry data
   /\bvssadmin(?:\.exe)?\s+delete\s+shadows\b/i, // Delete recovery snapshots

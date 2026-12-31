@@ -29,3 +29,15 @@ are downloaded by `scripts/fetch-pocket-tts.sh` and are **not** stored in git.
 Use of the Kyutai weights must comply with the model card (no non-consensual
 voice impersonation, no deception presenting generated speech as a genuine
 recording of a real person).
+
+## In-process STT build dependency (`--features stt` / `--features live-audio`)
+
+- **`option-ext` 0.2.0** — **MPL-2.0** (Copyright Simon Ochsenreither,
+  https://github.com/soc/option-ext, Cargo checksum
+  `04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d`).
+  Pulled into `buddy-sense/Cargo.lock` through
+  `sherpa-rs 0.6.8 -> sherpa-rs-sys 0.6.8 ([build-dependencies.dirs]) -> dirs -> dirs-sys -> option-ext`.
+  It is a build-script (`build.rs`) dependency only, unmodified, and is not
+  linked into the compiled `buddy-sense` runtime binary.
+- **`r-efi` 5.3.0 / 6.0.0** — dual/triple licensed
+  `MIT OR Apache-2.0 OR LGPL-2.1-or-later`; Code Buddy elects `MIT` / `Apache-2.0`.

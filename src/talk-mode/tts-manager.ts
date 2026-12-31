@@ -1,3 +1,4 @@
+import { prepareSpeech } from '../sensory/speech-sanitizer.js';
 /**
  * TTS Manager
  *
@@ -341,6 +342,8 @@ export class TTSManager extends EventEmitter {
       throw new Error('No TTS provider available');
     }
 
+    text = prepareSpeech(text) ?? '';
+    if (!text) throw new Error('Empty spoken output');
     const fullOptions: SynthesisOptions = {
       ...this.config.defaultOptions,
       ...options,

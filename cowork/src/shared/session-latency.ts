@@ -23,10 +23,10 @@ export function appendLatencyMeasurement(
   intelligence: SessionIntelligence,
   measurement: SessionLatencyMetrics,
 ): SessionIntelligence {
-  const merged = { ...intelligence.lastLatency, ...measurement };
-  const latencyHistory = [...(intelligence.latencyHistory ?? []), merged]
+  const sample = { ...measurement };
+  const latencyHistory = [...(intelligence.latencyHistory ?? []), sample]
     .slice(-SESSION_LATENCY_HISTORY_LIMIT);
-  return { ...intelligence, lastLatency: merged, latencyHistory };
+  return { ...intelligence, lastLatency: sample, latencyHistory };
 }
 
 export function summarizeLatencyHistory(

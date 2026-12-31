@@ -228,5 +228,5 @@ queueing without bound.
   Agents explicitly call `fleet_room`; the pilot continues to choose and supervise tasks.
 - No automatic deployment of peers or WorkflowBuilder event adapter in this lot.
 
-See the integration report `docs/reports/2026-09/INTEGRATION-BUZZ-OPUS.md` for
-the Buzz comparison, the reuse/adaptation/exclusion matrix and the open review items.
+The September 2026 integration report is not in the public tree. The limits
+above are the published remainder of that comparison.

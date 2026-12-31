@@ -2,13 +2,18 @@
 # Généré depuis le schéma TOML. Chaque clé d'écriture a un marqueur « cle: ».
 # Le défaut est indiqué en commentaire. Une clé absente du fichier réel n'est pas inventée à l'écriture.
 # Les adresses d'exemple ne sont pas des services. Aucune clé secrète n'est écrite ici.
-# model_id, mode replace, les rôles autres que primary et le cache de fenêtre ne sont pas des clés d'écriture.
+# model_id, mode replace et le cache de fenêtre ne sont pas des clés d'écriture.
 # Chaque table n'est ouverte qu'une fois. Une clé qui est déjà une table n'est pas aussi une valeur.
 
 # cle: active_model
 # défaut : grok-code-fast
 # Modèle actif. La valeur du fichier généré ne masque pas le fournisseur détecté
 active_model = "grok-code-fast"
+
+# cle: codexClientVersion
+# défaut : absent
+# Version du client Codex annoncée au catalogue ChatGPT
+codexClientVersion = "exemple"
 
 # cle: advisor
 # défaut : absent
@@ -536,13 +541,43 @@ editor = "exemple"
 
 # cle: model_roles
 # défaut : absent
-# Rôles. Seul primary est lu
+# Rôles de modèles ; primary choisit la session
 
 [model_roles]
+# cle: model_roles.a2a
+# défaut : absent
+# Modèle du rôle a2a
+a2a = "exemple"
+
+# cle: model_roles.companion
+# défaut : absent
+# Modèle du rôle companion
+companion = "exemple"
+
+# cle: model_roles.fast
+# défaut : absent
+# Modèle du rôle fast
+fast = "exemple"
+
 # cle: model_roles.primary
 # défaut : absent
-# Modèle principal de la session
+# Modèle du rôle primary
 primary = "exemple"
+
+# cle: model_roles.reasoning
+# défaut : absent
+# Modèle du rôle reasoning
+reasoning = "exemple"
+
+# cle: model_roles.video
+# défaut : absent
+# Modèle du rôle video
+video = "exemple"
+
+# cle: model_roles.vision
+# défaut : absent
+# Modèle du rôle vision
+vision = "exemple"
 
 # cle: models
 # défaut : absent
@@ -1326,13 +1361,43 @@ editor = "exemple"
 
 # cle: profiles.*.model_roles
 # défaut : absent
-# Rôles. Seul primary est lu
+# Rôles de modèles ; primary choisit la session
 
 [profiles.exemple.model_roles]
+# cle: profiles.*.model_roles.a2a
+# défaut : absent
+# Modèle du rôle a2a
+a2a = "exemple"
+
+# cle: profiles.*.model_roles.companion
+# défaut : absent
+# Modèle du rôle companion
+companion = "exemple"
+
+# cle: profiles.*.model_roles.fast
+# défaut : absent
+# Modèle du rôle fast
+fast = "exemple"
+
 # cle: profiles.*.model_roles.primary
 # défaut : absent
-# Modèle principal de la session
+# Modèle du rôle primary
 primary = "exemple"
+
+# cle: profiles.*.model_roles.reasoning
+# défaut : absent
+# Modèle du rôle reasoning
+reasoning = "exemple"
+
+# cle: profiles.*.model_roles.video
+# défaut : absent
+# Modèle du rôle video
+video = "exemple"
+
+# cle: profiles.*.model_roles.vision
+# défaut : absent
+# Modèle du rôle vision
+vision = "exemple"
 
 # cle: profiles.*.models
 # défaut : absent

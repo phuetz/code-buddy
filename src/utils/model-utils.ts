@@ -2,6 +2,8 @@
  * Model validation and utility functions
  */
 
+import { getAnthropicModel } from '../config/model-defaults.js';
+import { fallbackData, MODEL_DEFAULTS } from '../config/model-fallbacks.js';
 import { SUPPORTED_MODELS } from '../config/constants.js';
 import { findModelToolConfig } from '../config/model-tools.js';
 import { ValidationError } from './errors.js';
@@ -91,19 +93,19 @@ export function validateModel(model: string, strict: boolean = false): void {
 export function getDefaultModel(provider: ModelProvider = 'xai'): string {
   switch (provider) {
     case 'xai':
-      return 'grok-4-latest';
+      return MODEL_DEFAULTS.xai;
     case 'anthropic':
-      return 'claude-opus-4-6';
+      return getAnthropicModel();
     case 'openai':
-      return 'gpt-4o';
+      return MODEL_DEFAULTS.openai;
     case 'google':
-      return 'gemini-2.5-pro';
+      return fallbackData.roles.reasoning.google;
     case 'lmstudio':
-      return 'local-model';
+      return MODEL_DEFAULTS.lmstudio;
     case 'ollama':
-      return 'llama3.2';
+      return MODEL_DEFAULTS.ollama;
     default:
-      return 'grok-4-latest';
+      return MODEL_DEFAULTS.xai;
   }
 }
 

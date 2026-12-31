@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
  * Multi-Language Code Formatter
  *
@@ -141,6 +142,7 @@ function formatJavaScript(
   try {
     const ext = language === 'typescript' ? 'ts' : 'js';
     const result = spawnSync('npx', [
+      ...(isLocalOnly() ? ['--offline'] : []),
       'prettier',
       `--stdin-filepath=file.${ext}`,
       '--tab-width', String(opts.indentSize || 2),
@@ -531,7 +533,7 @@ export function checkFormatters(): Record<string, boolean> {
 
   for (const [name, { check }] of Object.entries(formatters)) {
     try {
-      execSync(check, { stdio: 'pipe' });
+      execSync(isLocalOnly() ? check.replace(/^npx /, 'npx --offline ') : check, { stdio: 'pipe' });
       available[name] = true;
     } catch {
       available[name] = false;

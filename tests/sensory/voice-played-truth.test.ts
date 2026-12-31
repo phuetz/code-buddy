@@ -9,6 +9,11 @@ import { streamToSpeech } from '../../src/sensory/voice-stream.js';
 // what was actually played; none of the Jarvis projects does.
 const passthroughGuard = (fn: () => Promise<unknown>): Promise<void> => fn().then(() => undefined);
 const noUnlink = async (): Promise<void> => {};
+const nodePlayer = (exitCode: number) => Promise.resolve({
+  cmd: process.execPath,
+  stdinArgs: [],
+  fileArgs: () => ['-e', `process.exitCode = ${exitCode}`],
+});
 
 async function* sentences(): AsyncGenerator<string> {
   yield 'Première phrase. Deuxième phrase.';
@@ -16,13 +21,13 @@ async function* sentences(): AsyncGenerator<string> {
 
 describe('what counts as spoken', () => {
   it('defaultPlay reports a player that exits in error as not played', async () => {
-    const failing = Promise.resolve({ cmd: 'false', stdinArgs: [], fileArgs: () => [] });
+    const failing = nodePlayer(1);
     const played = await __voiceAudioPlayerTest.defaultPlay('/nonexistent.wav', { alreadyNormalized: true }, failing);
     expect(played).toBe(false);
   });
 
   it('defaultPlay reports a player that exits cleanly as played', async () => {
-    const working = Promise.resolve({ cmd: 'true', stdinArgs: [], fileArgs: () => [] });
+    const working = nodePlayer(0);
     const played = await __voiceAudioPlayerTest.defaultPlay('/nonexistent.wav', { alreadyNormalized: true }, working);
     expect(played).toBe(true);
   });

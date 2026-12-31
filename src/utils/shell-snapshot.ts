@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { safeGitCommand } from './git-safety.js';
 /**
  * Shell Environment Snapshots
  *
@@ -111,6 +113,7 @@ const SECRET_PATTERNS = [
 
 function execSafe(command: string, timeoutMs: number = 3000): string | undefined {
   try {
+    assertHostLaunch();
     return execSync(command, {
       encoding: 'utf-8',
       timeout: timeoutMs,
@@ -248,7 +251,7 @@ export async function captureShellSnapshot(): Promise<ShellSnapshot> {
   // Tool versions
   const nodeVersion = execSafe('node --version');
   const npmVersion = execSafe('npm --version');
-  const gitVersion = execSafe('git --version')?.replace('git version ', '');
+  const gitVersion = execSafe(safeGitCommand('git --version'))?.replace(safeGitCommand('git version '), '');
   const pythonVersion = execSafe('python3 --version')?.replace('Python ', '')
     ?? execSafe('python --version')?.replace('Python ', '');
 

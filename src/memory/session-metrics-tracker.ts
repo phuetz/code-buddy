@@ -18,6 +18,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
+import { isHeadlessProjectStateSuspended } from '../utils/headless-project-state.js';
 
 const CODEBUDDY_DIR = '.codebuddy';
 const METRICS_FILE = 'session-metrics.json';
@@ -43,7 +44,14 @@ function metricsPath(cwd: string) {
 }
 
 /** Read the current snapshot, or an empty one. */
+/** In-process snapshots while project state is suspended (`buddy -p`). */
+const inMemory = new Map<string, SessionMetrics>();
+
 export function loadSessionMetrics(workDir: string = process.cwd()): SessionMetrics {
+  if (isHeadlessProjectStateSuspended()) {
+    const held = inMemory.get(path.resolve(workDir));
+    return held ? { ...held, filesTouched: [...held.filesTouched] } : { ...EMPTY, filesTouched: [] };
+  }
   const p = metricsPath(workDir);
   if (!fs.existsSync(p)) return { ...EMPTY, filesTouched: [] };
   try {
@@ -72,10 +80,14 @@ export function loadSessionMetricsFromDisk(workDir: string = process.cwd()): Ses
 }
 
 function persist(metrics: SessionMetrics, cwd: string) {
-  const dir = path.join(cwd, CODEBUDDY_DIR);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
   const out: SessionMetrics = { ...metrics, updatedAt: new Date().toISOString() };
-  fs.writeFileSync(metricsPath(cwd), JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
+  if (isHeadlessProjectStateSuspended()) {
+    inMemory.set(path.resolve(cwd), { ...out, filesTouched: [...out.filesTouched] });
+  } else {
+    const dir = path.join(cwd, CODEBUDDY_DIR);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(metricsPath(cwd), JSON.stringify(out, null, 2) + '\n', { mode: 0o600 });
+  }
   // Also expose to the process env so in-process consumers see it.
   process.env.SESSION_METRICS = JSON.stringify({
     toolCalls: out.toolCalls,
@@ -86,8 +98,42 @@ function persist(metrics: SessionMetrics, cwd: string) {
   });
 }
 
+// Older callers have no executor. Keep their pending failures in memory,
+// scoped like the metrics snapshot and cleared at both session boundaries.
+const pendingByProject = new Map<string, Set<string>>();
+
+// A reused executor must not carry a pending failure across project/session boundaries.
+const sessionEpoch = new Map<string, symbol>();
+const owner = new WeakMap<Set<string>, symbol>();
+
+export function recordSessionToolResult(
+  tool: string, success: boolean, pending?: Set<string> | null, workDir = process.cwd(),
+): void {
+  recordToolCall(workDir);
+  if (pending === null) return; // refused or cancelled
+  const key = path.resolve(workDir);
+  if (pending) {
+    const epoch = sessionEpoch.get(key) ?? Symbol();
+    sessionEpoch.set(key, epoch);
+    if (owner.has(pending) && owner.get(pending) !== epoch) pending.clear();
+    owner.set(pending, epoch);
+  }
+  const failures = pending ?? pendingByProject.get(key) ?? new Set<string>();
+  if (success) {
+    if (failures.delete(tool)) recordRecoveredError(workDir);
+  } else {
+    failures.add(tool);
+  }
+  if (!pending) {
+    if (failures.size) pendingByProject.set(key, failures);
+    else pendingByProject.delete(key);
+  }
+}
+
 /** Start (or reset) metrics for a new session. */
 export function beginSession(sessionId?: string, workDir: string = process.cwd()): SessionMetrics {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const m: SessionMetrics = { ...EMPTY, filesTouched: [], sessionId };
   persist(m, workDir);
   return m;
@@ -130,6 +176,8 @@ export function setSessionSummary(summary: string, workDir: string = process.cwd
  * session starts clean. The snapshot file is kept for the cron hook.
  */
 export function endSession(workDir: string = process.cwd()): SessionMetrics {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const m = loadSessionMetrics(workDir);
   logger.info('Session metrics finalized', { ...m });
   return m;
@@ -152,6 +200,8 @@ export function currentSessionMetricsEnv(workDir: string = process.cwd()): strin
  * Safe no-op in production (tests import it explicitly).
  */
 export function resetSessionMetricsForTests(workDir: string = process.cwd()): void {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const p = metricsPath(workDir);
   try {
     if (fs.existsSync(p)) fs.unlinkSync(p);

@@ -7,7 +7,7 @@
  * receiver loop is wired regardless, enabled channels connect, disabled channels
  * are skipped, and missing config is reported (not crashed).
  */
-import { describe, it, expect, beforeEach, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -61,6 +61,8 @@ describe('startConfiguredChannels server intake (GAP-7 P2)', () => {
     hoisted.getChannel.mockReturnValue(undefined);
     hoisted.telegramConfigs.length = 0;
   });
+
+  afterEach(() => vi.unstubAllEnvs());
 
   afterAll(() => {
     for (const f of tmpFiles) {
@@ -174,6 +176,24 @@ describe('startConfiguredChannels server intake (GAP-7 P2)', () => {
     expect(hoisted.disconnect).toHaveBeenCalledTimes(1);
     expect(hoisted.unregisterChannel).toHaveBeenCalledWith('telegram');
     expect(hoisted.registerChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('under autonomy refuses a second poller for the same token and releases on disconnect', async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-poller-'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('CODEBUDDY_INBOUND_AUTONOMY', 'true');
+    const cfg = writeConfig({ channels: [{ type: 'telegram', enabled: true, token: 'qa-owned-token' }] });
+    try {
+      expect((await startConfiguredChannels(cfg)).registered).toEqual(['telegram']);
+      // A separate manager/process cannot see the first object; the disk lease
+      // still prevents another connection with the same token.
+      expect((await startConfiguredChannels(cfg)).failed[0]?.error).toContain('active poller');
+      expect(hoisted.connect).toHaveBeenCalledOnce();
+      const channel = hoisted.registerChannel.mock.calls[0]![0] as { disconnect(): Promise<void> };
+      await channel.disconnect();
+      expect((await startConfiguredChannels(cfg)).registered).toEqual(['telegram']);
+      await (hoisted.registerChannel.mock.calls[1]![0] as { disconnect(): Promise<void> }).disconnect();
+    } finally { fs.rmSync(home, { recursive: true, force: true }); }
   });
 
   it('unregisters a channel whose connect() failed (jumeau D7)', async () => {

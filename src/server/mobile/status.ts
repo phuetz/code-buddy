@@ -12,7 +12,7 @@ import {
   personalityOf,
 } from '../../companion/relationship-state.js';
 import { detectProviderFromEnv } from '../../utils/provider-detector.js';
-import { getConnectionStats } from '../websocket/handler.js';
+import { getConnectionStats } from '../websocket/connection-stats.js';
 import { peekUserFacingFailoverNotice } from '../../providers/provider-failover-user-notice.js';
 import { isTelegramForwardConfigured } from './telegram-forward.js';
 import { isMobilePushEnabled } from './push.js';

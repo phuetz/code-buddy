@@ -62,6 +62,7 @@ function richSession(): ChatEntry[] {
         function: { name: 'str_replace', arguments: JSON.stringify({ path: 'src/db/schema.ts' }) },
       },
     }),
+    entry({ type: 'tool_result', content: 'edited', toolCall: { id: 't2', type: 'function', function: { name: 'str_replace', arguments: JSON.stringify({ path: 'src/db/schema.ts' }) } }, toolResult: { success: true, output: 'edited' } }),
     entry({ type: 'assistant', content: 'Migration réparée, les tests passent.' }),
   ];
 }
@@ -73,6 +74,8 @@ describe('session-end-flush (WS3-T1)', () => {
     workDir = mkdtempSync(join(tmpdir(), 'flush-'));
     resetSessionEndFlushState();
     mockIsFeatureEnabled.mockReturnValue(true);
+    mockProposeLessons.mockClear();
+    mockProposeMemories.mockClear();
     mockProposeLessons.mockResolvedValue([]);
     mockProposeMemories.mockResolvedValue([]);
   });
@@ -109,6 +112,13 @@ describe('session-end-flush (WS3-T1)', () => {
   });
 
   describe('extractTouchedFiles', () => {
+    it('excludes denied and unconfirmed writes, retaining only successful tool results', () => {
+      const call = (id: string, file: string) => ({ id, type: 'function' as const, function: { name: 'create_file', arguments: JSON.stringify({ path: file }) } });
+      const bad = call('bad', 'refuse.txt'); const good = call('good', 'ok.txt'); const missing = call('missing', 'unknown.txt');
+      const history = [entry({ type: 'assistant', content: '', toolCalls: [bad, good, missing] }), entry({ type: 'tool_result', content: 'Permission denied', toolCall: bad, toolResult: { success: false, error: 'Permission denied' } }), entry({ type: 'tool_result', content: 'created', toolCall: good, toolResult: { success: true, output: 'created' } })];
+      expect(extractTouchedFiles(history)).toEqual(['ok.txt']);
+    });
+
     it('lists files from write-ish tool calls only', () => {
       const files = extractTouchedFiles(richSession());
       expect(files).toEqual(['src/db/schema.ts']);
@@ -172,6 +182,16 @@ describe('session-end-flush (WS3-T1)', () => {
   });
 
   describe('runSessionEndFlush', () => {
+    it('flushes assistant tool-call turns with empty content using the supplied client', async () => {
+      const call = { id: 't', type: 'function' as const, function: { name: 'view_file', arguments: '{}' } };
+      const history = [entry({ type: 'user', content: 'Inspecte' }), ...[1, 2, 3].map(() => entry({ type: 'assistant', content: '', toolCalls: [call] })), entry({ type: 'assistant', content: 'Terminé' }), entry({ type: 'tool_result', content: 'Error: denied', toolCall: call })];
+      const client = {} as NonNullable<Parameters<typeof runSessionEndFlush>[0]['client']>;
+      const result = await runSessionEndFlush({ chatHistory: history, workDir, client, sessionId: 's1' });
+      expect(result.skipped).toBeUndefined();
+      expect(result.handoffPath).toBeDefined();
+      expect(mockProposeLessons).toHaveBeenCalledWith(history, workDir, client);
+    });
+
     it('no-ops when the feature flag is off', async () => {
       mockIsFeatureEnabled.mockReturnValue(false);
       const result = await runSessionEndFlush({ chatHistory: richSession(), workDir });

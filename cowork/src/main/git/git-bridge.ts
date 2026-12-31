@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
 /**
  * GitBridge — Phase 3 step 2
  *
@@ -12,6 +13,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { execFileSync } from 'child_process';
 import { logWarn } from '../utils/logger';
+import { removeWorktreeSafely } from '../../../../src/git/safe-worktree-removal.js';
 
 export type GitFileStatus =
   | 'modified'
@@ -80,7 +82,7 @@ function mapStatusCode(code: string): GitFileStatus {
 }
 
 function runGit(cwd: string, args: string[], opts: { timeout?: number } = {}): string {
-  return execFileSync('git', args, {
+  return execFileSync('git', withGitSafety(args), {
     cwd,
     timeout: opts.timeout ?? 5000,
     encoding: 'utf-8',
@@ -221,7 +223,7 @@ export class GitBridge {
       //   main...origin/main
       //   main...origin/main [ahead 2]
       //   HEAD (no branch)
-      const branchMatch = branchLine.match(/^([^.\s]+)(?:\.\.\.([^\s]+))?(?:\s+\[(.+)\])?/);
+      const branchMatch = branchLine.match(/^(\S+?)(?:\.\.\.(\S+))?(?:\s+\[(.+)\])?(?=\s|$)/);
       if (branchMatch) {
         out.branch = branchMatch[1];
         out.upstream = branchMatch[2] ?? null;
@@ -410,6 +412,7 @@ export class GitBridge {
     targetPath: string,
     force = false
   ): { success: boolean; error?: string } {
+    if (force) return { success: false, error: 'Forced worktree removal is disabled; preserve local files first' };
     const root = this.getRepoRoot(cwd);
     if (!root) return { success: false, error: 'Not a git repository' };
 
@@ -419,12 +422,8 @@ export class GitBridge {
       return { success: false, error: 'Cannot remove the current worktree' };
     }
 
-    const args = ['worktree', 'remove'];
-    if (force) args.push('--force');
-    args.push(resolvedTarget);
-
     try {
-      runGit(root, args, { timeout: 10000 });
+      removeWorktreeSafely(root, resolvedTarget);
       return { success: true };
     } catch (err) {
       return { success: false, error: (err as Error).message };

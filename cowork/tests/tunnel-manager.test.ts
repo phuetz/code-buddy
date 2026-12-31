@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => {
     url: vi.fn(() => 'https://assistant.example.ngrok.app'),
     close,
   };
-  const forward = vi.fn(async () => listener);
+  const forward = vi.fn(async (_options: { onStatusChange?: (status: string) => void }) => listener);
   const disconnect = vi.fn(async () => {});
 
   return { close, config, disconnect, forward, listener };

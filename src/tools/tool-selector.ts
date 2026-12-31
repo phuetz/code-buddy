@@ -15,7 +15,7 @@
  * - LRU cache for repeated queries
  */
 
-import { CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyTool } from "../codebuddy/client.js";
 import {
   ToolCategory,
   ToolMetadata,
@@ -52,8 +52,9 @@ interface CacheEntry<T> {
   accessCount: number;
 }
 
+import { queryTerms, termVariants } from './tool-terms.js';
 import { LRUCache } from '../utils/lru-cache.js';
-import { CATEGORY_KEYWORDS, getActiveToolMetadata } from "./metadata.js";
+import { CATEGORY_KEYWORDS, catalogMetadataFor, getActiveToolMetadata } from "./metadata.js";
 
 /**
  * RAG-based Tool Selector.
@@ -70,6 +71,7 @@ import { CATEGORY_KEYWORDS, getActiveToolMetadata } from "./metadata.js";
  */
 export class ToolSelector {
   private toolIndex: Map<string, ToolMetadata>;
+  private readonly terms = new Map<string, Set<string>>();
   private idfScores: Map<string, number>;
   private documentFrequency: Map<string, number>;
   private totalDocuments: number;
@@ -125,7 +127,11 @@ export class ToolSelector {
     // Calculate document frequency for each keyword (folded, so IDF lookups
     // from folded query tokens hit the same keys)
     for (const metadata of catalog) {
-      const uniqueKeywords = new Set(metadata.keywords.map(k => ToolSelector.foldDiacritics(k.toLowerCase())));
+      const uniqueKeywords = new Set([
+        ...metadata.keywords.flatMap(queryTerms),
+        ...Object.values(metadata.when ?? {}).flatMap(queryTerms),
+      ]);
+      this.terms.set(metadata.name, uniqueKeywords);
       for (const keyword of uniqueKeywords) {
         this.documentFrequency.set(
           keyword,
@@ -141,60 +147,27 @@ export class ToolSelector {
     }
   }
 
-  /**
-   * Fold diacritics so accented queries match ASCII keywords: « vidéo » →
-   * "video", « génère » → "genere". Without this, the \W tokenizer split
-   * accented words apart ("vidéo" → "vid o") and French queries never
-   * matched any media/tool keyword.
-   */
-  private static foldDiacritics(text: string): string {
-    return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  }
-
-  /**
-   * Tokenize and normalize a query string
-   */
-  private tokenize(text: string): string[] {
-    return ToolSelector.foldDiacritics(text.toLowerCase())
-      .replace(/[^\w\s]/g, ' ')
-      .split(/\s+/)
-      .filter(token => token.length > 1);
-  }
-
-  /**
-   * Calculate TF-IDF score for a query against a tool
-   */
-  private calculateTFIDF(queryTokens: string[], metadata: ToolMetadata): number {
-    const toolKeywords = new Set(metadata.keywords.map(k => ToolSelector.foldDiacritics(k.toLowerCase())));
+  private calculateTFIDF(groups: string[][], metadata: ToolMetadata): number {
+    const terms = this.terms.get(metadata.name);
+    if (!terms) return 0;
     let score = 0;
-
-    // Calculate term frequency in query
-    const queryTF = new Map<string, number>();
-    for (const token of queryTokens) {
-      queryTF.set(token, (queryTF.get(token) || 0) + 1);
-    }
-
-    // Calculate TF-IDF score
-    for (const [token, tf] of queryTF) {
-      // Check exact match
-      if (toolKeywords.has(token)) {
-        const idf = this.idfScores.get(token) || 1;
-        score += tf * idf * 2; // Boost exact matches
-      }
-
-      // Check partial match (substring)
-      for (const keyword of toolKeywords) {
-        if (keyword.includes(token) || token.includes(keyword)) {
-          const idf = this.idfScores.get(keyword) || 1;
-          score += tf * idf * 0.5; // Lower weight for partial matches
+    for (const forms of groups) {
+      const token = forms[0]!;
+      const match = forms.find(form => terms.has(form));
+      if (match) {
+        score += (this.idfScores.get(match) ?? 1) * 2;
+      } else if (token.length >= 4) {
+        // Count a prefix once, even if several inflections share it.
+        for (const term of terms) {
+          if (term.length >= 4 && token !== term + 's' && (term.startsWith(token) || token.startsWith(term))) {
+            score += (this.idfScores.get(term) ?? 1) * 0.5;
+            break;
+          }
         }
       }
     }
-
-    // Apply priority boost
-    score *= (1 + metadata.priority * 0.1);
-
-    return score;
+    // Catalog priorities use different scales. Treat them only as a tie-break.
+    return score > 0 ? score + Math.min(100, Math.max(0, metadata.priority)) / 1000 : 0;
   }
 
   /**
@@ -208,19 +181,21 @@ export class ToolSelector {
       return cached;
     }
 
-    const tokens = this.tokenize(query);
-    const queryLower = ToolSelector.foldDiacritics(query.toLowerCase());
+    const tokens = queryTerms(query);
+    const queryLower = query.toLowerCase();
 
     const categoryScores = new Map<ToolCategory, number>();
     const detectedKeywords: string[] = [];
 
+    const phrase = ` ${tokens.join(' ')} `;
+    const forms = new Set(tokens.flatMap(termVariants));
     // Score each category
     for (const [category, rawKeywords] of Object.entries(CATEGORY_KEYWORDS) as [ToolCategory, string[]][]) {
       let score = 0;
-      const keywords = rawKeywords.map((k) => ToolSelector.foldDiacritics(k));
+      const keywords = rawKeywords.map(k => queryTerms(k).join(' ')).filter(Boolean);
 
       for (const keyword of keywords) {
-        if (queryLower.includes(keyword)) {
+        if (forms.has(keyword) || phrase.includes(` ${keyword} `)) {
           score += 2; // Phrase match
           detectedKeywords.push(keyword);
         }
@@ -228,7 +203,7 @@ export class ToolSelector {
         // Check token overlap
         const keywordTokens = keyword.split(' ');
         for (const kt of keywordTokens) {
-          if (tokens.includes(kt)) {
+          if (forms.has(kt)) {
             score += 1;
           }
         }
@@ -281,6 +256,16 @@ export class ToolSelector {
     return result;
   }
 
+  /** Pins override ranking only. Unclassified tools cannot satisfy an allowlist. */
+  filterByCategory(tools: CodeBuddyTool[], include?: ToolCategory[], exclude?: ToolCategory[]): CodeBuddyTool[] {
+    if (!include && !exclude) return tools;
+    return tools.filter(({ function: { name } }) => {
+      const category = (this.toolIndex.get(name) ?? catalogMetadataFor(name))?.category;
+      if (!category) return !include;
+      return (!include || include.includes(category)) && !exclude?.includes(category);
+    });
+  }
+
   /**
    * Select the most relevant tools for a given query.
    * 
@@ -305,6 +290,7 @@ export class ToolSelector {
       alwaysInclude?: string[];
       /** Whether to use dynamic thresholding based on success rate */
       useAdaptiveThreshold?: boolean;
+      reliability?: ReadonlyMap<string, number>;
     } = {}
   ): ToolSelectionResult {
     const {
@@ -322,31 +308,21 @@ export class ToolSelector {
       : minScore;
 
     const classification = this.classifyQuery(query);
-    const queryTokens = this.tokenize(query);
+    const queryTokens = [...new Set(queryTerms(query))];
+    const groups = queryTokens.map(termVariants);
     const scores = new Map<string, number>();
 
-    // Create a map of tool name to CodeBuddyTool for quick lookup
+    // Only eligible tools may be pinned or used as category fallback.
     const toolMap = new Map<string, CodeBuddyTool>();
-    for (const tool of allTools) {
-      toolMap.set(tool.function.name, tool);
-    }
-
-    // Score each tool
-    for (const tool of allTools) {
+    for (const tool of this.filterByCategory(allTools, includeCategories, excludeCategories)) {
       const toolName = tool.function.name;
       const metadata = this.toolIndex.get(toolName);
 
-      if (metadata) {
-        // Check category filters
-        if (includeCategories && !includeCategories.includes(metadata.category)) {
-          continue;
-        }
-        if (excludeCategories && excludeCategories.includes(metadata.category)) {
-          continue;
-        }
+      toolMap.set(toolName, tool);
 
+      if (metadata) {
         // Calculate TF-IDF score
-        let score = this.calculateTFIDF(queryTokens, metadata);
+        let score = this.calculateTFIDF(groups, metadata);
 
         // Boost if category matches classification
         if (classification.categories.includes(metadata.category)) {
@@ -362,7 +338,7 @@ export class ToolSelector {
         scores.set(toolName, score);
       } else {
         // MCP or unknown tool - use description-based scoring
-        const descTokens = this.tokenize(tool.function.description);
+        const descTokens = queryTerms(tool.function.description);
         let score = 0;
 
         for (const token of queryTokens) {
@@ -378,6 +354,28 @@ export class ToolSelector {
     // Sort tools by score
     const sortedTools = Array.from(scores.entries())
       .sort((a, b) => b[1] - a[1]);
+
+    // Only exchange measured candidates with equal lexical relevance (the
+    // small priority suffix may differ). Keep pins and unknown slots fixed.
+    const reliability = options.reliability;
+    if (reliability?.size) {
+      for (let start = 0; start < sortedTools.length;) {
+        const best = sortedTools[start]![1];
+        if (best < effectiveMinScore) break;
+        let end = start;
+        const slots: number[] = [];
+        while (end < sortedTools.length) {
+          const [name, score] = sortedTools[end]!;
+          if (best - score > 0.02 || score < effectiveMinScore) break;
+          if (!alwaysInclude.includes(name) && reliability.has(name)) slots.push(end);
+          end++;
+        }
+        const ordered = slots.map(i => sortedTools[i]!)
+          .sort(([a], [b]) => reliability.get(b)! - reliability.get(a)!);
+        slots.forEach((slot, i) => { sortedTools[slot] = ordered[i]!; });
+        start = end;
+      }
+    }
 
     // Select top tools
     const selectedToolNames: string[] = [];
@@ -483,7 +481,8 @@ export class ToolSelector {
 
     // Update document frequency and IDF
     this.totalDocuments++;
-    const uniqueKeywords = new Set(keywords.map(k => k.toLowerCase()));
+    const uniqueKeywords = new Set(keywords.flatMap(queryTerms));
+    this.terms.set(name, uniqueKeywords);
     for (const keyword of uniqueKeywords) {
       this.documentFrequency.set(
         keyword,
@@ -504,8 +503,8 @@ export class ToolSelector {
 
     // Extract keywords from name and description
     const keywords = [
-      ...this.tokenize(name.replace(/^mcp__\w+__/, '')),
-      ...this.tokenize(description).slice(0, 10)
+      ...queryTerms(name.replace(/^mcp__\w+__/, '')),
+      ...queryTerms(description).slice(0, 10)
     ];
 
     this.registerTool(name, 'mcp', keywords, description, 4);

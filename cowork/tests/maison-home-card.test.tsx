@@ -29,7 +29,7 @@ function payload({
     status: 'ready',
     snapshot: {
       day: { kind: 'holiday', holidayName: '14 juillet' },
-      presence: { state: 'present', displayName: 'Patrice', detail: 'Salon' },
+      presence: { state: 'present', displayName: 'Auteur', detail: 'Salon' },
       mode,
       provenance: { kind: 'calendar', observedAt: NOW },
       nextMeal: null,
@@ -84,7 +84,7 @@ describe('MaisonHomeCard', () => {
     await waitFor(() => expect(screen.getByTestId('maison-card')).toHaveAttribute('data-status', 'ready'));
     expect(api.snapshot).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('maison-day')).toHaveTextContent('14 juillet');
-    expect(screen.getByTestId('maison-presence')).toHaveTextContent('Patrice est là');
+    expect(screen.getByTestId('maison-presence')).toHaveTextContent('Auteur est là');
     expect(screen.getByTestId('maison-live-details')).toHaveTextContent('Profil repas chiffré');
     expect(screen.getByTestId('maison-live-details')).toHaveTextContent('Le calendrier local doit être resynchronisé.');
   });

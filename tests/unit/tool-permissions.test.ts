@@ -9,10 +9,11 @@
  * - Singleton pattern
  */
 
-// Mock fs-extra module using vi.hoisted so mockFs is available inside vi.mock factory
+// Keep the mocked filesystem entry and contents in sync.
 const { mockFs, mockWriteJsonAtomicSync } = vi.hoisted(() => ({
   mockFs: {
     existsSync: vi.fn(),
+    lstatSync: vi.fn(),
     readFileSync: vi.fn(),
     writeFileSync: vi.fn(),
     ensureDirSync: vi.fn(),
@@ -59,6 +60,7 @@ describe('ToolPermissionManager', () => {
     jest.clearAllMocks();
     resetToolPermissionManager();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? {} : undefined);
     mockFs.ensureDirSync.mockReturnValue(undefined);
     mockFs.writeFileSync.mockReturnValue(undefined);
     mockWriteJsonAtomicSync.mockImplementation(() => undefined);

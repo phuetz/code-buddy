@@ -1,3 +1,6 @@
+import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
+import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
+import { writePrivateOutput } from '../security/private-output.js';
 import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
@@ -118,7 +121,11 @@ export async function executeSendMessage(
   input: SendMessageInput,
   options: SendMessageExecutorOptions = {},
 ): Promise<SendMessageExecutionResult> {
-  const normalized = normalizeInput(input);
+  const safeInput = secretBoundary(input);
+  if (isSecretBoundaryEnabled() && ['channel', 'channelId', 'threadId', 'replyTo', 'peerId'].some(
+    key => safeInput[key as keyof SendMessageInput] !== input[key as keyof SendMessageInput],
+  )) throw new Error('Secret boundary refused sensitive message routing');
+  const normalized = normalizeInput(safeInput);
   const now = options.now ?? (() => new Date());
   const createId = options.createId ?? (() => randomUUID());
   const outboxPath = resolveOutboxPath(options);
@@ -179,8 +186,15 @@ export async function executeSendMessage(
     return resultFromEntry(entry, outboxPath, false, entry.error);
   }
 
+  if (isSecretBoundaryEnabled()) writePrivateOutput(outboxPath, '', true);
   const channelManager = options.channelManager ?? getChannelManager();
-  const delivery = await channelManager.send(normalized.channel, buildOutboundMessage(normalized));
+  let delivery: DeliveryResult;
+  try {
+    delivery = secretBoundary(await channelManager.send(normalized.channel, buildOutboundMessage(normalized)));
+  } catch (error) {
+    if (!isSecretBoundaryEnabled()) throw error;
+    delivery = { success: false, timestamp: now(), error: boundaryDiagnostic(error) };
+  }
   const entry: SendMessageOutboxEntry = {
     ...baseEntry,
     status: delivery.success ? 'sent' : 'failed',
@@ -253,6 +267,11 @@ function resolveOutboxPath(options: SendMessageExecutorOptions): string {
 }
 
 async function appendOutboxEntry(outboxPath: string, entry: SendMessageOutboxEntry): Promise<void> {
+  entry = secretBoundary(entry);
+  if (isSecretBoundaryEnabled()) {
+    writePrivateOutput(outboxPath, `${JSON.stringify(entry)}\n`, true);
+    return;
+  }
   await fs.mkdir(path.dirname(outboxPath), { recursive: true });
   await fs.appendFile(outboxPath, `${JSON.stringify(entry)}\n`, 'utf8');
 }
@@ -285,7 +304,7 @@ function resultFromEntry(
   ok: boolean,
   error?: string,
 ): SendMessageExecutionResult {
-  return {
+  return secretBoundary({
     kind: 'send_message_result',
     ok,
     action: 'send_message',
@@ -294,7 +313,7 @@ function resultFromEntry(
     outboxPath,
     entry,
     ...(error ? { error } : {}),
-  };
+  });
 }
 
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {

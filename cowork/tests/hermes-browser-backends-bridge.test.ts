@@ -84,7 +84,7 @@ describe.skipIf(!hasBuiltCore)('Hermes browser backends bridge real core integra
   it('runs the real local Playwright smoke through the bridge', async () => {
     const result = await runHermesBrowserBackendSmokeForReview(' local-playwright ');
 
-    expect(result).toMatchObject({
+    expect(result, result.output).toMatchObject({
       backendId: 'local-playwright',
       command: process.execPath,
       ok: true,

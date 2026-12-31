@@ -52,11 +52,11 @@ describe('DevicePairingStore', () => {
   describe('approve', () => {
     it('mints a token once, persists only its hash, and moves pending -> paired', () => {
       store.requestPairing({ deviceId: 'dev-1', clientId: 'cli', requestedScopes: ['chat', 'tools'] });
-      const { device, token } = store.approve('dev-1', { approvedBy: 'patrice' });
+      const { device, token } = store.approve('dev-1', { approvedBy: 'Auteur' });
 
       expect(token).toBe('token-1');
       expect(device.scopes).toEqual(['chat', 'tools']);
-      expect(device.approvedBy).toBe('patrice');
+      expect(device.approvedBy).toBe('Auteur');
       expect(device.clientId).toBe('cli');
       // moved out of pending, now paired
       expect(store.listPending()).toHaveLength(0);
@@ -114,7 +114,7 @@ describe('DevicePairingStore', () => {
   describe('persistence + views', () => {
     it('persists across store instances and never leaks tokens in list views', () => {
       store.requestPairing({ deviceId: 'dev-1', clientId: 'cli', requestedScopes: ['chat'] });
-      store.approve('dev-1', { approvedBy: 'patrice' });
+      store.approve('dev-1', { approvedBy: 'Auteur' });
 
       const reopened = new DevicePairingStore({ dir, now: () => 2_000, generateToken: () => 'x' });
       const paired = reopened.listPaired();

@@ -57,7 +57,7 @@ describe('SERV1 A2A inbound uses the configured local provider', () => {
     snapshotEnv();
     process.env.CODEBUDDY_PROVIDER = 'ollama';
     process.env.OLLAMA_HOST = 'http://127.0.0.1:11434';
-    process.env.GROK_MODEL = 'qwen3:4b-instruct';
+    process.env.OLLAMA_MODEL = 'qwen3:4b-instruct';
     const resolved = resolveA2AProviderCredentials();
     expect(resolved.ok).toBe(true);
     if (resolved.ok) {

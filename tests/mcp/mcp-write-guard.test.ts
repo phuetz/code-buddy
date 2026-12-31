@@ -68,7 +68,7 @@ async function session(options: {
   const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-hors-'));
   homes.push(homeDir, outsideDir);
   if (workspace !== homeDir) homes.push(workspace);
-  fs.writeFileSync(path.join(workspace, 'lecture.txt'), 'lecture\n');
+  fs.writeFileSync(path.join(workspace, 'lecture.ts'), 'lecture\n');
   const protectedFile = path.join(homeDir, '.ssh', 'mcp-probe');
   fs.mkdirSync(path.dirname(protectedFile), { recursive: true });
   const insideName = 'dedans.txt';
@@ -199,7 +199,7 @@ describe('garde d ecriture du serveur MCP', () => {
     expect(result.files.inside, 'ASSERT sans_drapeau fichier absent').toBe(false);
     expect(result.calls.write?.text, 'ASSERT sans_drapeau outil absent').toMatch(/not found/i);
     expect(result.calls.read?.isError, 'ASSERT sans_drapeau lecture ok').toBe(false);
-    expect(result.calls.read?.text, 'ASSERT sans_drapeau voit le fichier de lecture').toMatch(/lecture\.txt/);
+    expect(result.calls.read?.text, 'ASSERT sans_drapeau voit le fichier de lecture').toMatch(/lecture\.ts/);
   }, 120_000);
 
   it('ecrit dans l espace seulement avec une politique explicite', async () => {

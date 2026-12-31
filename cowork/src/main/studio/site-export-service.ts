@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
+import { isPathWithinRoot } from '../utils/path-containment.js';
 /**
  * « Exporter le site » d'App Studio (main process).
  *
@@ -33,7 +35,7 @@ export interface SiteExportResult {
 
 export type SiteExportOutcome =
   | { ok: true; data: SiteExportResult }
-  | { ok: false; canceled?: boolean; error: string; buildLog?: string[] };
+  | { ok: false; canceled?: boolean; error: string; buildLog?: string[]; code?: 'secretLeak'; files?: string[] };
 
 export interface SiteExportDeps {
   trustedRoots?: () => string[];
@@ -90,6 +92,7 @@ export const runNpmBuild = (cwd: string, options: NpmBuildOptions = {}): Promise
     const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
     const output: string[] = [];
     const isWin = process.platform === 'win32';
+    assertHostLaunch();
     const child = spawn(isWin ? 'npm.cmd' : 'npm', ['run', 'build'], {
       cwd,
       shell: isWin,
@@ -159,11 +162,13 @@ export class SiteExportService {
         if (!pkg.scripts?.build) {
           return { ok: false, error: 'Le projet n’a pas de script « build » dans package.json.' };
         }
+        assertHostLaunch();
         const extraEnv = this.deps.resolveProjectEnv
           ? await this.deps.resolveProjectEnv(root).catch(() => ({}))
           : undefined;
         const runBuild =
           this.deps.runBuild ?? ((dir: string, env?: Record<string, string>) => runNpmBuild(dir, { extraEnv: env }));
+        assertHostLaunch();
         const run = await (extraEnv ? runBuild(root, extraEnv) : runBuild(root));
         buildLog = run.output.slice(-40);
         if (run.code !== 0) {
@@ -188,8 +193,7 @@ export class SiteExportService {
       const parent = await this.deps.chooseDirectory(path.dirname(root));
       if (!parent) return { ok: false, canceled: true, error: 'annulé' };
       const target = await freeTarget(parent, `${path.basename(root) || 'projet'}-site`);
-      const inside = path.relative(root, target);
-      if (!inside.startsWith('..') && !path.isAbsolute(inside)) {
+      if (isPathWithinRoot(root, target)) {
         return { ok: false, error: 'Choisis un dossier HORS du projet pour y exporter le site.' };
       }
       await fs.cp(source, target, {

@@ -13,7 +13,8 @@
  * scheduled maintenance commands (`npm run …`, `git …`, `python …`).
  */
 
-import { spawn } from 'child_process';
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import path from 'path';
 
 export interface CronScriptCommand {
@@ -79,6 +80,8 @@ const DEFAULT_ALLOWED_EXECUTABLES = new Set([
  * the executable is not allowlisted; otherwise resolves with the outcome.
  */
 export async function runScriptCommand(command: CronScriptCommand): Promise<CronScriptResult> {
+  const refusal = importedHostRefusal();
+  if (refusal) throw new Error(refusal.error);
   if (!command || typeof command.executable !== 'string' || command.executable.length === 0) {
     throw new Error('script command requires an executable');
   }
@@ -91,7 +94,8 @@ export async function runScriptCommand(command: CronScriptCommand): Promise<Cron
 
 function spawnScript(command: CronScriptCommand, timeoutMs: number): Promise<CronScriptResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command.executable, command.args ?? [], {
+    assertHostLaunch();
+    const child = spawnTimed(command.executable, command.args ?? [], {
       cwd: command.cwd,
       shell: false,
       windowsHide: true,
@@ -111,9 +115,10 @@ function spawnScript(command: CronScriptCommand, timeoutMs: number): Promise<Cro
       }
     };
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       timedOut = true;
-      child.kill('SIGTERM');
+      await stopTimedOutChild(child);
+      resolve({ exitCode: null, output: output.trimEnd(), stdout: stdoutOnly.trimEnd(), timedOut });
     }, timeoutMs);
 
     child.stdout.setEncoding('utf8');
@@ -125,10 +130,12 @@ function spawnScript(command: CronScriptCommand, timeoutMs: number): Promise<Cro
     child.stderr.on('data', appendOutput);
 
     child.on('error', (error) => {
+      if (timedOut) return;
       clearTimeout(timer);
       reject(error);
     });
     child.on('close', (exitCode) => {
+      if (timedOut) return;
       clearTimeout(timer);
       resolve({
         exitCode,

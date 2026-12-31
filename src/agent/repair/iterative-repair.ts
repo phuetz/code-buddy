@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
 /**
  * Iterative Repair Engine
  *
@@ -516,6 +517,14 @@ export class IterativeRepairEngine extends EventEmitter {
    * Run tests and collect feedback
    */
   private async runTests(context: RepairContext): Promise<Omit<RepairFeedback, 'executionTime'>> {
+    const refusal = importedHostRefusal();
+    if (refusal) {
+      // Return failed feedback so applyAndTest restores the previous file.
+      return {
+        compiled: false, testsRun: 0, testsPassed: 0, testsFailed: 0,
+        newErrors: [refusal.error], fixedErrors: [], regressions: [],
+      };
+    }
     const testCommand = context.testCommand || 'npm test';
 
     return new Promise((resolve) => {

@@ -24,7 +24,6 @@ Faire lire un texte à voix haute.
 
 Attendu : Arret de la synthese vocale
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/speak/terminal.txt)
 
 ## Invocation prévue
 

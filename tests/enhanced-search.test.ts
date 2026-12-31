@@ -9,6 +9,8 @@
  * - Multi-pattern search
  */
 
+import { writeFileSync } from 'node:fs';
+import { makeTmpDir, removeTestDir } from './helpers/tmp.js';
 import { EventEmitter } from 'events';
 import * as nodePath from 'path';
 
@@ -159,8 +161,8 @@ describe('EnhancedSearch', () => {
       expect(args).not.toContain('--ignore-case');
       expect(args).toContain('--word-regexp');
       expect(args).not.toContain('--fixed-strings');
-      expect(args).toContain('--max-count');
-      expect(args).toContain('100');
+      expect(args).not.toContain('--max-count');
+      expect(args.filter((arg: string) => arg === '-e')).toHaveLength(1);
       expect(args).toContain('--context');
       expect(args).toContain('3');
       expect(args).toContain('--hidden');
@@ -533,7 +535,11 @@ describe('EnhancedSearch', () => {
   });
 
   describe('findReferences', () => {
-    it('should search for symbol references with whole word matching', async () => {
+    it('should search for symbol references with whole word matching', async ({ onTestFinished }) => {
+      const root = makeTmpDir('search-reference-');
+      onTestFinished(() => removeTestDir(root));
+      search.setWorkdir(root);
+      writeFileSync(nodePath.join(root, 'main.ts'), '\n'.repeat(19) + 'const myVar = 5;');
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 

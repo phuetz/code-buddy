@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../../providers/model-egress.js';
 /**
  * Media fetch — the yt-dlp fallback leg of the video-understanding cascade. Downloads
  * a source's audio track as a 16 kHz mono WAV (exactly what the local Whisper STT
@@ -48,6 +49,8 @@ export interface MediaFetchDeps {
   env?: NodeJS.ProcessEnv;
   /** Timeout for the download in ms (default 10 min). */
   timeoutMs?: number;
+  /** The caller already knows whether the source is a YouTube video. Default: read from the text. */
+  youtube?: boolean;
 }
 
 const YTDLP_HINT = 'yt-dlp introuvable — installe-le (pip install -U yt-dlp) puis réessaie.';
@@ -89,8 +92,9 @@ export function isRetryableYoutubeFailure(stderr: string): boolean {
 export function resolvePlayerClientChain(
   source: string,
   env: NodeJS.ProcessEnv = process.env,
+  youtube = isYoutubeSource(source),
 ): Array<string | undefined> {
-  if (!isYoutubeSource(source)) return [undefined];
+  if (!youtube) return [undefined];
   const raw = env.CODEBUDDY_YTDLP_PLAYER_CLIENTS;
   if (raw !== undefined) {
     const custom = raw
@@ -230,6 +234,7 @@ function runYtdlpOnce(
     let stderr = '';
     let child: ReturnType<typeof realSpawn>;
     try {
+      if (isLocalOnly()) return finish({ ok: false, error: 'Local-only mode refuses yt-dlp downloads', stderr: '' });
       child = spawn(invocation.cmd, args, { stdio: ['ignore', 'ignore', 'pipe'] });
     } catch (err) {
       resolve({
@@ -295,7 +300,7 @@ async function runWithClientFallbacks(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const spawn = deps.spawn ?? realSpawn;
   const timeoutMs = deps.timeoutMs ?? 10 * 60 * 1000;
-  const chain = resolvePlayerClientChain(source, deps.env ?? process.env);
+  const chain = resolvePlayerClientChain(source, deps.env ?? process.env, deps.youtube);
 
   let lastError = 'yt-dlp failed';
   for (const [index, playerClient] of chain.entries()) {
@@ -332,6 +337,7 @@ export async function downloadAudioWav(
   outDir: string,
   deps: MediaFetchDeps = {},
 ): Promise<DownloadResult> {
+  if (isLocalOnly() || isLocalOnly(deps.env)) return { error: 'Local-only mode refuses yt-dlp downloads' };
   const invocation = resolveYtdlp(deps);
   if (!invocation) {
     return { error: YTDLP_HINT };
@@ -409,6 +415,7 @@ export async function downloadVideoFile(
   outDir: string,
   deps: MediaFetchDeps = {},
 ): Promise<VideoDownloadResult> {
+  if (isLocalOnly() || isLocalOnly(deps.env)) return { error: 'Local-only mode refuses yt-dlp downloads' };
   const invocation = resolveYtdlp(deps);
   if (!invocation) {
     return { error: YTDLP_HINT };

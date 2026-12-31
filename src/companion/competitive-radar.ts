@@ -257,7 +257,7 @@ function buildGaps(evaluation: CompanionSelfEvaluation): CompanionCompetitiveGap
       dimension: 'memory',
       severity: 'gap',
       summary: 'The ChatGPT subscription brain is not connected in this environment.',
-      recommendation: `Run \`buddy login\` so the companion uses ${resolveUserName()}'s ChatGPT Pro brain route before deeper automation.`,
+      recommendation: `Run \`buddy login\` so the companion uses your ChatGPT Pro brain route before deeper automation.`,
       competitorRefs: ['hermes-agent', 'openclaw'],
       command: 'buddy login',
       tags: ['brain', 'auth', 'chatgpt'],

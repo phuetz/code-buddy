@@ -217,20 +217,24 @@ describe('ComfyUI recipe runtime', () => {
     await expect(timedRuntime.preflight('image.test')).rejects.toMatchObject({ code: 'NETWORK_TIMEOUT' });
 
     const calls: string[] = [];
+    const controller = new AbortController();
     const abortFetch = createFetchMock(async (url) => {
       calls.push(url.pathname);
       if (url.pathname === '/object_info') return jsonResponse(objectInfoFor(recipe));
       if (url.pathname === '/prompt') return jsonResponse({ prompt_id: 'abort-job' });
-      if (url.pathname === '/history/abort-job') return jsonResponse({});
+      if (url.pathname === '/history/abort-job') {
+        // Abort once the job is known to be queued, instead of racing a 10 ms
+        // real timer that a loaded machine could fire before or after /prompt.
+        controller.abort();
+        return jsonResponse({});
+      }
       if (url.pathname === '/queue') return new Response(null, { status: 200 });
       throw new Error(`Unexpected URL ${url}`);
     });
     const abortRuntime = createRuntime([recipe], paths, abortFetch, {
       limits: { requestTimeoutMs: 100, maxRunMs: 1000, pollIntervalMs: 50 },
     });
-    const controller = new AbortController();
     const run = abortRuntime.run('image.test', { prompt: 'abort me' }, { signal: controller.signal });
-    setTimeout(() => controller.abort(), 10);
     await expect(run).rejects.toMatchObject({ code: 'ABORTED' });
     expect(calls).toContain('/queue');
   });

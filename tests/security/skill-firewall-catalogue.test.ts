@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
 import { scanSkillFirewall } from '../../src/security/skill-scanner.js';
 
 /**
@@ -13,7 +14,7 @@ import { scanSkillFirewall } from '../../src/security/skill-scanner.js';
  * - Commentaires HTML cachant instructions ou charges utiles
  */
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const WORK_ROOT = path.join(REPO_ROOT, '_qa', 'cat', 'test-work');
+const WORK_ROOT = makeTmpDir('fw-cat-', repoScratchRoot(REPO_ROOT));
 
 // Isolation HOME pour le runner de test
 process.env.HOME = process.env.HOME || WORK_ROOT;
@@ -368,4 +369,8 @@ describe('AGY-FW-CATALOGUE Trou C-3 — enrichissement du catalogue de motifs', 
       expect(rep.findings.some((f) => f.pattern === 'html-comment-hidden-command')).toBe(true);
     });
   });
+});
+
+afterAll(() => {
+  removeTestDir(WORK_ROOT);
 });

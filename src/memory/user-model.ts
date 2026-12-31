@@ -27,9 +27,9 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { CodeBuddyClient } from '../codebuddy/client.js';
-import { detectProviderFromEnv } from '../utils/provider-detector.js';
+import { createAuxiliaryClient } from '../providers/auxiliary-llm.js';
 import {
   isBackgroundWritesEnabled,
   promoteObservations,
@@ -85,6 +85,42 @@ export interface UserObservation {
   reviewedAt?: number;
   reviewedBy?: string;
   reviewNote?: string;
+  supersededBy?: string;
+}
+
+// Compare the same wording with one opposite term changed. This deliberately
+// leaves unrelated or ambiguous preferences alone rather than guessing a topic.
+function contradictsUserObservation(first: string, second: string): boolean {
+  const tokens = (text: string): string[] => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  const left = tokens(first);
+  const right = tokens(second);
+  const opposites: [string[], string[]][] = [
+    [['court', 'courte', 'courts', 'courtes', 'concis', 'concise', 'concises', 'bref', 'breve', 'brief', 'briefs'],
+      ['long', 'longue', 'longs', 'longues', 'detaille', 'detaillee', 'detailles', 'detaillees', 'verbeux', 'verbose', 'detailed']],
+    [['formel', 'formelle', 'formal', 'vouvoiement'], ['informel', 'informelle', 'informal', 'tutoiement']],
+    [['clair', 'claire', 'light'], ['sombre', 'dark']],
+  ];
+  const isNegative = (words: string[]): boolean =>
+    words.some((word) => ['not', 'never', 'pas', 'jamais'].includes(word));
+  for (const [a, b] of opposites) {
+    const signature = (words: string[]): { text: string; side: number } | null => {
+      const sides = words.map((word) => a.includes(word) ? 1 : b.includes(word) ? -1 : 0).filter(Boolean);
+      if (sides.length !== 1) return null;
+      return { text: words.map((word) => a.includes(word) || b.includes(word) ? '#' : word).join(' '), side: sides[0]! };
+    };
+    const l = signature(left);
+    const r = signature(right);
+    if (l && r && l.side !== r.side && l.text === r.text && isNegative(left) === isNegative(right)) return true;
+  }
+  const negation = (words: string[]): { text: string; negative: boolean } => {
+    const negative = isNegative(words);
+    return { text: words.filter((word) => !['not', 'never', 'pas', 'jamais', 'ne', 'n', 'does'].includes(word))
+      .map((word) => word === 'prefers' ? 'prefer' : word).join(' '), negative };
+  };
+  const l = negation(left);
+  const r = negation(right);
+  return l.negative !== r.negative && l.text.length > 0 && l.text === r.text;
 }
 
 export interface ObserveUserInput {
@@ -179,6 +215,7 @@ export class LocalUserModel {
   private filePath: string;
   private observations: UserObservation[] = [];
   private loaded = false;
+  private unread = false;
 
   constructor(private workDir: string = process.cwd()) {
     // Workspace-scoped for now (mirrors the lesson-candidate queue). A
@@ -208,6 +245,7 @@ export class LocalUserModel {
     const existing = this.observations.find(
       (obs) =>
         obs.status !== 'discarded' &&
+        !obs.supersededBy &&
         obs.kind === kind &&
         obs.content.trim().toLowerCase() === content.toLowerCase(),
     );
@@ -244,7 +282,7 @@ export class LocalUserModel {
   /** The active model: accepted observations only. */
   getAccepted(kind?: UserObservationKind): UserObservation[] {
     this.load();
-    return this.observations.filter((o) => o.status === 'accepted' && (!kind || o.kind === kind));
+    return this.observations.filter((o) => o.status === 'accepted' && !o.supersededBy && (!kind || o.kind === kind));
   }
 
   /**
@@ -253,7 +291,7 @@ export class LocalUserModel {
    * edits. Re-screens edited content against the privacy boundary.
    */
   accept(id: string, input: AcceptUserObservationInput): UserObservation {
-    this.load();
+    this.loadForChange();
     const reviewedBy = input.reviewedBy?.trim();
     if (!reviewedBy) {
       throw new Error('Human approval (reviewedBy) is required before an observation enters the user model.');
@@ -277,6 +315,13 @@ export class LocalUserModel {
       throw new UserModelPrivacyError(privacyReason);
     }
 
+    for (const previous of this.observations) {
+      if (previous.status === 'accepted' && !previous.supersededBy && previous.kind === kind &&
+          contradictsUserObservation(previous.content, content)) {
+        previous.supersededBy = obs.id;
+      }
+    }
+
     obs.status = 'accepted';
     obs.kind = kind;
     obs.content = content;
@@ -291,12 +336,26 @@ export class LocalUserModel {
 
   /** Reject an observation. Discarding an accepted one removes it from the model. */
   discard(id: string, input: DiscardUserObservationInput = {}): UserObservation {
-    this.load();
+    this.loadForChange();
     const obs = this.observations.find((o) => o.id === id);
     if (!obs) {
       throw new Error(`User observation not found: ${id}`);
     }
+    const successor = obs.supersededBy;
     obs.status = 'discarded';
+    for (const previous of this.observations) {
+      if (previous.supersededBy !== obs.id) continue;
+      if (successor) {
+        previous.supersededBy = successor;
+      } else {
+        delete previous.supersededBy;
+        const active = this.observations.find(other => other.id !== previous.id
+          && other.status === 'accepted' && !other.supersededBy && other.kind === previous.kind
+          && (other.content.toLowerCase() === previous.content.toLowerCase()
+            || contradictsUserObservation(previous.content, other.content)));
+        if (active) previous.supersededBy = active.id;
+      }
+    }
     obs.reviewedAt = Date.now();
     if (input.reviewedBy?.trim()) {
       obs.reviewedBy = input.reviewedBy.trim();
@@ -314,7 +373,7 @@ export class LocalUserModel {
    */
   summarize(options: { provenanceEnabled?: boolean; now?: Date } = {}): string | null {
     this.load();
-    const accepted = this.observations.filter((o) => o.status === 'accepted');
+    const accepted = this.getAccepted();
     if (accepted.length === 0) return null;
 
     const lines = ['<user_model>', '## What we know about the user (accepted, working preferences only)', ''];
@@ -382,15 +441,25 @@ export class LocalUserModel {
   // Persistence
   // --------------------------------------------------------------------------
 
+  private loadForChange(): void {
+    this.load();
+    if (this.unread) throw new Error(`The user model cannot be read: ${this.filePath}`);
+  }
+
   private load(): void {
     if (this.loaded) return;
-    this.loaded = true;
+    this.unread = false;
     try {
       const parsed = readJsonAtomicSync<UserModelFile>(this.filePath, {
         schemaVersion: USER_MODEL_SCHEMA_VERSION,
         observations: [],
       }, {
         mode: 0o600,
+        // A file that is there but cannot be read is not an empty store.
+        strictRead: true,
+        onCorrupt: (contents) => {
+          if (contents.length > 0) writeFileAtomicSync(`${this.filePath}.corrupt-${Date.now()}`, contents, { mode: 0o600 });
+        },
         isValid: (value): value is UserModelFile => Boolean(
           value && typeof value === 'object' && Array.isArray((value as { observations?: unknown }).observations),
         ),
@@ -398,7 +467,9 @@ export class LocalUserModel {
       if (Array.isArray(parsed.observations)) {
         this.observations = parsed.observations.filter(isValidObservation);
       }
+      this.loaded = true;
     } catch (err) {
+      this.unread = true;
       logger.warn('[user-model] failed to load model', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -407,6 +478,7 @@ export class LocalUserModel {
 
   private save(): void {
     try {
+      if (this.unread) throw new Error(`Refusing to replace a file that could not be read: ${this.filePath}`);
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const file: UserModelFile = {
         schemaVersion: USER_MODEL_SCHEMA_VERSION,
@@ -417,6 +489,10 @@ export class LocalUserModel {
       logger.warn('[user-model] failed to save model', {
         error: err instanceof Error ? err.message : String(err),
       });
+      // Forget the unwritten change: the next read comes from disk again.
+      this.loaded = false;
+      this.observations = [];
+      throw err;
     }
   }
 }
@@ -474,12 +550,12 @@ export async function runUserDialecticInference(
   if (client) {
     llmClient = client;
   } else {
-    const detected = detectProviderFromEnv();
-    if (!detected) {
+    const resolved = createAuxiliaryClient('user_model');
+    if (!resolved) {
       logger.warn('[user-model] No LLM provider configuration found. Skipping dialectic inference.');
       return [];
     }
-    llmClient = new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL);
+    llmClient = resolved;
   }
 
   // Format transcript for the prompt
@@ -524,6 +600,7 @@ Example output:
 
   const userPrompt = `Here is the conversation transcript to analyze:\n\n${transcript}`;
 
+  let saveFailure: unknown;
   try {
     const response = await llmClient.chat([
       { role: 'system', content: systemPrompt },
@@ -572,6 +649,10 @@ Example output:
           logger.info(`[user-model] Proposed dialectic observation: ${observation.content} (${observation.kind})`);
         }
       } catch (err) {
+        if (!(err instanceof UserModelPrivacyError)) {
+          saveFailure = err;
+          throw err;
+        }
         logger.debug('[user-model] Failed to propose observation', { error: String(err) });
       }
     }
@@ -581,6 +662,7 @@ Example output:
 
     return proposed;
   } catch (err) {
+    if (saveFailure !== undefined && err === saveFailure) throw err;
     logger.warn('[user-model] Dialectic inference LLM call failed', {
       error: err instanceof Error ? err.message : String(err)
     });
@@ -627,6 +709,7 @@ export function runUserLocalInference(
         proposed.push(observation);
       }
     } catch (err) {
+      if (!(err instanceof UserModelPrivacyError)) throw err;
       logger.debug('[user-model] Local inference candidate screened out', { error: String(err) });
     }
   }

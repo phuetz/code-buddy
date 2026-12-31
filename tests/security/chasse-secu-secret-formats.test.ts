@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { makeTmpDir, removeTestDir, repoScratchRoot } from '../helpers/tmp.js';
 import { scanFileForSecrets } from '../../src/security/secrets-detector.js';
 import { SECRET_PATTERNS } from '../../src/security/secret-patterns.js';
 
@@ -11,7 +12,7 @@ import { SECRET_PATTERNS } from '../../src/security/secret-patterns.js';
  * uniquement. Un motif qui matche le TypeScript sous src/ hors commentaires est refusé.
  */
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const WORK_ROOT = path.join(REPO_ROOT, '_qa', 'grok-secu', 'work', 'secrets');
+const WORK_ROOT = makeTmpDir('chasse-secrets-', repoScratchRoot(REPO_ROOT));
 
 const HF = `hf_${'A'.repeat(34)}`;
 const DOP = `dop_v1_${'a'.repeat(64)}`;
@@ -126,4 +127,8 @@ describe('CHASSE-SECU point 3 — formats de secrets allégués', () => {
     walk(path.join(REPO_ROOT, 'src'));
     expect(hits, hits.join('\n')).toEqual([]);
   });
+});
+
+afterAll(() => {
+  removeTestDir(WORK_ROOT);
 });

@@ -1,10 +1,11 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /** Read-only, best-effort collection for `buddy explain`. */
 
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import fg from 'fast-glob';
+import fg from '../utils/safe-fast-glob.js';
 import { RepoProfiler, type RepoProfile } from '../agent/repo-profiler.js';
 import { CodeExplorerManager } from '../plugins/code-explorer/CodeExplorerManager.js';
 import { generateDocs, type GeneratedDocs } from '../tools/doc-generator.js';
@@ -137,7 +138,7 @@ async function readReadmeExcerpt(
 
 function isGitRepository(rootPath: string): boolean {
   try {
-    const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+    const topLevel = execFileSync('git', withGitSafety(['rev-parse', '--show-toplevel'], rootPath), {
       cwd: rootPath,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -208,7 +209,7 @@ function safeFreshnessGit(args: string, cwd: string): string {
   const match = /^rev-list --count ([0-9a-fA-F]+)\.\.HEAD$/.exec(args);
   const commit = match?.[1];
   if (!commit) throw new Error('Unsafe Code Explorer commit range');
-  return execFileSync('git', ['rev-list', '--count', `${commit}..HEAD`], {
+  return execFileSync('git', withGitSafety(['rev-list', '--count', `${commit}..HEAD`], cwd), {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'ignore'],

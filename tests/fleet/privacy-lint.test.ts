@@ -103,7 +103,7 @@ describe('scanForSecrets', () => {
     });
 
     it('detects FR IBAN', () => {
-      const out = scanForSecrets('Virement: FR76 3000 4000 0312 3456 7890 143');
+      const out = scanForSecrets('Virement: FR76 3000 6000 0112 3456 7890 189');
       expect(out.matches.some((m) => m.kind === 'pii-iban')).toBe(true);
     });
 
@@ -118,12 +118,12 @@ describe('scanForSecrets', () => {
     });
 
     it('detects E.164 international phone numbers', () => {
-      const out = scanForSecrets('Call me at +33 6 12 34 56 78 when you can.');
+      const out = scanForSecrets('Call me at +33 1 00 00 00 00 when you can.');
       expect(out.matches.some((m) => m.kind === 'pii-phone')).toBe(true);
     });
 
     it('detects French national phone numbers', () => {
-      const out = scanForSecrets('Mon numéro: 06.12.34.56.78');
+      const out = scanForSecrets('Mon numéro: 01.00.00.00.00');
       expect(out.matches.some((m) => m.kind === 'pii-phone')).toBe(true);
     });
 

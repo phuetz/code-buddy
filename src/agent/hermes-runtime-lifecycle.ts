@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Hibernate/wake lifecycle semantics for Hermes runtime backends.
  *
@@ -118,6 +119,7 @@ function runSpawn(
   timeoutMs: number,
 ): SpawnResult {
   try {
+    if (command !== 'docker') checkAutomaticNetwork('remote runtime management', env);
     const result = spawnSync(command, args, {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -481,6 +483,11 @@ export function executeBackendLifecycleAction(
 
   if (!BACKEND_LABELS[backendId]) {
     return failedAction(backendId, action, `Unknown backend: ${backendId}.`, 0);
+  }
+
+  if (backendId === 'modal' || backendId === 'daytona' || (backendId === 'ssh' && action !== 'hibernate')) {
+    try { checkAutomaticNetwork('remote runtime management', env); }
+    catch (error) { return failedAction(backendId, action, (error as Error).message, 0); }
   }
 
   switch (backendId) {

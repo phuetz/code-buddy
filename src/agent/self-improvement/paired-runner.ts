@@ -16,23 +16,21 @@
 import type { AgentRunner, GradedTask } from './paired-gate.js';
 
 interface MinimalClient {
+  getCurrentProvider(): string;
   chat(
     messages: Array<{ role: string; content: string }>,
     tools?: unknown[],
   ): Promise<{ choices?: Array<{ message?: { content?: string | null } }> }>;
 }
 
-export function createHeadlessRunner(): AgentRunner {
+export function createHeadlessRunner(options?: { requireHttpTransport: boolean }): AgentRunner {
   let clientPromise: Promise<MinimalClient | null> | null = null;
   const getClient = (): Promise<MinimalClient | null> => {
     if (!clientPromise) {
       clientPromise = (async () => {
         try {
-          const { detectProviderFromEnv } = await import('../../utils/provider-detector.js');
-          const { CodeBuddyClient } = await import('../../codebuddy/client.js');
-          const detected = detectProviderFromEnv();
-          if (!detected) return null;
-          return new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL) as unknown as MinimalClient;
+          const { createAuxiliaryClient } = await import('../../providers/auxiliary-llm.js');
+          return createAuxiliaryClient('paired') as unknown as MinimalClient;
         } catch {
           return null;
         }
@@ -45,6 +43,8 @@ export function createHeadlessRunner(): AgentRunner {
     async run(prompt, lessonText) {
       const client = await getClient();
       if (!client) return { text: '' };
+      // A child process owns its retries, outside the HTTP request counter.
+      if (options?.requireHttpTransport && client.getCurrentProvider().endsWith('-cli')) return { text: '' };
       try {
         const messages: Array<{ role: string; content: string }> = [];
         if (lessonText) messages.push({ role: 'system', content: `Relevant lessons to apply:\n${lessonText}` });

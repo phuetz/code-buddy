@@ -30,6 +30,7 @@
  * reproducing the behaviour of `cowork/src/main/engine/codebuddy-engine-runner.ts`.
  */
 
+import { TIMEOUT_CONFIG, SERVER_CONFIG } from '../../config/constants.js';
 import { randomUUID } from 'crypto';
 import { readdirSync } from 'fs';
 import { homedir } from 'os';
@@ -39,8 +40,9 @@ import type { Duplex } from 'stream';
 import type { WebSocket, WebSocketServer } from 'ws';
 import type { ServerConfig } from '../types.js';
 import type { JwtPayload } from '../types.js';
-import { isOriginAllowed } from '../origin-check.js';
+import { NAME_LOCAL_PAGE_HINT, isOriginAllowed, isOwnLocalPage, namedLocalOrigins, originEntries } from '../origin-check.js';
 import { verifyToken } from '../auth/jwt.js';
+import { isDeviceAccessTokenActive } from '../auth/device-token.js';
 import { isDirectLoopbackRequest } from '../middleware/auth.js';
 import { logger } from '../../utils/logger.js';
 import {
@@ -48,6 +50,8 @@ import {
   type ContextOptimizationMetadata,
 } from '../../shared/context-optimization-metadata.js';
 import { createServerAgent, type ServerAgent } from '../agent-adapter.js';
+import { isHostOwner } from '../middleware/resource-access.js';
+import { OWNER_ONLY } from '../middleware/owner-gate.js';
 import { getConnectionStats } from './handler.js';
 
 /** Path the desktop endpoint listens on. */
@@ -256,18 +260,8 @@ let upgradeListener: UpgradeListener | null = null;
 let priorUpgradeListeners: UpgradeListener[] = [];
 let boundServer: HttpServer | null = null;
 
-/** Send a `ServerEvent` to a desktop client (no-op if socket closed). */
 function sendEvent(ws: WebSocket, event: DesktopServerEvent): void {
-  if (ws.readyState === ws.OPEN) {
-    ws.send(JSON.stringify(event));
-  }
-}
-
-/** Resolve the allowed origin list from the server config. */
-function resolveAllowedOrigins(config: ServerConfig): string[] {
-  if (Array.isArray(config.corsOrigins)) return config.corsOrigins;
-  if (typeof config.corsOrigins === 'string') return config.corsOrigins.split(',');
-  return [];
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(event));
 }
 
 /**
@@ -304,19 +298,18 @@ function authenticateUpgrade(
   // clients (no Origin header) are allowed through to the token check.
   const origin = req.headers.origin;
   if (origin) {
-    const allowed = resolveAllowedOrigins(config);
-    if (!allowed.includes('*') && !isOriginAllowed(origin, allowed)) {
+    if (!isOriginAllowed(origin, originEntries(config.corsOrigins)) && !isOwnLocalPage(origin, req.headers.host)) {
       return { ok: false, status: 403, reason: `disallowed origin: ${origin}` };
     }
   }
 
   // When auth is disabled (dev only), accept with a synthetic identity.
   if (!config.authEnabled) {
-    if (!isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
+    if (!isDirectLoopbackRequest(req.socket.remoteAddress, req.headers, namedLocalOrigins(config))) {
       return {
         ok: false,
         status: 403,
-        reason: 'anonymous desktop access is local-only',
+        reason: `anonymous desktop access is local-only. ${NAME_LOCAL_PAGE_HINT}`,
       };
     }
     return { ok: true, payload: { sub: 'local-dev', scopes: ['chat'] } as JwtPayload };
@@ -333,13 +326,19 @@ function authenticateUpgrade(
   }
 
   const decoded = verifyToken(token, secret);
-  if (!decoded) {
+  if (!decoded || !isDeviceAccessTokenActive(decoded)) {
     return { ok: false, status: 401, reason: 'invalid token' };
   }
 
-  const scopes = decoded.scopes ?? [];
-  if (scopes.length > 0 && !scopes.includes('chat') && !scopes.includes('admin')) {
+  // Like the HTTP routes: a token without a scopes claim is a legacy chat token,
+  // a token with an empty list has no right at all.
+  const scopes = decoded.scopes ?? ['chat'];
+  if (!scopes.includes('chat') && !scopes.includes('admin')) {
     return { ok: false, status: 403, reason: 'chat scope required' };
+  }
+  // Everything here is the agent, or a view of the owner's machine.
+  if (!isHostOwner({ ...decoded, userId: decoded.userId ?? decoded.sub })) {
+    return { ok: false, status: 403, reason: OWNER_ONLY };
   }
 
   return { ok: true, payload: decoded };
@@ -563,6 +562,20 @@ async function runTurn(
   }
 }
 
+/** Dispose the agents of a closed connection, including one still being created. */
+function releaseAgents(state: DesktopConnectionState): void {
+  for (const runtime of state.sessions.values()) {
+    void Promise.resolve(runtime.agentInitializing)
+      .catch(() => undefined)
+      .then(() => {
+        runtime.agent?.dispose?.();
+        runtime.agent = undefined;
+        runtime.agentInitializing = undefined;
+      })
+      .catch((error: unknown) => logger.debug('[desktop-ws] agent disposal failed', { error: String(error) }));
+  }
+}
+
 /** Validate that `value` is a non-empty string. */
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -579,16 +592,19 @@ async function handleSessionStart(
     sendEvent(ws, { type: 'error', payload: { message: 'session.start requires a non-empty prompt' } });
     return;
   }
+  // The server agent has its full tool set: refuse a restriction rather than claim it.
+  if (Array.isArray(payload.allowedTools) && payload.allowedTools.length > 0) {
+    sendEvent(ws, { type: 'error', payload: { message: 'allowedTools is not supported by this server' } });
+    return;
+  }
   const now = Date.now();
   const session: CoworkSession = {
     id: randomUUID(),
     title: isNonEmptyString(payload.title) ? payload.title : prompt.slice(0, 60),
     status: 'idle',
-    cwd: isNonEmptyString(payload.cwd) ? payload.cwd : undefined,
+    // No cwd: the agent runs in the server's directory, whatever the client asks.
     mountedPaths: [],
-    allowedTools: Array.isArray(payload.allowedTools)
-      ? (payload.allowedTools.filter((t) => typeof t === 'string') as string[])
-      : [],
+    allowedTools: [],
     memoryEnabled: payload.memoryEnabled === true,
     intelligence: {
       thinkingLevel: 'off',
@@ -650,11 +666,11 @@ function handleSessionStop(
   }
   const runtime = state.sessions.get(sessionId);
   if (runtime) {
-    const turn = abortRuntime(runtime);
-    if (turn) {
-      turn.idleStatusSent = true;
+    abortRuntime(runtime);
+    // A turn still unwinding says idle itself once the session can take a message.
+    if (!runtime.activeTurn) {
+      sendEvent(ws, { type: 'session.status', payload: { sessionId, status: 'idle' } });
     }
-    sendEvent(ws, { type: 'session.status', payload: { sessionId, status: 'idle' } });
   }
 }
 
@@ -775,7 +791,7 @@ export async function setupDesktopWebSocket(
   config: ServerConfig
 ): Promise<WebSocketServer> {
   const { WebSocketServer } = await import('ws');
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: SERVER_CONFIG.WS_MAX_PAYLOAD_BYTES });
   desktopWss = wss;
   boundServer = server;
 
@@ -807,6 +823,11 @@ export async function setupDesktopWebSocket(
         socket.destroy();
         return;
       }
+      if (desktopConnections.size >= (config.maxConnections ?? SERVER_CONFIG.DEFAULT_MAX_CONNECTIONS)) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req, auth.payload);
       });
@@ -831,17 +852,25 @@ export async function setupDesktopWebSocket(
     logger.info(`[desktop-ws] client connected (${state.id}, user=${state.userId})`);
 
     ws.on('message', (data) => {
+      const expired = Number.isFinite(payload.exp) && payload.exp * 1000 <= Date.now();
+      if (config.authEnabled && (expired || !isDeviceAccessTokenActive(payload))) {
+        abortActiveRuntimes(state);
+        ws.close(1008, 'Device access revoked or expired');
+        return;
+      }
       void processFrame(ws, state, data.toString());
     });
 
     ws.on('close', () => {
       abortActiveRuntimes(state);
+      releaseAgents(state);
       desktopConnections.delete(ws);
     });
 
     ws.on('error', (error) => {
       logger.error(`[desktop-ws] socket error [${state.id}]`, error);
       abortActiveRuntimes(state);
+      releaseAgents(state);
       desktopConnections.delete(ws);
     });
   });

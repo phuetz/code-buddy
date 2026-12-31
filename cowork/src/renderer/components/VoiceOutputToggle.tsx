@@ -1,3 +1,4 @@
+import { renderOutput } from '../../../../src/conversation/output-presentation.js';
 /**
  * VoiceOutputToggle — text-to-speech for assistant responses.
  *
@@ -251,7 +252,7 @@ async function speakViaBrowser(
   if (typeof window === 'undefined' || !window.speechSynthesis) return;
   await new Promise<void>((resolve) => {
     try {
-      const utterance = new SpeechSynthesisUtterance(text);
+      const utterance = new SpeechSynthesisUtterance(renderOutput(text, 'spoken'));
       utterance.rate = 1 / getTtsLengthScale();
       utterance.pitch = 1.0;
       utterance.volume = 1.0;

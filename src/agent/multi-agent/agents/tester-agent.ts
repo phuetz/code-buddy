@@ -95,7 +95,6 @@ Always check for test configuration files (jest.config.js, vitest.config.ts, etc
     "search",
     "bash",
   ],
-  model: "grok-code-fast-1",
   maxRounds: 30,
   temperature: 0.3,
 };

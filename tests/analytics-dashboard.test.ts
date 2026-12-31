@@ -46,6 +46,14 @@ describe('AnalyticsDashboard', () => {
   });
 
   describe('Session tracking', () => {
+    it('selects long context pricing per message rather than from the session sum', () => {
+      dashboard.startSession('claude-haiku-5-5');
+      dashboard.trackMessage(60_000, 5_000);
+      dashboard.trackMessage(60_000, 5_000);
+      dashboard.trackMessage(150_000, 5_000);
+      expect(dashboard.getCostMetrics().totalCost).toBeCloseTo(0.1045, 10);
+    });
+
     it('should start a session', () => {
       const sessionId = dashboard.startSession('grok-3');
       expect(sessionId).toBeDefined();

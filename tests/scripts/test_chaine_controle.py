@@ -125,7 +125,7 @@ def test_aggregation_only_deterministic_can_reject_without_human() -> None:
 
 
 def test_human_approval_dominates_even_a_deterministic_rejection() -> None:
-    human = {'verdict': 'OK', 'reason': 'validé par Patrice'}
+    human = {'verdict': 'OK', 'reason': 'validé par Auteur'}
     verdict, stage, reason = chaine.aggregate_verdicts(
         decision('REJET', 0, reason='conflit certain'),
         [decision('REJET', 1), decision('REJET', 2)],
@@ -133,7 +133,7 @@ def test_human_approval_dominates_even_a_deterministic_rejection() -> None:
     )
     assert verdict == 'OK'
     assert stage == 4
-    assert 'Patrice' in reason
+    assert 'Auteur' in reason
 
 
 def test_human_rejection_is_definitive() -> None:
@@ -154,7 +154,7 @@ def test_human_locked_content_never_reaches_ai_and_never_rejects(
     item = chaine.item_from_bytes('verrouille', 'fixture.md', raw)
     human = {
         'verdict': 'OK',
-        'reason': 'forme volontaire validée par Patrice',
+        'reason': 'forme volontaire validée par Auteur',
         'content_sha256': item.content_sha256,
     }
     report = chaine.execute_chain(
@@ -188,6 +188,7 @@ def test_registry_roundtrip_and_latest_verdict_wins(tmp_path: Path) -> None:
     loaded = registry.load()
     assert loaded[item.content_sha256]['verdict'] == 'OK'
     assert loaded[item.content_sha256]['reason'] == 'validation finale'
+    assert loaded[item.content_sha256]['author'] == 'Auteur'
 
 
 def test_corrupt_registry_fails_closed_before_ai(tmp_path: Path) -> None:
@@ -270,6 +271,7 @@ def test_stage2_api_cannot_receive_stage1_verdict() -> None:
 def test_stage3_defaults_to_claude_forfait() -> None:
     args = chaine.build_parser().parse_args(['x.txt', '--type', 'texte'])
     assert args.arbitre == 'claude-forfait'
+    assert args.auteur == 'Auteur'
 
 
 def test_claude_forfait_retries_once_and_counts_each_invocation() -> None:

@@ -9,6 +9,8 @@
  * - Provider-specific settings
  */
 
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+import { ANTHROPIC_MODEL_CATALOG } from '../../src/config/model-defaults.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -687,8 +689,7 @@ denylist = ["rm -rf /", "sudo .*"]
       });
 
       it('should have Claude models', () => {
-        expect(SUPPORTED_MODELS['claude-opus-4-6']).toBeDefined();
-        expect(SUPPORTED_MODELS['claude-sonnet-4-5-20250929']).toBeDefined();
+        for (const id of ANTHROPIC_MODEL_CATALOG) expect(SUPPORTED_MODELS[id]).toBeDefined();
       });
 
       it('should have Gemini models', () => {
@@ -1053,6 +1054,7 @@ denylist = ["rm -rf /", "sudo .*"]
     });
 
     describe('Config file loading', () => {
+      trustProjectFixtures();
       it('should load flags from config file', () => {
         const configDir = path.join(tempDir, '.codebuddy');
         fs.mkdirSync(configDir, { recursive: true });

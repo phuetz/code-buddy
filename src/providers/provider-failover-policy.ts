@@ -11,19 +11,16 @@
 import { logger } from '../utils/logger.js';
 import { hasCodexCredentials } from './codex-oauth.js';
 import {
+  isLocalFailoverCandidate,
   resolveRuntimeFallbackProviders,
   type RuntimeFallbackProvider,
   type RuntimeFallbackResolveOptions,
 } from './provider-fallback.js';
 import { isProviderUnavailable } from './provider-health.js';
+import { isTruthyEnv, keyForAddress } from './address-key.js';
 import { findRuntimeProvider, resolveProviderFromCatalog } from './provider-catalog.js';
 
 type EnvLike = Record<string, string | undefined>;
-
-export function isTruthyEnv(value: string | undefined): boolean {
-  const v = (value ?? '').trim().toLowerCase();
-  return v === 'true' || v === '1' || v === 'yes' || v === 'on';
-}
 
 let legacyAliasWarned = false;
 
@@ -124,10 +121,7 @@ export function shouldBypassUnreachableLocalPreflight(env: EnvLike = process.env
   return isDeclaredProviderFallbackEnabled(env);
 }
 
-export function isLocalFailoverCandidate(fallback: RuntimeFallbackProvider): boolean {
-  if (fallback.provider === 'omniroute') return false;
-  return fallback.authMode === 'local';
-}
+export { isLocalFailoverCandidate };
 
 function canonicalId(provider: string | undefined | null): string | undefined {
   if (!provider) return undefined;
@@ -165,6 +159,12 @@ export function resolveDeclaredFallbackProviders(
     const baseURL = spec.baseURL
       ? normalizeChainBaseURL(spec.baseURL, provider.provider)
       : provider.baseURL.replace(/\/+$/, '');
+    // `provider:model@http://host`: the key of the provider stays with its own address.
+    const apiKey = spec.baseURL ? keyForAddress(baseURL, { found: provider, env }) : provider.apiKey;
+    if (!apiKey) {
+      logger.warn(`[fallback] ${spec.rawSpec}: no key for this address, skipped`);
+      continue;
+    }
     if (activeBaseURL === baseURL && (activeModel === model || !spec.model)) continue;
     if (
       activeProvider &&
@@ -177,6 +177,7 @@ export function resolveDeclaredFallbackProviders(
 
     const candidate: RuntimeFallbackProvider = {
       ...provider,
+      apiKey,
       baseURL,
       model,
       rawSpec: spec.rawSpec,

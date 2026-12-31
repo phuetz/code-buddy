@@ -5,8 +5,8 @@
  * the resolution helpers that replace 124+ hardcoded model-name strings
  * scattered across the codebase.
  *
- * IMPORTANT: This file must have ZERO imports from the rest of the project
- * to prevent circular dependency chains.
+ * Compatibility data lives in the model-fallbacks module and its JSON data.
+ * Runtime defaults delegate to role resolution (no network on reads).
  */
 
 // ============================================================================
@@ -17,40 +17,10 @@
  * Canonical provider identifiers used for model resolution.
  * These map to the upstream API provider, NOT the UI-facing config names.
  */
-export type ProviderKey =
-  | 'xai'
-  | 'openai'
-  | 'anthropic'
-  | 'google'
-  | 'ollama'
-  | 'lmstudio'
-  | 'deepseek'
-  | 'mistral';
-
-// ============================================================================
-// Default Models
-// ============================================================================
-
-/**
- * The single canonical default model for each provider.
- * Every fallback chain in the codebase must resolve through this map.
- */
-export const MODEL_DEFAULTS: Record<ProviderKey, string> = {
-  xai: 'grok-code-fast-1',
-  openai: 'gpt-4o',
-  anthropic: 'claude-sonnet-4-20250514',
-  google: 'gemini-2.5-flash',
-  ollama: 'llama3.2',
-  lmstudio: 'local-model',
-  deepseek: 'deepseek-chat',
-  mistral: 'devstral-latest',
-};
-
-/** The ultimate fallback when no provider can be determined. */
-export const FALLBACK_MODEL: string = MODEL_DEFAULTS.xai;
-
-/** The provider used when nothing else is configured. */
-export const FALLBACK_PROVIDER: ProviderKey = 'xai';
+import { liveArray, liveView, loadFallbackData } from './model-fallback-data.js';
+import { MODEL_DEFAULTS, type ProviderKey } from './model-fallbacks.js';
+import { resolveModelRole } from './model-role-resolver.js';
+export { MODEL_DEFAULTS, FALLBACK_MODEL, FALLBACK_PROVIDER, type ProviderKey } from './model-fallbacks.js';
 
 // ============================================================================
 // Environment Variable Resolution
@@ -59,11 +29,11 @@ export const FALLBACK_PROVIDER: ProviderKey = 'xai';
 /**
  * Maps each provider to the env var that can override its default model.
  */
-const ENV_VAR_MAP: Partial<Record<ProviderKey, string>> = {
-  xai: 'GROK_MODEL',
-  openai: 'OPENAI_MODEL',
-  anthropic: 'ANTHROPIC_MODEL',
-  google: 'GEMINI_MODEL',
+const ENV_VAR_MAP: Partial<Record<ProviderKey, string[]>> = {
+  xai: ['GROK_MODEL'],
+  openai: ['OPENAI_MODEL'],
+  anthropic: ['ANTHROPIC_MODEL', 'CLAUDE_MODEL'],
+  google: ['GEMINI_MODEL'],
 };
 
 /**
@@ -72,11 +42,51 @@ const ENV_VAR_MAP: Partial<Record<ProviderKey, string>> = {
  * Resolution: env var > MODEL_DEFAULTS[provider] > FALLBACK_MODEL
  */
 export function getProviderDefaultModel(provider: ProviderKey): string {
-  const envVar = ENV_VAR_MAP[provider];
-  if (envVar && process.env[envVar]) {
-    return process.env[envVar]!;
+  if (process.env.CODEBUDDY_DYNAMIC_MODELS === 'true') {
+    return resolveModelRole('primary', { provider }).model;
   }
-  return MODEL_DEFAULTS[provider] ?? FALLBACK_MODEL;
+  for (const envVar of ENV_VAR_MAP[provider] ?? []) {
+    const value = process.env[envVar]?.trim();
+    if (value) return value;
+  }
+  return resolveModelRole('primary', { provider }).model;
+}
+
+// ============================================================================
+// Anthropic (Claude) — the only place that names Claude model ids
+// ============================================================================
+
+/**
+ * Claude models offered by the model pickers when the live catalogue
+ * (`GET https://api.anthropic.com/v1/models`) has not been queried. This is a
+ * fallback list, not a contract: the API is the source of truth, and a retired
+ * id answers 404 `not_found_error` (checked 2026-10-08: every `claude-3-*` and
+ * `claude-*-4-20250514` id is gone).
+ */
+export const ANTHROPIC_MODEL_CATALOG: readonly string[] = liveArray(() => {
+  const current = loadFallbackData();
+  return [
+    current.roles.architect.anthropic!,
+    current.defaults.anthropic,
+    current.roles.fast.anthropic!,
+  ];
+});
+
+/** Anthropic role models; each is overridable by an environment variable. */
+export const ANTHROPIC_ROLE_ENV = {
+  light: 'CODEBUDDY_ANTHROPIC_LIGHT_MODEL',
+  architect: 'CODEBUDDY_ANTHROPIC_ARCHITECT_MODEL',
+} as const;
+
+/**
+ * Claude model for a role: env override, else `MODEL_ROLES`.
+ * `default` follows {@link getProviderDefaultModel} (`ANTHROPIC_MODEL`/`CLAUDE_MODEL`).
+ */
+export function getAnthropicModel(role: 'default' | 'light' | 'architect' = 'default'): string {
+  if (role === 'default') return getProviderDefaultModel('anthropic');
+  const override = process.env[ANTHROPIC_ROLE_ENV[role]]?.trim();
+  if (override) return override;
+  return (role === 'light' ? MODEL_ROLES.fast.anthropic : MODEL_ROLES.architect.anthropic) ?? MODEL_DEFAULTS.anthropic;
 }
 
 // ============================================================================
@@ -87,31 +97,9 @@ export function getProviderDefaultModel(provider: ProviderKey): string {
  * Suggested models for different use-case roles.
  * Callers may override via config; these are sensible defaults.
  */
-export const MODEL_ROLES = {
-  /** Fast models for quick operations (tab completion, summaries) */
-  fast: {
-    xai: 'grok-code-fast-1',
-    openai: 'gpt-4o-mini',
-    anthropic: 'claude-haiku-4-5-20251001',
-    google: 'gemini-2.5-flash-lite',
-  } as Partial<Record<ProviderKey, string>>,
-
-  /** Reasoning models for complex tasks */
-  reasoning: {
-    xai: 'grok-4-latest',
-    openai: 'o4-mini',
-    anthropic: 'claude-sonnet-4-20250514',
-    google: 'gemini-2.5-pro',
-  } as Partial<Record<ProviderKey, string>>,
-
-  /** Architect models for planning / code review */
-  architect: {
-    xai: 'grok-4-latest',
-    openai: 'gpt-4o',
-    anthropic: 'claude-opus-4-20250514',
-    google: 'gemini-2.5-pro',
-  } as Partial<Record<ProviderKey, string>>,
-} as const;
+export const MODEL_ROLES: Record<'fast' | 'reasoning' | 'architect', Partial<Record<ProviderKey, string>>> = liveView(
+  () => loadFallbackData().roles,
+);
 
 // ============================================================================
 // Gemini Fallback Chain
@@ -121,9 +109,4 @@ export const MODEL_ROLES = {
  * Ordered fallback chain for Gemini models.
  * Used when the primary Gemini model returns 404/400 "Model not found".
  */
-export const GEMINI_FALLBACK_CHAIN: string[] = [
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3-flash-preview',
-  'gemini-2.5-flash',
-  'gemini-2.0-flash',
-];
+export const GEMINI_FALLBACK_CHAIN: string[] = liveArray(() => loadFallbackData().geminiFallbackChain) as string[];

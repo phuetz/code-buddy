@@ -1,10 +1,12 @@
-import fs from "fs-extra";
+import { hookCommandRefusal, spawnHook } from './hook-process.js';
+import { interpretHookOutput } from './hook-output.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 import * as path from "path";
 import os from "os";
-import { spawn } from "child_process";
 import { getErrorMessage } from "../types/index.js";
 import { logger } from "../utils/logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv, hookShell } from './project-hook-config.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 export type HookEvent =
   | "PreToolUse"
@@ -76,24 +78,10 @@ export class HookManager {
   }
 
   private loadHooks(): void {
-    // Load global hooks first
-    if (fs.existsSync(this.globalConfigPath)) {
-      try {
-        const globalConfig = readJsonAtomicSync<HooksConfig | null>(this.globalConfigPath, null, { mode: 0o600 });
-        if (globalConfig) this.hooks = [...(globalConfig.hooks || [])];
-      } catch (error) {
-        logger.warn(`Failed to load global hooks config: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    }
-
-    // Load project-level hooks (override/extend global)
-    if (fs.existsSync(this.configPath)) {
-      try {
-        const projectConfig = readJsonAtomicSync<HooksConfig | null>(this.configPath, null, { mode: 0o600 });
-        if (projectConfig) this.hooks = [...this.hooks, ...(projectConfig.hooks || [])];
-      } catch (error) {
-        logger.warn(`Failed to load project hooks config: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    this.hooks = [];
+    for (const [directory, file] of [[path.dirname(path.dirname(this.globalConfigPath)), this.globalConfigPath], [process.cwd(), this.configPath]]) {
+      const config = loadHookConfig<HooksConfig>(directory!, file);
+      if (Array.isArray(config?.hooks)) this.hooks.push(...config.hooks);
     }
   }
 
@@ -116,7 +104,7 @@ export class HookManager {
 
   public getHooksForEvent(event: HookEvent): Hook[] {
     return this.hooks.filter(
-      (hook) => hook.event === event && hook.enabled !== false
+      (hook) => hook.event === event && hook.enabled !== false && canExecuteLoadedHook(hook)
     );
   }
 
@@ -181,7 +169,9 @@ export class HookManager {
           combinedResult.error = result.error;
         }
 
-        if (result.blocked) {
+        if (result.blocked || (!result.success && process.env.CODEBUDDY_HOOKS_STRICT === 'true')) {
+          combinedResult.success = false;
+          delete combinedResult.modifiedArgs;
           combinedResult.blocked = true;
           combinedResult.error = result.error || "Operation blocked by hook";
           break;  // Stop processing further hooks
@@ -201,7 +191,7 @@ export class HookManager {
         }
       } catch (error: unknown) {
         logger.warn(`Hook execution error: ${getErrorMessage(error)}`);
-        // Continue with other hooks even if one fails
+        if (process.env.CODEBUDDY_HOOKS_STRICT === 'true') return { success: false, blocked: true, error: 'Hook execution failed' };
       }
     }
 
@@ -212,13 +202,18 @@ export class HookManager {
     hook: Hook,
     context: HookContext
   ): Promise<HookResult> {
+    const refusal = await hookCommandRefusal(undefined, hook.command);
+    if (refusal) return { success: false, blocked: true, error: refusal };
     return new Promise((resolve) => {
       const timeout = hook.timeout || 30000;
 
-      const child = spawn("sh", ["-c", hook.command], {
+      const shell = hookShell(hook.command);
+      const child = spawnHook(shell.executable, shell.args, {
+        windowsHide: true,
+        ...shell.options,
         stdio: ["pipe", "pipe", "pipe"],
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           GROK_HOOK_EVENT: context.event,
           GROK_HOOK_TOOL: context.toolName || "",
           GROK_HOOK_SESSION: context.sessionId || "",
@@ -229,14 +224,16 @@ export class HookManager {
       let stderr = "";
       let timedOut = false;
 
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         timedOut = true;
-        child.kill("SIGTERM");
+        await stopTimedOutChild(child);
+        resolve({ success: false, error: `Hook timed out after ${timeout}ms` });
       }, timeout);
 
       // Send context as JSON to stdin
-      child.stdin.write(JSON.stringify(context));
-      child.stdin.end();
+      // A command may decide before reading the payload (EOF/EPIPE).
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify(context));
 
       child.stdout.on("data", (data) => {
         stdout += data.toString();
@@ -249,13 +246,7 @@ export class HookManager {
       child.on("close", (code) => {
         clearTimeout(timer);
 
-        if (timedOut) {
-          resolve({
-            success: false,
-            error: `Hook timed out after ${timeout}ms`,
-          });
-          return;
-        }
+        if (timedOut) return;
 
         // Try to parse stdout as JSON for advanced hook responses
         let parsedOutput: { blocked?: boolean; modifiedArgs?: Record<string, unknown> } | null = null;
@@ -266,6 +257,11 @@ export class HookManager {
         }
 
         if (code === 0) {
+          const decision = interpretHookOutput(stdout);
+          if (!decision.allowed) {
+            resolve({ success: false, blocked: true, error: decision.feedback });
+            return;
+          }
           resolve({
             success: true,
             output: stdout.trim(),
@@ -288,6 +284,7 @@ export class HookManager {
       });
 
       child.on("error", (error) => {
+        if (timedOut) return;
         clearTimeout(timer);
         resolve({
           success: false,

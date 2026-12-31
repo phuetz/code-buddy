@@ -38,11 +38,11 @@ export function registerBookmarksIpcHandlers(deps: BookmarksIpcDeps): void {
     ) => {
       try {
         const bookmarksService = getBookmarksService();
-        if (!bookmarksService) return { bookmarked: false };
+        if (!bookmarksService) return { bookmarked: false, error: 'bookmark_write_failed' };
         return bookmarksService.toggle(entry);
       } catch (err) {
         logError('[bookmarks.toggle] failed:', err);
-        return { bookmarked: false };
+        return { bookmarked: false, error: 'bookmark_write_failed' };
       }
     }
   );

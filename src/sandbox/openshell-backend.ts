@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 /**
  * OpenShell Sandbox Backend
  *
@@ -47,7 +49,7 @@ export class OpenShellBackend implements SandboxBackendInterface {
   async isAvailable(): Promise<boolean> {
     if (this.config.mode === 'mirror') {
       // Mirror mode requires local workspace
-      return !!this.config.workspacePath;
+      return !!this.config.workspacePath && !importedHostRefusal();
     }
 
     if (this.config.mode === 'remote') {
@@ -114,11 +116,14 @@ export class OpenShellBackend implements SandboxBackendInterface {
 
     // Mirror mode: execute via local subprocess with workspace mounted
     const { spawn } = await import('child_process');
+    const cwd = opts?.workDir ?? this.config.workspacePath;
+    const refusal = await refuseTrackedSecretExecution(cwd);
+    if (refusal) return { ...refusal, output: '', exitCode: 1, durationMs: Date.now() - startTime };
 
     return new Promise<SandboxExecResult>((resolve) => {
       const env = { ...process.env, ...opts?.env };
       const proc = spawn('sh', ['-c', command], {
-        cwd: opts?.workDir ?? this.config.workspacePath,
+        cwd,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
       });

@@ -42,6 +42,13 @@ const mockExistsSync = vi.fn();
 const mockReadFileSync = vi.fn();
 const mockWriteFileSync = vi.fn();
 
+// Junction 83d1da41689 × 544deec3d6f: the secret-read decision probes `<cwd>/.env`
+// for an operator flag; that probe is not a read of the renamed or secret file.
+function readsOtherThanOperatorEnvProbe(): unknown[][] {
+  const probe = path.join(process.cwd(), '.env');
+  return mockReadFileSync.mock.calls.filter(([file]) => file !== probe);
+}
+
 vi.mock('fs', () => ({
   existsSync: (...args: unknown[]) => mockExistsSync(...args),
   readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
@@ -51,6 +58,13 @@ vi.mock('fs', () => ({
     readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
     writeFileSync: (...args: unknown[]) => mockWriteFileSync(...args),
   },
+}));
+
+// `fs` is a stub without real links here; the boundary itself is tested on real
+// files in tests/agent/session-workspace-boundary.test.ts.
+vi.mock('../../src/workspace/workspace-isolation.js', () => ({
+  sessionDirectory: () => process.cwd(),
+  validateWorkspacePath: (file: string) => ({ valid: true, resolved: file }),
 }));
 
 import {
@@ -220,7 +234,7 @@ describe('LSP Rename Tool', () => {
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/credential\/secret/i);
       expect(mockPrepareRename).not.toHaveBeenCalled();
-      expect(mockReadFileSync).not.toHaveBeenCalled();
+      expect(readsOtherThanOperatorEnvProbe()).toEqual([]);
     });
 
     it('refuse un lot de renommage si une édition cible un secret', async () => {
@@ -241,7 +255,7 @@ describe('LSP Rename Tool', () => {
       const result = await executeLspRename({ filePath: 'ordinary.ts', line: 1, character: 1, newName: 'bar' });
       expect(result.success).toBe(false);
       expect(result.error).toMatch(/credential\/secret/i);
-      expect(mockReadFileSync).not.toHaveBeenCalled();
+      expect(readsOtherThanOperatorEnvProbe()).toEqual([]);
       expect(mockWriteFileSync).not.toHaveBeenCalled();
     });
 

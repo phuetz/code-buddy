@@ -50,7 +50,7 @@ export interface ISettingsManager {
 
   // Convenience methods
   getCurrentModel(): string;
-  setCurrentModel(model: string): void;
+  setCurrentModel(model: string, provider?: string): void;
   getAvailableModels(): string[];
   getApiKey(): string | undefined;
   getBaseURL(): string;

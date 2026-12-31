@@ -21,7 +21,7 @@ import { getSkillRegistry } from '../../skills/registry.js';
 import { logger } from '../../utils/logger.js';
 import { writeFileAtomicSync } from '../../utils/atomic-write.js';
 import { scanSkillFirewall } from '../../security/skill-scanner.js';
-import { inspectAuthoredCode } from './authored-artifact-gate.js';
+import { inspectAuthoredCode, inspectAuthoredSkillPackage } from './authored-artifact-gate.js';
 import type { SkillSpec } from './skill-types.js';
 
 export const AUTHORED_SKILL_PREFIX = 'authored-';
@@ -161,9 +161,9 @@ export function scanAuthoredSkillContent(content: string): SkillFirewallCheck {
   try {
     const report = scanSkillFirewall(file);
     return {
-      safe: !report.quarantineRequired,
+      safe: report.verdict === 'allow',
       verdict: String(report.verdict),
-      reasons: report.quarantineRequired ? [report.summary] : [],
+      reasons: report.verdict !== 'allow' ? [report.summary] : [],
     };
   } catch (err) {
     return { safe: false, verdict: 'scan-error', reasons: [err instanceof Error ? err.message : String(err)] };
@@ -197,6 +197,20 @@ export function safetyGateSkill(content: string): {
     return { ok: false, reasons: [`firewall: ${fw.verdict}`, ...fw.reasons], rejectionReason: 'firewall' };
   }
   return { ok: true, reasons: [] };
+}
+
+/**
+ * The gate for an authored SKILL.md: package rules (a cited script must be
+ * shipped inside the skill directory; no grader marker) THEN the safety gate.
+ * Every authored-skill path calls this one — create(), restore(), the skill
+ * gate, the consolidator. `safetyGateSkill` alone stays for strategy
+ * directives (strategy-gate G1), which these package rules do not cover.
+ * No switch: it is a guard, and the whole surface is already opt-in.
+ */
+export function safetyGateAuthoredSkill(content: string): ReturnType<typeof safetyGateSkill> {
+  const pkg = inspectAuthoredSkillPackage(content);
+  if (!pkg.ok) return { ok: false, reasons: pkg.reasons, rejectionReason: 'static-scan' };
+  return safetyGateSkill(content);
 }
 
 export interface SkillMutatorPort {
@@ -301,7 +315,7 @@ export class LiveSkillMutator implements SkillMutatorPort {
       if (!options.overwrite) throw new Error('Skill already exists; explicit overwrite required');
     }
     const content = ensureFrontmatter(spec.name, spec.description, spec.content);
-    const gate = safetyGateSkill(content);
+    const gate = safetyGateAuthoredSkill(content);
     if (!gate.ok) {
       throw new Error(`refusing to install skill "${spec.name}": ${gate.reasons.join('; ')}`);
     }
@@ -396,7 +410,7 @@ export class LiveSkillMutator implements SkillMutatorPort {
       logger.warn(`refusing to restore skill "${name}": archived entry has no SKILL.md to gate`);
       return false;
     }
-    const gate = safetyGateSkill(fs.readFileSync(archivedFile, 'utf-8'));
+    const gate = safetyGateAuthoredSkill(fs.readFileSync(archivedFile, 'utf-8'));
     if (!gate.ok) {
       // On laisse l'archive intacte : refus non destructif, ré-inspectable.
       logger.warn(`refusing to restore skill "${name}": ${gate.reasons.join('; ')}`);

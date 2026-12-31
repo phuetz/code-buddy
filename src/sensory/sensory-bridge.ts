@@ -171,6 +171,8 @@ export function startSensoryBridge(options: SensoryBridgeOptions = {}): SensoryB
           bridgeHealth = { status: 'closed', ready: false, port };
           resolve();
         });
+        // ws.close waits for connected daemons; they may never close themselves.
+        for (const client of wss.clients) client.terminate();
       }),
   };
 }

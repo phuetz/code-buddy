@@ -17,6 +17,25 @@ function result(content: string): CommandHandlerResult {
 
 /** Read the checkpoint timeline and redo the next checkpoint when available. */
 export async function handleRedo(_args: string[]): Promise<CommandHandlerResult> {
+  const { getCheckpointManager, describeConflictReason } = await import('../../checkpoints/checkpoint-manager.js');
+  const toolCheckpoints = getCheckpointManager();
+  if (toolCheckpoints.canRedo()) {
+    const redo = toolCheckpoints.redoLast();
+    const safetyLine = redo.safetyCheckpointId ? `\nSafety checkpoint: ${redo.safetyCheckpointId}` : '';
+    if (!redo.success) {
+      if (redo.conflicts && redo.conflicts.length > 0) {
+        const conflictLines = redo.conflicts
+          .map(c => `  - ${c.relativePath} (${describeConflictReason(c.reason)})`)
+          .join('\n');
+        return {
+          ...result(`Redo rejected: conflict with external changes.${safetyLine}\nConflicting files:\n${conflictLines}`),
+          failed: true,
+        };
+      }
+      return { ...result(`Redo failed: ${redo.errors.join(', ')}${safetyLine}`), failed: true };
+    }
+    return result(`Redo successful.${safetyLine}\nFiles restored:\n${redo.restored.map(file => `  - ${file}`).join('\n')}`);
+  }
   const { createCheckpointManager } = await import('../../undo/checkpoint-manager.js');
   const checkpointManager = createCheckpointManager(process.cwd(), { autoCheckpoint: false });
 
@@ -27,14 +46,27 @@ export async function handleRedo(_args: string[]): Promise<CommandHandlerResult>
       return result('Nothing to redo. Use /undo first to create a redo point.');
     }
 
+    const safety = redo.safetyCheckpoint
+      ? `\nSafety checkpoint: ${redo.safetyCheckpoint.name} (${redo.safetyCheckpoint.id})`
+      : redo.safetyCheckpointId
+        ? `\nSafety checkpoint: ${redo.safetyCheckpointId}`
+        : '';
     const restored = redo.restoredFiles.length > 0
       ? `\nRestored files:\n${redo.restoredFiles.map(file => `  - ${file}`).join('\n')}`
+      : '';
+    const conflicts = redo.conflicts.length > 0
+      ? `\nConflicting files (preserved untouched):\n${redo.conflicts.map(c => `  - ${c.relativePath} (${describeConflictReason(c.reason)})`).join('\n')}`
       : '';
     const errors = redo.errors.length > 0
       ? `\nErrors:\n${redo.errors.map(error => `  - ${error.path}: ${error.error}`).join('\n')}`
       : '';
-    const status = redo.success ? 'Redo successful.' : 'Redo completed with errors.';
-    return result(`${status}\nCheckpoint: ${redo.checkpoint.name} (${redo.checkpoint.id})${restored}${errors}`);
+    const status = redo.conflicts.length > 0
+      ? 'Redo rejected: conflict with external changes.'
+      : redo.success
+        ? 'Redo successful.'
+        : 'Redo failed: completed with errors.';
+    const res = result(`${status}\nCheckpoint: ${redo.checkpoint.name} (${redo.checkpoint.id})${safety}${restored}${conflicts}${errors}`);
+    return redo.success ? res : { ...res, failed: true };
   } finally {
     checkpointManager.dispose();
   }

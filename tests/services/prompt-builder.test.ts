@@ -249,6 +249,18 @@ describe('PromptBuilder — Phase T4', () => {
   });
 
   describe('legacy path (no promptId)', () => {
+    it('builds a native stable instruction prefix with runtime date and memory in the suffix', async () => {
+      promptMocks.getSystemPromptForModeMock.mockImplementation(() => getBaseSystemPrompt(false, '/synthetic-workspace'));
+      const { builder } = buildBuilder({ config: { memoryEnabled: true }, withPersistentMemory: 'FACT_DYNAMIC' });
+      const split = await builder.buildNativeForQuery('Analyse ce code', undefined, 'claude-sonnet-5-5', null);
+      expect(split.stablePrefix).toContain('<security_rules>');
+      expect(split.stablePrefix).not.toContain('Current date:');
+      expect(split.stablePrefix).not.toContain('FACT_DYNAMIC');
+      expect(split.dynamicSuffix).toContain('Current date:');
+      expect(split.dynamicSuffix).toContain('FACT_DYNAMIC');
+      expect(split.stablePrefix).toContain('You are Code Buddy');
+    });
+
     it('uses getSystemPromptForMode with mode=default + morph + cwd + customInstructions', async () => {
       const { builder, cacheSystemPrompt } = buildBuilder({
         config: { morphEditorEnabled: true, cwd: '/work' },
@@ -260,6 +272,7 @@ describe('PromptBuilder — Phase T4', () => {
         true,
         '/work',
         'do X',
+        false,
       );
       // Cache always called with the FINAL prompt (after potential injections / truncation)
       expect(cacheSystemPrompt).toHaveBeenCalledOnce();
@@ -280,6 +293,35 @@ describe('PromptBuilder — Phase T4', () => {
   });
 
   describe('explicit promptId path', () => {
+    it('reflects an explicit local selection in the model-facing prompt', async () => {
+      vi.stubEnv('CODEBUDDY_LOCAL_TOOLS', 'view_file');
+      const { builder, cacheSystemPrompt } = buildBuilder();
+      await builder.buildSystemPrompt('claude-code', 'grok-3', null);
+      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      expect(args.tools).toEqual(['view_file']);
+      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      expect(finalPrompt).toContain('Explicit local selection (intersection): view_file');
+    });
+
+    it('leaves a chat-only prompt unchanged by an explicit local selection (C5)', async () => {
+      // A chat-only model receives no tool schema at all: announcing a local selection
+      // would only cost tokens (measured: +94 on buddy server with qwen2.5:3b-instruct).
+      modelToolsMock.getModelToolConfigMock.mockReturnValue({ contextWindow: 128_000, maxOutputTokens: 8_000, supportsToolCalls: false });
+      const build = async () => {
+        const { builder, cacheSystemPrompt } = buildBuilder();
+        await builder.buildSystemPrompt(undefined, 'qwen2.5:3b-instruct', null);
+        return cacheSystemPrompt.mock.calls[0][0] as string;
+      };
+      const without = await build();
+      vi.stubEnv('CODEBUDDY_LOCAL_TOOLS', 'view_file');
+      const withSelection = await build();
+      expect(withSelection).not.toContain('Explicit local selection');
+      expect(withSelection).toBe(without);
+      // GROK_FORCE_TOOLS still sends the schemas to that model: the selection is announced.
+      vi.stubEnv('GROK_FORCE_TOOLS', 'true');
+      expect(await build()).toContain('Explicit local selection (intersection): view_file');
+    });
+
     it('routes through getPromptManager().buildSystemPrompt with the given id', async () => {
       const { builder } = buildBuilder({ config: { cwd: '/work' } });
       await builder.buildSystemPrompt('claude-code', 'claude-3-5-sonnet', 'instructions');
@@ -419,6 +461,54 @@ describe('PromptBuilder — Phase T4', () => {
       );
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
       expect(buildContextSpy).not.toHaveBeenCalled();
+    });
+
+    describe('CODEBUDDY_MEMORY_QUERY_RECALL wiring', () => {
+      const makeWithSpy = () => {
+        const buildContextSpy = vi.fn().mockResolvedValue('ctx');
+        const builder = new PromptBuilder(
+          { yoloMode: false, memoryEnabled: true, morphEditorEnabled: false, cwd: '/tmp/test' },
+          { cacheSystemPrompt: vi.fn() } as unknown as ConstructorParameters<typeof PromptBuilder>[1],
+          { buildContext: buildContextSpy } as unknown as ConstructorParameters<typeof PromptBuilder>[2],
+        );
+        return { builder, buildContextSpy };
+      };
+      afterEach(() => vi.unstubAllEnvs());
+
+      it('variable absente: appel historique exact (aucune clé query/rankByQuery)', async () => {
+        vi.stubEnv('CODEBUDDY_MEMORY_QUERY_RECALL', '');
+        const { builder, buildContextSpy } = makeWithSpy();
+        await builder.buildSystemPrompt(undefined, 'grok-3', null, undefined, 'comment marche helm ?');
+        expect(buildContextSpy).toHaveBeenCalledWith({
+          includeProject: true,
+          includePreferences: true,
+          includeRecentSummaries: true,
+        });
+      });
+
+      it('variable à true: la requête est transmise avec rankByQuery', async () => {
+        vi.stubEnv('CODEBUDDY_MEMORY_QUERY_RECALL', 'true');
+        const { builder, buildContextSpy } = makeWithSpy();
+        await builder.buildSystemPrompt(undefined, 'grok-3', null, undefined, 'comment marche helm ?');
+        expect(buildContextSpy).toHaveBeenCalledWith({
+          includeProject: true,
+          includePreferences: true,
+          includeRecentSummaries: true,
+          query: 'comment marche helm ?',
+          rankByQuery: true,
+        });
+      });
+
+      it('variable à true mais requête vide: appel historique', async () => {
+        vi.stubEnv('CODEBUDDY_MEMORY_QUERY_RECALL', 'true');
+        const { builder, buildContextSpy } = makeWithSpy();
+        await builder.buildSystemPrompt(undefined, 'grok-3', null, undefined, '  ');
+        expect(buildContextSpy).toHaveBeenCalledWith({
+          includeProject: true,
+          includePreferences: true,
+          includeRecentSummaries: true,
+        });
+      });
     });
   });
 
@@ -761,6 +851,15 @@ describe('PromptBuilder — Phase T4', () => {
       expect(result.prompt).toBe('SECURITY RULES\n\nTOOL INSTRUCTIONS');
       expect(result.removed).toEqual(['style']);
       expect(result.prompt).not.toContain('STYLE');
+    });
+
+    it('reports a partially retained block as partial', () => {
+      const result = truncatePromptBlocksByPriority([
+        { id: 'base', content: 'base', priority: 10 },
+        { id: 'persistent-memory', content: 'too long to fit', priority: 50 },
+      ], 12, block => block.id === 'persistent-memory' ? 'fact' : undefined);
+      expect(result.prompt).toBe('base\n\nfact');
+      expect(result.removed).toEqual(['persistent-memory (partial)']);
     });
 
     it('keeps the knowledge startup index bounded and points to on-demand detail', () => {

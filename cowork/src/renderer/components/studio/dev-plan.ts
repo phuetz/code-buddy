@@ -4,12 +4,23 @@
  * the features, and emits an ordered checklist of build steps. Pure + testable;
  * an LLM planner can replace/augment it later without changing the UI.
  */
+
+import { actionHeader } from './chat-actions.js';
+import { bodyLang, type PromptLang } from './prompt-lang.js';
 export type PlanStepStatus = 'pending' | 'active' | 'done';
 
 export interface PlanStep {
   id: string;
   title: string;
   detail?: string;
+  /**
+   * Clés i18n des libellés écrits par le planificateur déterministe. `title`/`detail` restent le
+   * texte anglais (ils servent aux tests et de repli) ; l'écran lit les clés, jamais la phrase,
+   * qui n'est pas un identifiant — l'`id` et les mots-clés `match` en dérivent. Absentes sur les
+   * étapes écrites par le modèle : celles-ci restent dans la langue du modèle.
+   */
+  titleKey?: string;
+  detailKey?: string;
   status: PlanStepStatus;
   /** Path keywords whose appearance in a changed file marks this step done. */
   match?: string[];
@@ -17,6 +28,8 @@ export interface PlanStep {
 
 export interface DevPlan {
   title: string;
+  /** Présent seulement pour le titre par défaut, qui n'est pas celui de l'utilisateur. */
+  titleKey?: string;
   stack: string;
   steps: PlanStep[];
 }
@@ -45,16 +58,20 @@ const FEATURE_RULES: FeatureRule[] = [
   { keys: ['landing', 'vitrine', 'portfolio'], title: 'Landing sections', detail: 'Hero, features and footer.' },
 ];
 
-function detectStack(p: string): { stack: string; scaffold: string } {
-  if (/\bnext(\.js)?\b/.test(p)) return { stack: 'Next.js', scaffold: 'Initialize the Next.js project' };
-  if (/\bvue\b/.test(p)) return { stack: 'Vue + Vite', scaffold: 'Initialize the Vue project (Vite)' };
-  if (/\bsvelte\b/.test(p)) return { stack: 'SvelteKit', scaffold: 'Initialize the Svelte project' };
-  return { stack: 'React + Vite', scaffold: 'Initialize the project (Vite + React)' };
+function detectStack(p: string): { stack: string; scaffold: string; scaffoldKey: string } {
+  if (/\bnext(\.js)?\b/.test(p)) return { stack: 'Next.js', scaffold: 'Initialize the Next.js project', scaffoldKey: 'scaffold-next' };
+  if (/\bvue\b/.test(p)) return { stack: 'Vue + Vite', scaffold: 'Initialize the Vue project (Vite)', scaffoldKey: 'scaffold-vue' };
+  if (/\bsvelte\b/.test(p)) return { stack: 'SvelteKit', scaffold: 'Initialize the Svelte project', scaffoldKey: 'scaffold-svelte' };
+  return { stack: 'React + Vite', scaffold: 'Initialize the project (Vite + React)', scaffoldKey: 'scaffold-react' };
 }
+
+const planStepKey = (id: string, part: 'title' | 'detail'): string => `studio.plan.steps.${id}.${part}`;
+
+const DEFAULT_PLAN_TITLE = 'New app';
 
 function titleFrom(prompt: string): string {
   const trimmed = prompt.trim().replace(/\s+/g, ' ');
-  if (!trimmed) return 'New app';
+  if (!trimmed) return DEFAULT_PLAN_TITLE;
   const firstClause = trimmed.split(/[.,\n]/)[0]!.slice(0, 60).trim();
   return firstClause.charAt(0).toUpperCase() + firstClause.slice(1);
 }
@@ -62,14 +79,23 @@ function titleFrom(prompt: string): string {
 /** Build an ordered development plan from a free-text app description. */
 export function buildDevPlan(prompt: string): DevPlan {
   const p = (prompt ?? '').toLowerCase();
-  const { stack, scaffold } = detectStack(p);
+  const { stack, scaffold, scaffoldKey } = detectStack(p);
 
   const steps: PlanStep[] = [];
-  const push = (id: string, title: string, detail?: string, match?: string[]): void => {
-    steps.push({ id, title, ...(detail ? { detail } : {}), status: 'pending', ...(match ? { match } : {}) });
+  // `keyId` = l'identifiant des clés de traduction ; il vaut `id` sauf pour l'étape de structure,
+  // dont le libellé dépend de la pile détectée alors que l'`id` reste `scaffold`.
+  const push = (id: string, title: string, detail?: string, match?: string[], keyId: string = id): void => {
+    steps.push({
+      id,
+      title,
+      titleKey: planStepKey(keyId, 'title'),
+      ...(detail ? { detail, detailKey: planStepKey(keyId, 'detail') } : {}),
+      status: 'pending',
+      ...(match ? { match } : {}),
+    });
   };
 
-  push('scaffold', scaffold, 'Structure, dependencies and entry point.');
+  push('scaffold', scaffold, 'Structure, dependencies and entry point.', undefined, scaffoldKey);
 
   const seen = new Set<string>();
   for (const rule of FEATURE_RULES) {
@@ -92,7 +118,8 @@ export function buildDevPlan(prompt: string): DevPlan {
   push('run', 'Launch the preview', 'Start the dev server and show the result.');
   push('verify', 'Verify with web_test', 'Browser verification by Code Buddy: console/page errors + assertions.');
 
-  return { title: titleFrom(prompt), stack, steps };
+  const title = titleFrom(prompt);
+  return { title, ...(title === DEFAULT_PLAN_TITLE ? { titleKey: 'studio.plan.defaultTitle' } : {}), stack, steps };
 }
 
 export interface PlanSignals {
@@ -127,12 +154,8 @@ export function advancePlan(plan: DevPlan, s: PlanSignals): DevPlan {
     }
   }
 
-  if (s.previewRunning) {
-    // App is built + served; everything up to run is done. Verifying is the
-    // actionable next step (the user clicks "Vérifier" → Code Buddy web_test).
-    for (const step of steps) if (step.id !== 'run' && step.id !== 'verify') step.status = 'done';
-  }
-
+  // Serving a page proves only that the server runs. It can still be blank or
+  // incomplete, so keep feature steps pending until their own evidence exists.
   const run = find('run');
   if (run) run.status = s.previewRunning ? 'done' : 'pending';
 
@@ -210,10 +233,24 @@ export function parsePlanBlock(text: string): DevPlan | null {
 
   if (!steps.some((s) => s.id === 'scaffold')) steps[0]!.id = 'scaffold';
   if (!steps.some((s) => s.id === 'run')) {
-    steps.push({ id: 'run', title: 'Launch the preview', detail: 'Start the dev server and show the result.', status: 'pending' });
+    steps.push({
+      id: 'run',
+      title: 'Launch the preview',
+      titleKey: planStepKey('run', 'title'),
+      detail: 'Start the dev server and show the result.',
+      detailKey: planStepKey('run', 'detail'),
+      status: 'pending',
+    });
   }
   if (!steps.some((s) => s.id === 'verify')) {
-    steps.push({ id: 'verify', title: 'Verify with web_test', detail: 'Browser verification by Code Buddy: console/page errors + assertions.', status: 'pending' });
+    steps.push({
+      id: 'verify',
+      title: 'Verify with web_test',
+      titleKey: planStepKey('verify', 'title'),
+      detail: 'Browser verification by Code Buddy: console/page errors + assertions.',
+      detailKey: planStepKey('verify', 'detail'),
+      status: 'pending',
+    });
   }
 
   const stack = typeof obj.stack === 'string' && obj.stack.trim() ? obj.stack.trim() : 'Web app';
@@ -230,10 +267,24 @@ export interface PlanSourceMessage {
   content: ReadonlyArray<{ type: string; text?: string }>;
 }
 
-export const APP_STUDIO_PLAN_PROMPT_MARKER =
-  'COMMENCE ta réponse par un plan de développement dans un bloc ```plan';
-export const APP_STUDIO_AUTO_CONTINUE_PROMPT =
-  "Continue la construction : enchaine l'etape suivante du plan et ne t'arrete pas tant que toutes les etapes ne sont pas faites. Ne demande pas de confirmation.";
+/**
+ * Consigne d'ouverture du plan dans l'invite de génération, dans la langue de l'interface (le chinois
+ * reprend l'anglais). Les deux formes sont reconnues par `isAppStudioPlanSession`, comme l'en-tête
+ * `[App Studio · generation]` : une session générée dans une langue reste reconnue dans l'autre.
+ */
+const PLAN_PROMPT_MARKERS = {
+  fr: 'COMMENCE ta réponse par un plan de développement dans un bloc ```plan',
+  en: 'START your reply with a development plan in a ```plan block',
+} as const;
+/** Forme française historique (sessions déjà enregistrées). */
+export const APP_STUDIO_PLAN_PROMPT_MARKER = PLAN_PROMPT_MARKERS.fr;
+
+export function planPromptMarker(lang: PromptLang): string {
+  return PLAN_PROMPT_MARKERS[bodyLang(lang)];
+}
+
+const GENERATION_HEADER = actionHeader({ key: 'generation' });
+
 export const MAX_APP_STUDIO_AUTO_CONTINUATIONS = 10;
 
 export interface DevPlanProgressSnapshot {
@@ -247,7 +298,11 @@ export function isAppStudioPlanSession(messages: ReadonlyArray<PlanSourceMessage
     (message) =>
       message.role === 'user' &&
       message.content.some(
-        (block) => block.type === 'text' && block.text?.includes(APP_STUDIO_PLAN_PROMPT_MARKER)
+        (block) =>
+          block.type === 'text' &&
+          typeof block.text === 'string' &&
+          (block.text.startsWith(GENERATION_HEADER) ||
+            Object.values(PLAN_PROMPT_MARKERS).some((marker) => block.text!.includes(marker)))
       )
   );
 }

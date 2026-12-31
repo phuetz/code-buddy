@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from './model-egress.js';
 import { OAuth2Client, type Credentials } from 'google-auth-library';
 import * as http from 'node:http';
 import * as url from 'node:url';
@@ -52,6 +53,8 @@ export async function clearGeminiCredentials(): Promise<void> {
 }
 
 export async function getGeminiOauthTokens(forceLogin = false): Promise<Credentials> {
+  // Reading a stored token can refresh it over the network.
+  checkAutomaticNetwork('Gemini login');
   const client = new OAuth2Client({
     clientId: OAUTH_CLIENT_ID,
     clientSecret: OAUTH_CLIENT_SECRET,

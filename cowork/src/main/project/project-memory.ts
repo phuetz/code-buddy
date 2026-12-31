@@ -1,3 +1,4 @@
+import { isPathWithinRoot } from '../utils/path-containment.js';
 /**
  * ProjectMemoryService — Claude Cowork parity
  *
@@ -108,7 +109,7 @@ function resolveKnowledgeFile(workspacePath: string, requestedPath: string): {
       isAbsolute(requestedPath) ? requestedPath : resolve(root, requestedPath)
     );
     const displayPath = relative(root, candidate);
-    if (!displayPath || displayPath.startsWith('..') || isAbsolute(displayPath)) return null;
+    if (!displayPath || !isPathWithinRoot(root, candidate)) return null;
     if (isSensitiveKnowledgePath(displayPath)) return null;
     if (!TEXT_KNOWLEDGE_EXTENSIONS.has(extname(candidate).toLowerCase())) return null;
     const stat = statSync(candidate);

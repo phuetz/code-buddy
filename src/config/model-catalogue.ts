@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 /**
  * Catalogue de modèles surchargeable.
  *
@@ -20,12 +21,14 @@ import { findRuntimeProvider } from '../providers/provider-catalog.js';
 import { installCataloguePriceOverlays, type ModelPricing } from './model-pricing.js';
 import { findModelToolConfig, installModelCatalogueOverlays } from './model-tools.js';
 import { ownValue } from './own-lookup.js';
+import { MODEL_ROLE_NAMES, type ModelRole } from './model-fallbacks.js';
 import { getModelRegistry } from './model-registry.js';
 import { DEFAULT_CONFIG, parseTOML, registerCatalogueWriteCheck, resolveUserConfigFile } from './toml-config.js';
+import { readProjectFile } from '../security/project-file.js';
 
 export class CatalogueConfigError extends Error {
   constructor(detail: string) {
-    super(`Configuration de modèle invalide : ${detail}`);
+    super(t('models.invalidConfig', { detail }));
     this.name = 'CatalogueConfigError';
   }
 }
@@ -53,9 +56,7 @@ export interface CataloguePatch {
   values: Partial<CatalogueEntry>;
 }
 
-export interface CatalogueRoles {
-  primary?: string;
-}
+export type CatalogueRoles = Partial<Record<ModelRole, string>>;
 
 /** Cible d'un alias. `provider` et `baseUrl` absents : la session garde le fournisseur détecté. */
 export interface ModelAliasTarget {
@@ -66,11 +67,13 @@ export interface ModelAliasTarget {
 
 export interface CatalogueDocument {
   mode: 'merge';
+  /** `baseURL` at the root: the address of the session unless a profile names one. */
+  baseURL?: string;
   activeModel?: string;
   roles: CatalogueRoles;
   aliases: Record<string, ModelAliasTarget>;
   models: Record<string, CataloguePatch>;
-  profiles: Record<string, { activeModel?: string }>;
+  profiles: Record<string, { activeModel?: string; roles?: CatalogueRoles; provider?: string; baseURL?: string }>;
 }
 
 export interface PriorityInput {
@@ -101,6 +104,7 @@ export interface StartupDetectedProvider {
 }
 
 export interface StartupModelRequest {
+  document?: CatalogueDocument | null;
   argv?: readonly string[];
   /** Modèle déjà lu par l'appelant (`--model`). Gagne sur `argv`. */
   cli?: string | null;
@@ -193,12 +197,12 @@ export function mergeCatalogueDocuments(
   const profiles = { ...base.profiles };
   for (const [name, profile] of Object.entries(over.profiles)) {
     const previous = ownValue<CatalogueDocument['profiles'][string]>(profiles, name);
-    profiles[name] = { ...previous, ...profile };
+    profiles[name] = { ...previous, ...profile, roles: { ...previous?.roles, ...profile.roles } };
   }
-  const roles: CatalogueRoles = { ...base.roles };
-  if (over.roles.primary) roles.primary = over.roles.primary;
+  const roles: CatalogueRoles = { ...base.roles, ...over.roles };
   return {
     mode: 'merge',
+    ...(over.baseURL ?? base.baseURL ? { baseURL: over.baseURL ?? base.baseURL } : {}),
     ...(over.activeModel ?? base.activeModel ? { activeModel: over.activeModel ?? base.activeModel } : {}),
     roles,
     aliases: { ...base.aliases, ...over.aliases },
@@ -239,11 +243,11 @@ export function resolveModelByPriority(
     };
   }
   throw new CatalogueConfigError(
-    'aucun modèle n\'est défini (ligne de commande, environnement, profil, configuration, réglage sauvé ou fournisseur détecté)',
+    t('models.undefined'),
   );
 }
 
-export function parseCatalogueConfig(content: string, source = 'texte fourni'): CatalogueDocument {
+export function parseCatalogueConfig(content: string, source = t('models.provided')): CatalogueDocument {
   assertClosedSections(content, source);
   const meaningful = content
     .split('\n')
@@ -255,7 +259,7 @@ export function parseCatalogueConfig(content: string, source = 'texte fourni'): 
   const recognized = meaningful.filter((line) => /^\[[^\]]+\]$/.test(line) || /^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(line));
   if (recognized.length === 0) {
     throw new CatalogueConfigError(
-      `le fichier ne contient aucune clé TOML reconnaissable (${source}). Écrivez des clés du type active_model = "nom" ou des sections [models.nom].`,
+      t('models.unrecognized', { source }),
     );
   }
   let parsed: Record<string, unknown>;
@@ -264,7 +268,7 @@ export function parseCatalogueConfig(content: string, source = 'texte fourni'): 
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new CatalogueConfigError(
-      `analyse TOML impossible (${source}) : ${detail}. Corrigez la ligne signalée et relancez.`,
+      t('models.parseFailed', { source, detail }),
     );
   }
   return documentFromParsed(parsed, source);
@@ -296,7 +300,7 @@ export function selectionFromDocument(
     },
     aliases,
   );
-  if (choice.viaAlias || choice.source === 'profile' || choice.source === 'user') {
+  if (choice.viaAlias || choice.source === 'user') {
     assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
   }
   return choice;
@@ -345,7 +349,7 @@ export function defaultCatalogueConfigPath(env: NodeJS.ProcessEnv = process.env)
   if (explicit) {
     if (!existsSync(candidate)) {
       throw new CatalogueConfigError(
-        `fichier introuvable : ${explicit}. Créez-le, ou retirez CODEBUDDY_CONFIG pour revenir au fichier par défaut.`,
+        t('models.missingConfig', { explicit }),
       );
     }
     return candidate;
@@ -393,7 +397,9 @@ export function selectConfiguredModel(options: {
     { profile: profileModel, user: userModel },
     aliases,
   );
-  assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
+  if (env.CODEBUDDY_DYNAMIC_MODELS !== 'true') {
+    assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
+  }
   const merged = mergeCatalogue(builtinCatalogueEntries(), document);
   const entry = findEntry(merged, choice.model);
   return entry ? canonicalModelId(entry) : choice.model;
@@ -407,7 +413,7 @@ export function selectConfiguredModel(options: {
  */
 export function resolveStartupModel(request: StartupModelRequest = {}): StartupModelDecision {
   const env = request.env ?? process.env;
-  const document = readCatalogueDocument(request, env);
+  const document = request.document === undefined ? readCatalogueDocument(request, env) : request.document;
   const profileName = profileNameFromArgv(request.argv ?? []);
   assertProfileSelectable(document, profileName);
   const profile = lookupProfile(document, profileName);
@@ -421,9 +427,9 @@ export function resolveStartupModel(request: StartupModelRequest = {}): StartupM
       { cli, env: envModel, profile: profileModel, user: userModel },
       aliases,
     );
-    ensureAliasTarget(choice, document);
+    ensureAliasTarget(choice, document, env.CODEBUDDY_DYNAMIC_MODELS === 'true');
     if (document && (choice.source === 'profile' || choice.source === 'user')) {
-      if (!choice.viaAlias) {
+      if (choice.source === 'user' && !choice.viaAlias && env.CODEBUDDY_DYNAMIC_MODELS !== 'true') {
         assertKnownModel(choice.model, document, aliases, choice.source, choice.requested);
       }
       const merged = mergeCatalogue(builtinCatalogueEntries(), document);
@@ -449,7 +455,7 @@ export function resolveStartupModel(request: StartupModelRequest = {}): StartupM
     },
     aliases,
   );
-  ensureAliasTarget(choice, document);
+  ensureAliasTarget(choice, document, env.CODEBUDDY_DYNAMIC_MODELS === 'true');
   return startupDecision(choice.model, choice.source, choice);
 }
 
@@ -529,7 +535,7 @@ function explicitConfigPath(env: NodeJS.ProcessEnv): string | null {
   const candidate = resolveUserConfigFile(env);
   if (explicit && !existsSync(candidate)) {
     throw new CatalogueConfigError(
-      `fichier introuvable : ${explicit}. Créez-le, ou retirez CODEBUDDY_CONFIG pour revenir au fichier par défaut.`,
+      t('models.missingConfig', { explicit }),
     );
   }
   return existsSync(candidate) ? candidate : null;
@@ -545,7 +551,7 @@ function readCatalogueDocument(
   env: NodeJS.ProcessEnv,
 ): CatalogueDocument | null {
   if (options.configText !== undefined) {
-    return parseCatalogueConfig(options.configText, 'texte fourni');
+    return parseCatalogueConfig(options.configText, t('models.provided'));
   }
   if (options.configPath) {
     return parseCatalogueConfig(readCatalogueFile(options.configPath), options.configPath);
@@ -556,7 +562,9 @@ function readCatalogueDocument(
   if (!options.allowUserHome) return document;
   const projectPath = join(process.cwd(), '.codebuddy', 'config.toml');
   if (!existsSync(projectPath) || projectPath === userPath) return document;
-  const project = parseCatalogueConfig(readCatalogueFile(projectPath), projectPath);
+  const text = readProjectFile(process.cwd(), 'config.toml');
+  if (text === undefined) return document;
+  const project = parseCatalogueConfig(text, projectPath);
   return document ? mergeCatalogueDocuments(document, project) : project;
 }
 
@@ -567,12 +575,12 @@ function readCatalogueFile(filePath: string): string {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
       throw new CatalogueConfigError(
-        `fichier introuvable : ${filePath}. Créez-le, ou retirez le chemin de la configuration.`,
+        t('models.missingPath', { filePath }),
       );
     }
     const detail = error instanceof Error ? error.message : String(error);
     throw new CatalogueConfigError(
-      `lecture impossible de ${filePath} (${detail}). Vérifiez les droits du fichier et relancez.`,
+      t('models.unreadable', { filePath, detail }),
     );
   }
 }
@@ -584,7 +592,7 @@ function assertClosedSections(content: string, source: string): void {
     if (!trimmed.startsWith('[')) continue;
     if (/^\[[^\]]+\]$/.test(trimmed)) continue;
     throw new CatalogueConfigError(
-      `section non fermée « ${trimmed} » (${source}, ligne ${index + 1}). Fermez le crochet, par exemple [catalogue].`,
+      t('models.openSection', { trimmed, source, line: String(index + 1) }),
     );
   }
 }
@@ -603,32 +611,33 @@ function documentFromParsed(parsed: Record<string, unknown>, source: string): Ca
   const document = emptyDocument();
   const catalogue = asRecord(parsed.catalogue);
   if (parsed.catalogue !== undefined && !catalogue) {
-    throw new CatalogueConfigError(`la section [catalogue] doit être une table (${source}).`);
+    throw new CatalogueConfigError(t('models.catalogueTable', { source }));
   }
   if (catalogue) {
     for (const key of Object.keys(catalogue)) {
       if (key === 'mode') continue;
       throw new CatalogueConfigError(
-        `clé « ${key} » inconnue dans [catalogue] (${source}). Cette version ne lit que mode = "merge". Retirez la clé.`,
+        t('models.unknownKey', { key, source }),
       );
     }
     if (catalogue.mode !== undefined) {
       const mode = String(catalogue.mode).trim().toLowerCase();
       if (mode === 'replace') {
         throw new CatalogueConfigError(
-          `mode « replace » n'est pas pris en charge dans cette version (${source}). Écrivez mode = "merge" : une entrée ne remplace que les champs qu'elle écrit.`,
+          t('models.replace', { source }),
         );
       }
       if (mode !== 'merge') {
-        throw new CatalogueConfigError(`mode « ${String(catalogue.mode)} » inconnu (attendu : merge) (${source}).`);
+        throw new CatalogueConfigError(t('models.unknownMode', { mode: String(catalogue.mode), source }));
       }
     }
   }
   if (typeof parsed.active_model === 'string' && parsed.active_model.trim()) {
     document.activeModel = parsed.active_model.trim();
   } else if (parsed.active_model !== undefined && parsed.active_model !== '') {
-    throw new CatalogueConfigError(`active_model doit être une chaîne non vide (${source}).`);
+    throw new CatalogueConfigError(t('models.activeName', { source }));
   }
+  if (typeof parsed.baseURL === 'string' && parsed.baseURL.trim()) document.baseURL = parsed.baseURL.trim();
   document.roles = parseRoles(parsed.model_roles, source);
   document.aliases = parseAliases(parsed.model_aliases, source);
   document.models = parseModels(parsed.models, source);
@@ -638,7 +647,7 @@ function documentFromParsed(parsed: Record<string, unknown>, source: string): Ca
     const hasOut = patch.present.has('costOutputPerMillion');
     if (hasIn !== hasOut) {
       throw new CatalogueConfigError(
-        `« ${id} » : price_per_m_input et price_per_m_output doivent être écrits ensemble (${source}). Complétez les deux, ou retirez le prix.`,
+        t('models.pricePair', { id, source }),
       );
     }
   }
@@ -649,18 +658,18 @@ function documentFromParsed(parsed: Record<string, unknown>, source: string): Ca
 function parseRoles(value: unknown, source: string): CatalogueRoles {
   if (value === undefined) return {};
   const record = asRecord(value);
-  if (!record) throw new CatalogueConfigError(`la section [model_roles] doit être une table (${source}).`);
+  if (!record) throw new CatalogueConfigError(t('models.rolesTable', { source }));
   const roles: CatalogueRoles = {};
   for (const [key, raw] of Object.entries(record)) {
-    if (key !== 'primary') {
+    if (!MODEL_ROLE_NAMES.includes(key as ModelRole)) {
       throw new CatalogueConfigError(
-        `le rôle « ${key} » n'est pas pris en charge dans cette version (${source}). Seul primary choisit le modèle de la session. Retirez cette clé.`,
+        t('models.unsupportedRole', { key, source, roles: MODEL_ROLE_NAMES.join(', ') }),
       );
     }
     if (typeof raw !== 'string' || !raw.trim()) {
-      throw new CatalogueConfigError(`le rôle primary doit être un nom de modèle non vide (${source}).`);
+      throw new CatalogueConfigError(t('models.roleName', { key, source }));
     }
-    roles.primary = raw.trim();
+    roles[key as ModelRole] = raw.trim();
   }
   return roles;
 }
@@ -668,7 +677,7 @@ function parseRoles(value: unknown, source: string): CatalogueRoles {
 function parseAliases(value: unknown, source: string): Record<string, ModelAliasTarget> {
   if (value === undefined) return {};
   const record = asRecord(value);
-  if (!record) throw new CatalogueConfigError(`la section [model_aliases] doit être une table (${source}).`);
+  if (!record) throw new CatalogueConfigError(t('models.aliasTable', { source }));
   const aliases: Record<string, ModelAliasTarget> = {};
   for (const [alias, target] of Object.entries(record)) {
     aliases[alias] = parseAliasTarget(alias, target, source);
@@ -680,7 +689,7 @@ function parseAliasTarget(alias: string, target: unknown, source: string): Model
   if (typeof target === 'string') {
     if (!target.trim()) {
       throw new CatalogueConfigError(
-        `l'alias « ${alias} » doit désigner un modèle non vide (${source}). Corrigez la cible, ou retirez l'alias.`,
+        t('models.aliasName', { alias, source }),
       );
     }
     return { model: target.trim() };
@@ -688,32 +697,32 @@ function parseAliasTarget(alias: string, target: unknown, source: string): Model
   const record = asRecord(target);
   if (!record) {
     throw new CatalogueConfigError(
-      `l'alias « ${alias} » doit être un nom de modèle ou une table model, provider, base_url (${source}).`,
+      t('models.aliasType', { alias, source }),
     );
   }
   for (const key of Object.keys(record)) {
     if (key !== 'model' && key !== 'provider' && key !== 'base_url') {
       throw new CatalogueConfigError(
-        `champ inconnu « ${key} » sur l'alias « ${alias} » (${source}). Les champs lus sont model, provider et base_url.`,
+        t('models.aliasField', { key, alias, source }),
       );
     }
   }
   if (typeof record.model !== 'string' || !record.model.trim()) {
     throw new CatalogueConfigError(
-      `l'alias « ${alias} » doit désigner un modèle non vide (${source}). Corrigez model, ou retirez l'alias.`,
+      t('models.aliasModel', { alias, source }),
     );
   }
   const parsed: ModelAliasTarget = { model: record.model.trim() };
   if (record.provider !== undefined) {
     if (typeof record.provider !== 'string' || !record.provider.trim()) {
-      throw new CatalogueConfigError(`l'alias « ${alias} ».provider doit être un nom non vide (${source}).`);
+      throw new CatalogueConfigError(t('models.aliasProvider', { alias, source }));
     }
     parsed.provider = record.provider.trim();
   }
   if (record.base_url !== undefined) {
     if (typeof record.base_url !== 'string' || !isHttpUrl(record.base_url)) {
       throw new CatalogueConfigError(
-        `l'alias « ${alias} ».base_url doit être une URL http ou https (${source}).`,
+        t('models.aliasAddress', { alias, source }),
       );
     }
     parsed.baseUrl = record.base_url.trim().replace(/\/$/, '');
@@ -735,11 +744,11 @@ function isHttpUrl(value: string): boolean {
 function parseModels(value: unknown, source: string): Record<string, CataloguePatch> {
   if (value === undefined) return {};
   const record = asRecord(value);
-  if (!record) throw new CatalogueConfigError(`la section [models] doit être une table (${source}).`);
+  if (!record) throw new CatalogueConfigError(t('models.modelsTable', { source }));
   const models: Record<string, CataloguePatch> = {};
   for (const [id, raw] of Object.entries(record)) {
     const table = asRecord(raw);
-    if (!table) throw new CatalogueConfigError(`le modèle « ${id} » doit être une table (${source}).`);
+    if (!table) throw new CatalogueConfigError(t('models.modelTable', { id, source }));
     models[id] = patchFromTable(id, table, source);
   }
   return models;
@@ -748,7 +757,7 @@ function parseModels(value: unknown, source: string): Record<string, CataloguePa
 function parseProfiles(value: unknown, source: string): CatalogueDocument['profiles'] {
   if (value === undefined) return {};
   const record = asRecord(value);
-  if (!record) throw new CatalogueConfigError(`la section [profiles] doit être une table (${source}).`);
+  if (!record) throw new CatalogueConfigError(t('models.profilesTable', { source }));
   const profiles: CatalogueDocument['profiles'] = {};
   for (const [name, raw] of Object.entries(record)) {
     const table = asRecord(raw);
@@ -757,21 +766,35 @@ function parseProfiles(value: unknown, source: string): CatalogueDocument['profi
     if (name.includes('.')) {
       const base = name.split('.')[0];
       if (base && !ownValue(profiles, base)) profiles[base] = {};
+      if (base && name === `${base}.model_roles`) {
+        const roles = parseRoles(table, source);
+        profiles[base] = {
+          ...profiles[base], roles,
+          ...(roles.primary ? { activeModel: roles.primary } : {}),
+        };
+      }
       continue;
     }
-    const profile: { activeModel?: string } = {};
+    const profile: CatalogueDocument['profiles'][string] = {};
+    if (typeof table.provider === 'string') profile.provider = table.provider.trim();
+    if (typeof table.baseURL === 'string') profile.baseURL = table.baseURL.trim();
+    if (typeof table.model === 'string' && table.model.trim()) profile.activeModel = table.model.trim();
+    if (table.model_roles !== undefined) {
+      profile.roles = parseRoles(table.model_roles, source);
+      if (profile.roles.primary) profile.activeModel = profile.roles.primary;
+    }
     if (table.fast_model !== undefined || table.vision_model !== undefined) {
       throw new CatalogueConfigError(
-        `le profil « ${name} » utilise fast_model ou vision_model, qui ne sont pas pris en charge dans cette version (${source}). Seul active_model choisit un modèle. Retirez ces clés.`,
+        t('models.profileKeys', { name, source }),
       );
     }
     if (table.active_model !== undefined) {
       if (typeof table.active_model !== 'string' || !table.active_model.trim()) {
-        throw new CatalogueConfigError(`le profil « ${name} » a un active_model vide (${source}). Donnez un nom, ou retirez la clé.`);
+        throw new CatalogueConfigError(t('models.profileName', { name, source }));
       }
       profile.activeModel = table.active_model.trim();
     }
-    profiles[name] = profile;
+    profiles[name] = { ...profiles[name], ...profile };
   }
   return profiles;
 }
@@ -782,7 +805,7 @@ function patchFromTable(id: string, table: Record<string, unknown>, source: stri
   const takeString = (tomlKey: string, field: keyof CatalogueEntry) => {
     if (table[tomlKey] === undefined) return;
     if (typeof table[tomlKey] !== 'string' || !String(table[tomlKey]).trim()) {
-      throw new CatalogueConfigError(`« ${id} ».${tomlKey} doit être une chaîne non vide (${source}).`);
+      throw new CatalogueConfigError(t('models.stringField', { id, tomlKey, source }));
     }
     present.add(field);
     (values as Record<string, unknown>)[field] = String(table[tomlKey]).trim();
@@ -790,7 +813,7 @@ function patchFromTable(id: string, table: Record<string, unknown>, source: stri
   const takeBool = (tomlKey: string, field: 'reasoning' | 'vision' | 'tools') => {
     if (table[tomlKey] === undefined) return;
     if (typeof table[tomlKey] !== 'boolean') {
-      throw new CatalogueConfigError(`« ${id} ».${tomlKey} doit être true ou false (${source}).`);
+      throw new CatalogueConfigError(t('models.booleanField', { id, tomlKey, source }));
     }
     present.add(field);
     values[field] = table[tomlKey];
@@ -811,7 +834,7 @@ function patchFromTable(id: string, table: Record<string, unknown>, source: stri
     const raw = table.model_id;
     if (!(typeof raw === 'string' && historical && raw.trim() === historical)) {
       throw new CatalogueConfigError(
-        `« ${id} ».model_id n'est pas pris en charge dans cette version (${source}). Le nom envoyé reste l'identifiant intégré. Retirez model_id.`,
+        t('models.modelId', { id, source }),
       );
     }
   }
@@ -827,7 +850,7 @@ function patchFromTable(id: string, table: Record<string, unknown>, source: stri
   takeBool('tools', 'tools');
   if (table.input !== undefined) {
     if (!Array.isArray(table.input) || table.input.some((item) => item !== 'text' && item !== 'image')) {
-      throw new CatalogueConfigError(`« ${id} ».input ne peut contenir que "text" et "image" (${source}).`);
+      throw new CatalogueConfigError(t('models.inputType', { id, source }));
     }
     present.add('input');
     values.input = [...table.input];
@@ -843,7 +866,7 @@ function patchFromTable(id: string, table: Record<string, unknown>, source: stri
       'reasoning', 'vision', 'tools', 'input',
     ].includes(key)) {
       throw new CatalogueConfigError(
-        `champ inconnu « ${key} » sur le modèle « ${id} » (${source}). Retirez-le : il n'est pas appliqué.`,
+        t('models.unknownField', { key, id, source }),
       );
     }
   }
@@ -859,11 +882,11 @@ function assertKnownModel(
 ): void {
   if (isConcreteModel(model, document)) return;
   const via = requested.trim().toLowerCase() !== model.trim().toLowerCase()
-    ? ` (alias « ${requested} »)`
+    ? t('models.via', { requested })
     : '';
-  const where = source === 'profile' ? 'profil' : 'configuration';
+  const where = source === 'profile' ? t('models.profile') : 'configuration';
   throw new CatalogueConfigError(
-    `« ${model} »${via} est inconnu du catalogue. Source : ${where}. Déclarez-le dans [models.<nom>], ou corrigez le nom. Aucun autre modèle n'est utilisé à sa place`,
+    t('models.unknownModel', { model, via, where }),
   );
 }
 
@@ -901,13 +924,18 @@ function lookupProfile(
   return { activeModel: null };
 }
 
+/** A profile of the file, or an empty one for a built-in profile the file does not redefine. */
+export function selectableProfile(document: CatalogueDocument | null | undefined, name: string): CatalogueDocument['profiles'][string] | undefined {
+  return ownValue<CatalogueDocument['profiles'][string]>(document?.profiles, name)
+    ?? (ownValue(DEFAULT_CONFIG.profiles, name) ? {} : undefined);
+}
+
 function assertProfileSelectable(document: CatalogueDocument | null, profileName: string | null): void {
   if (!profileName) return;
-  if (ownValue(document?.profiles, profileName)) return;
-  if (ownValue(DEFAULT_CONFIG.profiles, profileName)) return;
-  const builtins = Object.keys(DEFAULT_CONFIG.profiles ?? {}).join(', ') || 'aucun';
+  if (selectableProfile(document, profileName)) return;
+  const builtins = Object.keys(DEFAULT_CONFIG.profiles ?? {}).join(', ') || t('models.none');
   throw new CatalogueConfigError(
-    `le profil « ${profileName} » n'existe pas. Profils intégrés : ${builtins}. Les autres se déclarent dans [profiles.${profileName}].`,
+    t('models.missingProfile', { profileName, builtins }),
   );
 }
 
@@ -973,14 +1001,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 
 function positiveInteger(value: unknown, label: string, allowZero: boolean): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || (allowZero ? value < 0 : value <= 0)) {
-    throw new CatalogueConfigError(`${label} doit être un entier ${allowZero ? 'positif ou nul' : 'strictement positif'}`);
+    throw new CatalogueConfigError(t(allowZero ? 'models.nonnegativeInteger' : 'models.positiveInteger', { label }));
   }
   return value;
 }
 
 function nonNegativeNumber(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-    throw new CatalogueConfigError(`${label} doit être un nombre positif ou nul`);
+    throw new CatalogueConfigError(t('models.nonnegativeNumber', { label }));
   }
   return value;
 }
@@ -1025,7 +1053,7 @@ function resolveAliasChain(
     if (seen.has(key)) {
       display.push(cursor);
       throw new CatalogueConfigError(
-        `l'alias « ${requested.trim()} » est circulaire (${display.join(' → ')}). Une cible doit nommer un modèle connu, pas revenir sur un alias.`,
+        t('models.circular', { requested: requested.trim(), chain: display.join(' → ') }),
       );
     }
     seen.add(key);
@@ -1039,27 +1067,27 @@ function resolveAliasChain(
     if (!baseUrl && target.baseUrl) baseUrl = target.baseUrl;
     const next = target.model.trim();
     if (!next) {
-      throw new CatalogueConfigError(`l'alias « ${cursor} » est vide. Donnez-lui un modèle, ou retirez la ligne.`);
+      throw new CatalogueConfigError(t('models.emptyAlias', { cursor }));
     }
     cursor = next;
   }
   throw new CatalogueConfigError(
-    `l'alias « ${requested.trim()} » forme une chaîne trop longue (${display.join(' → ')}). Une cible doit nommer un modèle connu.`,
+    t('models.longChain', { requested: requested.trim(), chain: display.join(' → ') }),
   );
 }
 
 function aliasProviderProblem(provider: string, requested: string): string | null {
   const entry = findRuntimeProvider(provider);
   if (!entry || entry.runtimeSupport !== 'direct' || entry.authMode === 'oauth') {
-    return `l'alias « ${requested} » indique le fournisseur « ${provider} », qui ne peut pas être choisi par un alias. La session ne change pas de fournisseur en silence.`;
+    return t('models.invalidProvider', { requested, provider });
   }
   return null;
 }
 
-function ensureAliasTarget(choice: ResolvedChoice, document: CatalogueDocument | null): void {
+function ensureAliasTarget(choice: ResolvedChoice, document: CatalogueDocument | null, allowUnknown = false): void {
   if (!choice.viaAlias) return;
   const doc = document ?? emptyDocument();
-  assertKnownModel(choice.model, doc, new Map(), choice.source, choice.requested);
+  if (!allowUnknown) assertKnownModel(choice.model, doc, new Map(), choice.source, choice.requested);
   if (choice.provider) {
     const problem = aliasProviderProblem(choice.provider, choice.requested);
     if (problem) throw new CatalogueConfigError(problem);
@@ -1091,7 +1119,7 @@ function aliasTargetsProblem(document: CatalogueDocument): string | null {
       if (problem) return problem;
     }
     if (!isConcreteModel(resolved.model, document)) {
-      return `l'alias « ${name} » désigne « ${resolved.model} », qui est inconnu du catalogue. Déclarez-le dans [models.<nom>], ou corrigez la cible.`;
+      return t('models.unknownTarget', { name, target: resolved.model });
     }
   }
   return null;
@@ -1105,7 +1133,7 @@ registerCatalogueWriteCheck((text: string): string | null => {
     .filter((line) => !/^\s*model_id\s*=/.test(line))
     .join('\n');
   try {
-    const document = parseCatalogueConfig(withoutHistoricalModelId, 'écriture');
+    const document = parseCatalogueConfig(withoutHistoricalModelId, t('models.writing'));
     return aliasTargetsProblem(document);
   } catch (error) {
     return error instanceof Error ? error.message : String(error);

@@ -68,7 +68,7 @@ describe("ArchitectMode", () => {
     });
 
     it("should create instance with custom base URL", () => {
-      architect = new ArchitectMode(apiKey, "https://custom.api.com");
+      architect = new ArchitectMode(apiKey, "https://custom.api.com", { architectModel: "m", editorModel: "m" });
       expect(architect).toBeInstanceOf(ArchitectMode);
     });
 
@@ -77,7 +77,8 @@ describe("ArchitectMode", () => {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- accessing private property for testing
       const config = (architect as any).config;
 
-      expect(config.architectModel).toBe("grok-3-latest");
+      // Both follow the address: here the default model of the xAI entry.
+      expect(config.architectModel).toBe("grok-code-fast-1");
       expect(config.editorModel).toBe("grok-code-fast-1");
       expect(config.autoApprove).toBe(false);
       expect(config.maxSteps).toBe(20);

@@ -23,12 +23,21 @@ export interface BackupActionReview {
 
 interface BackupHandlersModule {
   handleBackup: (
-    args: string,
+    args: string | readonly string[],
     context?: Record<string, unknown>,
   ) => Promise<{ handled: boolean; response?: string }>;
 }
 
-async function runBackupCommand(args: string): Promise<BackupActionReview> {
+/** Un chemin collé ne doit pas devenir une option au découpage. */
+export function backupPathRejected(file: string): string | null {
+  if (typeof file !== 'string' || !file.trim()) return 'A backup file path is required.';
+  if (file.trim().split(/\s+/).some((token) => token.startsWith('-'))) {
+    return 'A backup path must not contain an option.';
+  }
+  return null;
+}
+
+async function runBackupCommand(args: readonly string[]): Promise<BackupActionReview> {
   try {
     const mod = await loadCoreModule<BackupHandlersModule>('commands/handlers/backup-handlers.js');
     if (!mod?.handleBackup) {
@@ -36,7 +45,7 @@ async function runBackupCommand(args: string): Promise<BackupActionReview> {
     }
     const result = await mod.handleBackup(args);
     if (!result?.handled) {
-      return { ok: false, error: `Backup command not handled: ${args}` };
+      return { ok: false, error: `Backup command not handled: ${args.join(' ')}` };
     }
     return { ok: true, output: result.response ?? '' };
   } catch (err) {
@@ -45,25 +54,23 @@ async function runBackupCommand(args: string): Promise<BackupActionReview> {
 }
 
 export async function listBackupsForReview(): Promise<BackupActionReview> {
-  return runBackupCommand('list');
+  return runBackupCommand(['list']);
 }
 
 export async function createBackupForReview(
   options: { onlyConfig?: boolean } = {},
 ): Promise<BackupActionReview> {
-  return runBackupCommand(options.onlyConfig ? 'create --only-config' : 'create');
+  return runBackupCommand(options.onlyConfig ? ['create', '--only-config'] : ['create']);
 }
 
 export async function verifyBackupForReview(file: string): Promise<BackupActionReview> {
-  if (typeof file !== 'string' || !file.trim()) {
-    return { ok: false, error: 'A backup file path is required.' };
-  }
-  return runBackupCommand(`verify ${file.trim()}`);
+  const rejected = backupPathRejected(file);
+  if (rejected) return { ok: false, error: rejected };
+  return runBackupCommand(['verify', file.trim()]);
 }
 
 export async function restoreBackupForReview(file: string): Promise<BackupActionReview> {
-  if (typeof file !== 'string' || !file.trim()) {
-    return { ok: false, error: 'A backup file path is required.' };
-  }
-  return runBackupCommand(`restore ${file.trim()}`);
+  const rejected = backupPathRejected(file);
+  if (rejected) return { ok: false, error: rejected };
+  return runBackupCommand(['restore', file.trim()]);
 }

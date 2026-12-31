@@ -81,7 +81,7 @@ export const WidgetBlock = memo(function WidgetBlock({ data, className = '' }: W
       <iframe
         ref={iframeRef}
         title="tool-result-widget"
-        sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        sandbox="allow-same-origin"
         srcDoc={html}
         onLoad={measure}
         className="block border-0 bg-transparent"

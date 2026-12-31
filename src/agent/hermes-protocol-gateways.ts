@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 import fs from 'fs';
 import { createRequire } from 'module';
 import { createServer, type Server as HttpServer } from 'http';
@@ -200,8 +201,12 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
     status: 'partial',
     evidence: [
       'src/protocols/acp/acp-stdio-server.ts',
+      'src/protocols/acp/acp-engine-runner.ts',
+      'src/protocols/acp/acp-permission-bridge.ts',
       'src/commands/cli/acp-command.ts',
-      'tests/protocols/acp-stdio-server-real.test.ts',
+      'tests/protocols/acp-stdio-server.test.ts',
+      'tests/protocols/acp/acp-cli-binary.test.ts',
+      'docs/acp-editor-integration.md',
       'src/server/routes/acp.ts',
       'src/protocols/acp/acp-server.ts',
       'docs/commands.md',
@@ -211,12 +216,13 @@ const CAPABILITIES: HermesProtocolGatewayCapability[] = [
       '/api/acp/*',
     ],
     commands: [
-      'npm test -- tests/protocols/acp-stdio-server-real.test.ts --run',
+      'npm test -- tests/protocols/acp-stdio-server.test.ts tests/protocols/acp --run',
       'npx tsx src/index.ts hermes protocols status --json',
     ],
     notes: [
-      'The stdio ACP transport supports initialize, session/new, in-process session/list, session/load replay, session/prompt, session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.',
-      'Exact upstream Hermes editor packaging and live editor validation are not yet claimed.',
+      'The stdio ACP transport supports initialize (version negotiation), session/new, session/list, session/load (replay + restored engine context), session/set_mode, session/prompt (text, resource_link, embedded resource), session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.',
+      'buddy acp runs the full CodeBuddyAgent turn loop: streamed messages, thoughts and tool calls; engine confirmations are relayed to session/request_permission through ConfirmationService (tested on the spawned binary).',
+      'Validated once in a live Zed 1.22.0 (isolated profile, private Xvfb, local Ollama): agent listed, thread opened, permission prompt answered, edit applied through the editor buffer. JetBrains and Neovim are not validated.',
     ],
   },
 ];
@@ -464,7 +470,7 @@ async function closeServer(server: HttpServer): Promise<void> {
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<{ body: T; status: number }> {
-  const response = await fetch(url, init);
+  const response = await modelFetch(url, init);
   const body = await response.json() as T;
   return {
     body,

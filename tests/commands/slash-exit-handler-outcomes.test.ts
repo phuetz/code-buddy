@@ -15,6 +15,7 @@ import { handleBackup } from '../../src/commands/handlers/backup-handlers.js';
 import { handleCopy } from '../../src/commands/handlers/clipboard-handler.js';
 import { handleModelRouter as handleResearchModelRouter } from '../../src/commands/handlers/research-handlers.js';
 import { getCommentWatcher, resetCommentWatcher } from '../../src/tools/comment-watcher.js';
+import { gitNullDevice } from '../../src/utils/git-safety.js';
 
 interface SlashLike {
   failed?: boolean;
@@ -81,6 +82,13 @@ vi.mock('../../src/input/text-to-speech.js', async (importOriginal) => {
   return { ...actual, getTTSManager: () => manager };
 });
 
+/** /companion status probes host audio/camera binaries; this suite tests only slash outcomes. */
+vi.mock('../../src/companion/companion-mode.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/companion/companion-mode.js')>()),
+  getCompanionStatus: async () => ({}),
+  formatCompanionStatus: () => 'Companion status',
+}));
+
 /**
  * La détection réelle dit oui sur macOS, Windows et un Linux avec xclip,
  * non ailleurs. Le test fixe la réponse pour ne pas dépendre de l'hôte.
@@ -105,7 +113,7 @@ function gitIn(cwd: string, args: string[]): void {
   const env = { ...process.env };
   delete env.GIT_DIR;
   delete env.GIT_WORK_TREE;
-  env.GIT_CONFIG_GLOBAL = os.devnull;
+  env.GIT_CONFIG_GLOBAL = gitNullDevice();
   env.GIT_CONFIG_NOSYSTEM = '1';
   env.GIT_TERMINAL_PROMPT = '0';
   const result = spawnSync(
@@ -119,10 +127,10 @@ function gitIn(cwd: string, args: string[]): void {
 }
 
 /**
- * /diff lit process.cwd(). Un dépôt jetable rend le succès indépendant
+ * /diff et /conflicts scan lisent process.cwd(). Un dépôt jetable rend le succès indépendant
  * de l'arbre du worktree (propre ou sale).
  */
-async function diffInIsolatedRepo(withChange: boolean): Promise<SlashLike | null> {
+async function runInIsolatedRepo(command: string, withChange = false): Promise<SlashLike | null> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slash-exit-diff-'));
   const saved = {
     ceiling: process.env.GIT_CEILING_DIRECTORIES,
@@ -134,7 +142,7 @@ async function diffInIsolatedRepo(withChange: boolean): Promise<SlashLike | null
   process.env.GIT_CEILING_DIRECTORIES = root;
   delete process.env.GIT_DIR;
   delete process.env.GIT_WORK_TREE;
-  process.env.GIT_CONFIG_GLOBAL = os.devnull;
+  process.env.GIT_CONFIG_GLOBAL = gitNullDevice();
   process.env.GIT_CONFIG_NOSYSTEM = '1';
   const project = path.join(root, 'repo');
   fs.mkdirSync(project);
@@ -146,7 +154,7 @@ async function diffInIsolatedRepo(withChange: boolean): Promise<SlashLike | null
     gitIn(project, ['add', 'note.txt']);
     gitIn(project, ['commit', '-qm', 'base']);
     if (withChange) fs.writeFileSync(note, 'avant\nslash-exit-diff-marker\n');
-    return await viaSlash('/diff');
+    return await viaSlash(command);
   } finally {
     spy.mockRestore();
     const restore = (key: 'GIT_CEILING_DIRECTORIES' | 'GIT_DIR' | 'GIT_WORK_TREE' | 'GIT_CONFIG_GLOBAL' | 'GIT_CONFIG_NOSYSTEM', value: string | undefined) => {
@@ -301,7 +309,7 @@ const cases: OutcomeCase[] = [
   { handler: 'handleUltraplan', kind: 'succès', label: '/ultraplan sans prompt', exitCode: 0, needle: 'Please provide a prompt', run: () => viaSlash('/ultraplan') },
   { handler: 'handleDeepthink', kind: 'échec', label: '/deepthink', exitCode: 1, needle: 'Usage', run: () => viaSlash('/deepthink') },
   { handler: 'handleWatch', kind: 'succès', label: '/watch', exitCode: 0, needle: 'not running', run: () => viaSlash('/watch') },
-  { handler: 'handleConflicts', kind: 'succès', label: '/conflicts scan', exitCode: 0, needle: 'onflict', run: () => viaSlash('/conflicts scan') },
+  { handler: 'handleConflicts', kind: 'succès', label: '/conflicts scan', exitCode: 0, needle: 'onflict', run: () => runInIsolatedRepo('/conflicts scan') },
   { handler: 'handleConflicts', kind: 'échec', label: '/conflicts resolve', exitCode: 1, needle: 'Usage: /conflicts resolve', run: () => viaSlash('/conflicts resolve') },
   { handler: 'handleTelemetry', kind: 'succès', label: '/telemetry', exitCode: 0, needle: 'elemetry', run: () => viaSlash('/telemetry') },
   { handler: 'handleTrigger', kind: 'échec', label: '/trigger add', exitCode: 1, needle: '--source is required', run: () => viaSlash('/trigger add') },
@@ -349,8 +357,8 @@ const cases: OutcomeCase[] = [
   { handler: 'handleToolAnalytics', kind: 'succès', label: '/tool-analytics', exitCode: 0, needle: 'ool', run: () => viaSlash('/tool-analytics') },
   { handler: 'handleClearChat', kind: 'succès', label: '/clear', exitCode: 0, needle: 'lear', run: () => viaSlash('/clear') },
   { handler: 'handleUndo', kind: 'succès', label: '/undo', exitCode: 0, needle: 'ndo', run: () => viaSlash('/undo') },
-  { handler: 'handleDiff', kind: 'succès', label: '/diff dépôt isolé modifié', exitCode: 0, needle: 'slash-exit-diff-marker', run: () => diffInIsolatedRepo(true) },
-  { handler: 'handleDiff', kind: 'succès', label: '/diff dépôt isolé propre', exitCode: 0, needle: 'No uncommitted changes', run: () => diffInIsolatedRepo(false) },
+  { handler: 'handleDiff', kind: 'succès', label: '/diff dépôt isolé modifié', exitCode: 0, needle: 'slash-exit-diff-marker', run: () => runInIsolatedRepo('/diff', true) },
+  { handler: 'handleDiff', kind: 'succès', label: '/diff dépôt isolé propre', exitCode: 0, needle: 'No uncommitted changes', run: () => runInIsolatedRepo('/diff') },
   { handler: 'handleCompact', kind: 'succès', label: '/compact', exitCode: 0, needle: 'ompact', run: () => viaSlash('/compact') },
   { handler: 'handleFork', kind: 'succès', label: '/fork', exitCode: 0, needle: 'Created branch', run: () => viaSlash('/fork') },
   { handler: 'handleBranches', kind: 'succès', label: '/branches', exitCode: 0, needle: 'ranch', run: () => viaSlash('/branches') },

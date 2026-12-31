@@ -1,3 +1,5 @@
+import { modelHttp } from '../providers/model-http.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -7,6 +9,7 @@ import { getErrorMessage } from '../types/index.js';
 import { commandExists } from '../utils/command-exists.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { sttPlanAvailable } from '../voice/speech-availability.js';
 
 /**
  * Axios-like error response structure
@@ -163,6 +166,10 @@ export class VoiceInputManager extends EventEmitter {
       };
     }
 
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+      return sttPlanAvailable() ? { available: true } : { available: false, reason: 'No installed local speech engine: set CODEBUDDY_SPEECH_PYTHON (and CODEBUDDY_PARAKEET_MODEL_DIR for Parakeet)' };
+    }
+
     // Check for Whisper if using local provider
     if (this.config.provider === 'whisper-local') {
       try {
@@ -299,7 +306,12 @@ export class VoiceInputManager extends EventEmitter {
     try {
       let result: TranscriptionResult;
 
-      switch (this.config.provider) {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { getSpeechService } = await import('../voice/speech-service.js');
+        const transcript = await getSpeechService().transcribe(audioFile);
+        this.emit('speech-selection', { engine: transcript.engine, attempts: transcript.attempts });
+        result = { success: true, text: transcript.text };
+      } else switch (this.config.provider) {
         case 'whisper-local':
           result = await this.transcribeWithWhisperLocal(audioFile);
           break;
@@ -386,7 +398,6 @@ export class VoiceInputManager extends EventEmitter {
 
     try {
       const FormData = (await import('form-data')).default;
-      const axios = (await import('axios')).default;
 
       const form = new FormData();
       form.append('file', fs.createReadStream(audioFile));
@@ -395,10 +406,12 @@ export class VoiceInputManager extends EventEmitter {
         form.append('language', this.config.language);
       }
 
-      const response = await axios.post(
+      assertAddressAllowed(undefined, undefined, 'voice transcription');
+      const response = await modelHttp.post(
         'https://api.openai.com/v1/audio/transcriptions',
         form,
         {
+          maxRedirects: 0,
           headers: {
             'Authorization': `Bearer ${apiKey}`,
             ...form.getHeaders()

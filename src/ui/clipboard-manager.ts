@@ -290,6 +290,7 @@ export class ClipboardManager {
       });
 
       if (child.stdin) {
+        child.stdin?.on?.('error', reject);
         child.stdin.write(input);
         child.stdin.end();
       }

@@ -3,7 +3,7 @@
  * shelling `buddy remind add` into the recurring store (the second layer of the "train" bug). It
  * wraps addReminder, so a one-time event is a DATED one-shot and duplicates are de-duplicated.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { whenRemindersPersisted } from '../../src/companion/reminders.js';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -14,11 +14,14 @@ import { listReminders } from '../../src/companion/reminders.js';
 let dir: string;
 let counter = 0;
 beforeEach(() => {
+  // Horloge fixe : ces essais citent une date lointaine, qui devient « demain » le moment venu.
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 6, 2, 12, 0, 0) });
   dir = path.join(os.tmpdir(), `cb-remtool-${process.pid}-${counter++}`);
   process.env.CODEBUDDY_REMINDERS_FILE = path.join(dir, 'reminders.json');
   process.env.CODEBUDDY_REMINDER_LOG_FILE = path.join(dir, 'log.jsonl');
 });
 afterEach(async () => {
+  vi.useRealTimers();
   // Let the fire-and-forget reminder mirrors land before removing their dir (ENOTEMPTY on Windows).
   await whenRemindersPersisted();
   await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -1,9 +1,13 @@
 
+import { sessionDirectory, sessionWorkspaceRoot, sessionWritePath } from '../workspace/workspace-isolation.js';
 import { BaseTool, ParameterDefinition } from './base-tool.js';
 import { ToolResult } from '../types/index.js';
 import fs from 'fs-extra';
 import * as path from 'path';
 import type { KnowledgeGraph } from '../knowledge/knowledge-graph.js';
+import { writeFileAtomic } from '../utils/atomic-write.js';
+
+const MAX_PROJECT_GRAPHS = 8;
 
 /** Cached entity extractor — loaded lazily from context provider */
 let _extractEntities: ((msg: string) => string[]) | null = null;
@@ -26,19 +30,37 @@ export class PlanTool extends BaseTool {
   readonly name = 'plan';
   readonly description = 'Manage a persistent execution plan (PLAN.md). Use this to track progress on complex tasks.';
 
-  private planPath: string;
-  private graph: KnowledgeGraph | null = null;
+  /** Code graph of each project: one instance serves every session. */
+  private readonly graphs = new Map<string, KnowledgeGraph>();
 
-  constructor(cwd: string = process.cwd()) {
+  constructor(private readonly cwd?: string) {
     super();
-    this.planPath = path.join(cwd, 'PLAN.md');
+  }
+
+  /** One instance serves every session: the file is found at each use. */
+  private get planPath(): string {
+    return this.cwd === undefined
+      ? sessionWritePath(path.join(sessionDirectory(), 'PLAN.md'), this.name)
+      : path.join(this.cwd, 'PLAN.md');
   }
 
   /**
    * Wire the code graph for file suggestions and dependency ordering.
    */
-  setGraph(graph: KnowledgeGraph): void {
-    this.graph = graph;
+  setGraph(graph: KnowledgeGraph, root: string = this.projectRoot): void {
+    const project = path.resolve(root);
+    this.graphs.delete(project);
+    this.graphs.set(project, graph);
+    const oldest = this.graphs.keys().next().value;
+    if (this.graphs.size > MAX_PROJECT_GRAPHS && oldest !== undefined) this.graphs.delete(oldest);
+  }
+
+  private get projectRoot(): string {
+    return path.resolve(this.cwd ?? sessionWorkspaceRoot());
+  }
+
+  private get graph(): KnowledgeGraph | null {
+    return this.graphs.get(this.projectRoot) ?? null;
   }
 
   protected getParameters(): Record<string, ParameterDefinition> {
@@ -95,7 +117,7 @@ export class PlanTool extends BaseTool {
     try {
       const { getDocsContextProvider } = await import('../docs/docs-context-provider.js');
       const dp = getDocsContextProvider();
-      if (dp.isLoaded) {
+      if (dp.isLoaded && dp.projectRoot === this.projectRoot) {
         const ctx = dp.getRelevantContext(goal, 800);
         if (ctx) {
           contextSection = `\n## Architecture Context\n\n${ctx}\n`;
@@ -162,7 +184,7 @@ ${contextSection}
     }
 
     const newContent = newLines.join('\n');
-    await fs.writeFile(this.planPath, newContent);
+    await this.writePlan(newContent);
     return this.success(`Updated task status to ${status}\n\n${newContent}`);
   }
 
@@ -280,6 +302,20 @@ ${contextSection}
     const fileList = files.slice(0, 5).join(', ');
     const impact = `${totalCallers} callers, ${modules.size} module${modules.size !== 1 ? 's' : ''}`;
     return `  Files: ${fileList}\n  Impact: ${impact}`;
+  }
+
+  private async writePlan(content: string): Promise<void> {
+    let writePath = this.planPath;
+    let mode = 0o666 & ~process.umask();
+    try {
+      writePath = await fs.realpath(this.planPath);
+      mode = (await fs.stat(writePath)).mode & 0o777;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+    await writeFileAtomic(writePath, content, { mode });
   }
 
   private getStatusMarker(status: string): string {

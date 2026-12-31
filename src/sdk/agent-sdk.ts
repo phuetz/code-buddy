@@ -4,6 +4,7 @@
  * Programmatic API for embedding Code Buddy as an agent in other applications.
  */
 
+import type { createAuxiliaryClientKeeper } from '../providers/auxiliary-llm.js';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -71,16 +72,16 @@ export interface SDKToolDefinition {
 export class AgentSDK {
   private config: AgentSDKConfig;
   private customTools: Map<string, SDKToolDefinition> = new Map();
-  private client: SDKClient | null = null;
+  private keepClient?: ReturnType<typeof createAuxiliaryClientKeeper>;
 
   constructor(config: AgentSDKConfig = {}) {
     this.config = {
-      model: config.model ?? 'grok-3-mini',
+      ...(config.model ? { model: config.model } : {}),
       tools: config.tools ?? [],
       maxTurns: config.maxTurns ?? 10,
       systemPrompt: config.systemPrompt ?? 'You are a helpful coding assistant.',
     };
-    logger.debug(`AgentSDK initialized with model: ${this.config.model}`);
+    logger.debug(`AgentSDK initialized with model: ${this.config.model ?? 'the one of the configured provider'}`);
   }
 
   /**
@@ -183,18 +184,11 @@ export class AgentSDK {
   }
 
   private async getClient(): Promise<SDKClient | null> {
-    if (this.client) {
-      return this.client;
-    }
-
-    const apiKey = process.env.GROK_API_KEY?.trim();
-    if (!apiKey) {
-      return null;
-    }
-
-    const { CodeBuddyClient } = await import('../codebuddy/client.js');
-    this.client = new CodeBuddyClient(apiKey, this.config.model) as SDKClient;
-    return this.client;
+    const { createAuxiliaryClientKeeper, resolveAuxiliaryLlm } = await import('../providers/auxiliary-llm.js');
+    const request = this.config.model ? { model: this.config.model } : {};
+    if (resolveAuxiliaryLlm({ role: 'sdk', ...request }).status !== 'resolved') return null;
+    this.keepClient ??= createAuxiliaryClientKeeper('sdk');
+    return this.keepClient(request) as unknown as SDKClient;
   }
 
   private parseToolInvocations(prompt: string): SDKToolInvocation[] {
@@ -225,6 +219,9 @@ export class AgentSDK {
         throw new Error(`Tool "${invocation.name}" is not registered`);
       }
 
+      const { importedHostRefusal } = await import('../security/imported-skill-host.js');
+      const refusal = importedHostRefusal();
+      if (refusal) throw new Error(refusal.error);
       const output = await tool.execute(invocation.input);
       executions.push({
         invocation,

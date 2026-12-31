@@ -66,9 +66,11 @@ describe('advancePlan', () => {
     expect(p.steps.some((s) => s.status === 'active')).toBe(true);
   });
 
-  it('completes every step up to run once the preview is running, verify becomes active', () => {
-    const p = advancePlan(base, { hasFiles: true, previewRunning: true, busy: false });
-    expect(p.steps.filter((s) => s.id !== 'verify').every((s) => s.status === 'done')).toBe(true);
+  it.each([false, true])('a running preview does not prove the requested features exist (hasFiles=%s)', (hasFiles) => {
+    const p = advancePlan(base, { hasFiles, previewRunning: true, busy: false });
+    expect(p.steps.find((s) => s.id === 'scaffold')!.status).toBe(hasFiles ? 'done' : 'pending');
+    expect(p.steps.find((s) => s.id === 'run')!.status).toBe('done');
+    expect(p.steps.filter((s) => !['scaffold', 'run', 'verify'].includes(s.id)).every((s) => s.status === 'pending')).toBe(true);
     expect(p.steps.find((s) => s.id === 'verify')!.status).toBe('active');
   });
 

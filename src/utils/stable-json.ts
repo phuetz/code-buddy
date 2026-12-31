@@ -21,20 +21,17 @@
  * @param space  - Optional indentation (same as JSON.stringify)
  */
 export function stableStringify(value: unknown, space?: number | string): string {
-  return JSON.stringify(sortKeys(value), null, space);
+  // The replacer sees the result of toJSON, with arrays still in their original order.
+  return JSON.stringify(value, sortKeys, space);
 }
 
-function sortKeys(value: unknown): unknown {
-  if (value === null || typeof value !== 'object') return value;
-
-  if (Array.isArray(value)) {
-    return value.map(sortKeys);
-  }
+function sortKeys(_key: string, value: unknown): unknown {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return value;
 
   const obj = value as Record<string, unknown>;
-  const sorted: Record<string, unknown> = {};
+  const sorted = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(obj).sort()) {
-    sorted[key] = sortKeys(obj[key]);
+    sorted[key] = obj[key];
   }
   return sorted;
 }

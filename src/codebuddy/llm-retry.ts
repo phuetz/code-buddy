@@ -59,7 +59,7 @@ async function delayWithAbort(delayMs: number, signal?: AbortSignal): Promise<vo
       cleanup();
       resolve();
     }, delayMs);
-    timer.unref?.();
+    // This delay is awaited work: keep Node alive until retry or cancellation.
     const onAbort = (): void => {
       cleanup();
       reject(abortError());

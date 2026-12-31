@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../../../src/providers/model-egress';
 import { lstat, readdir, realpath } from 'fs/promises';
 import { homedir } from 'os';
 import { extname, isAbsolute, join, relative, sep } from 'path';
@@ -197,7 +198,6 @@ export class ComfyLabService {
 
     const candidates = [
       join(this.homeDirectory, 'ComfyUI'),
-      join(this.homeDirectory, 'DEV', 'ComfyUI'),
       join(this.homeDirectory, '.codebuddy', 'comfyui'),
     ];
     for (const candidate of candidates) {
@@ -424,9 +424,9 @@ async function fetchBoundedJson(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   timer.unref?.();
   try {
-    const response = await fetcher(url, {
+    const response = await guardedModelFetch(fetcher)(url, {
       method: 'GET',
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
       headers: { accept: 'application/json' },
     });

@@ -461,8 +461,8 @@ describe('JSReplTool', () => {
 
     const meta = tool.getMetadata();
     expect(meta.category).toBe('utility');
-    expect(meta.modifiesFiles).toBe(false);
-    expect(meta.makesNetworkRequests).toBe(false);
+    expect(meta.modifiesFiles).toBe(true);
+    expect(meta.makesNetworkRequests).toBe(true);
   });
 });
 

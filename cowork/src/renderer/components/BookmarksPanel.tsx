@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Star, X, Search, Trash2, MessageCircle, User2 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import { formatAppDateTime } from '../utils/i18n-format';
 import { ScreenHelpButton } from './ScreenHelpButton';
 
@@ -28,11 +29,12 @@ export function BookmarksPanel() {
   const showBookmarksPanel = useAppStore((s) => s.showBookmarksPanel);
   const setShowBookmarksPanel = useAppStore((s) => s.setShowBookmarksPanel);
   const activeProjectId = useAppStore((s) => s.activeProjectId);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openSession = useAppStore((s) => s.openSession);
   const toggleBookmarkedMessage = useAppStore((s) => s.toggleBookmarkedMessage);
 
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [query, setQuery] = useState('');
+  const [removeFailed, setRemoveFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [scope, setScope] = useState<'project' | 'all'>('project');
 
@@ -60,18 +62,23 @@ export function BookmarksPanel() {
       : `${b.preview} ${b.note ?? ''}`.toLowerCase().includes(query.toLowerCase())
   );
 
+  // Geste confirmé une fois, avant toute mutation : refusé, la session et le panneau restent.
   const handleNavigate = (bookmark: Bookmark) => {
-    setActiveSession(bookmark.sessionId);
-    setShowBookmarksPanel(false);
-    // Scroll to message via hash after navigation settles
-    requestAnimationFrame(() => {
-      const el = document.getElementById(`message-${bookmark.messageId}`);
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    runGuardedNavigation(() => {
+      openSession(bookmark.sessionId);
+      setShowBookmarksPanel(false);
+      // Scroll to message via hash after navigation settles
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`message-${bookmark.messageId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
     });
   };
 
   const handleRemove = async (bookmark: Bookmark) => {
-    await window.electronAPI?.bookmarks?.remove(bookmark.id);
+    const result = await window.electronAPI?.bookmarks?.remove(bookmark.id).catch(() => null);
+    setRemoveFailed(!result?.success);
+    if (!result?.success) return;
     toggleBookmarkedMessage(bookmark.messageId, false);
     load();
   };
@@ -83,6 +90,9 @@ export function BookmarksPanel() {
       className="fixed inset-y-0 right-0 z-40 w-96 bg-background border-l border-border shadow-2xl flex flex-col"
       data-testid="bookmarks-panel"
     >
+      {removeFailed && (
+        <p role="alert" className="p-2 text-xs text-error">{t('bookmarks.writeFailed', 'Modification du favori impossible.')}</p>
+      )}
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border">
         <div className="flex items-center gap-2">

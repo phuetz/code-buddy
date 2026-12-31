@@ -70,7 +70,8 @@ The `id` field on your message is your user id (a number).
 ### 3. Configure the channel
 
 Create `.codebuddy/channels.json` at the repo root (or
-`~/.codebuddy/channels.json` for user-scope):
+`~/.codebuddy/channels.json` for user-scope). The file of a project counts once you
+ran `buddy trust` in its folder:
 
 ```json
 {
@@ -89,6 +90,10 @@ Create `.codebuddy/channels.json` at the repo root (or
 finds the bot can use it (and it routes to *your* spokes). The hub
 will refuse to forward messages from unlisted users with a warning in
 the logs.
+
+The bridge starts only when at least one enabled channel connects. With
+no `channels.json`, or with every channel disabled or failing, the hub
+attaches no reply handler and does not log `[channel-a2a-bridge] active`.
 
 ### 4. (Optional) tune defaults
 

@@ -22,6 +22,10 @@ import {
   SettingsManager,
   getSettingsManager,
 } from '../../src/utils/settings-manager.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 // Reset singleton between tests
 function resetSettingsManager(): void {
@@ -103,6 +107,16 @@ describe('SettingsManager', () => {
       expect(settings).toBeDefined();
       expect(settings.baseURL).toBeDefined();
       expect(settings.defaultModel).toBeDefined();
+    });
+
+    it('can preserve missing model fields for a diagnostic without changing runtime defaults', () => {
+      (fs.existsSync as jest.Mock).mockReturnValue(true);
+      (fs.readFileSync as jest.Mock).mockReturnValue(JSON.stringify({ provider: 'ollama', model: 'local-model:latest' }));
+
+      const saved = manager.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+      expect(saved?.model).toBe('local-model:latest');
+      expect(saved?.defaultModel).toBeUndefined();
+      expect(manager.loadUserSettings().defaultModel).toBeDefined();
     });
 
     it('should save user settings', () => {

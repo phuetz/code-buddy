@@ -1,3 +1,4 @@
+import { modelHttp } from '../providers/model-http.js';
 /**
  * Offline Mode System
  *
@@ -18,7 +19,6 @@ import fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
-import axios from 'axios';
 import { ChildProcess } from 'child_process';
 import { LRUCache } from '../utils/lru-cache.js';
 import {
@@ -276,14 +276,14 @@ export class OfflineMode extends EventEmitter {
    */
   async checkInternet(): Promise<boolean> {
     try {
-      await axios.get('https://api.x.ai/health', {
+      await modelHttp.get('https://api.x.ai/health', {
         timeout: 5000,
       });
       return true;
     } catch {
       try {
         // Fallback check
-        await axios.get('https://www.google.com/generate_204', {
+        await modelHttp.get('https://www.google.com/generate_204', {
           timeout: 5000,
         });
         return true;
@@ -700,7 +700,7 @@ export class OfflineMode extends EventEmitter {
   }): Promise<string> {
     const endpoint = this.config.localLLMEndpoint || getOllamaBaseUrl();
 
-    const response = await axios.post(`${endpoint}/api/generate`, {
+    const response = await modelHttp.post(`${endpoint}/api/generate`, {
       model,
       prompt,
       stream: false,
@@ -725,7 +725,7 @@ export class OfflineMode extends EventEmitter {
   }): Promise<string> {
     const endpoint = this.config.localLLMEndpoint || 'http://localhost:8080';
 
-    const response = await axios.post(`${endpoint}/completion`, {
+    const response = await modelHttp.post(`${endpoint}/completion`, {
       prompt,
       n_predict: options.maxTokens || 2048,
       temperature: options.temperature || 0.7,
@@ -747,12 +747,12 @@ export class OfflineMode extends EventEmitter {
       switch (this.config.localLLMProvider) {
         case 'ollama': {
           const endpoint = this.config.localLLMEndpoint || getOllamaBaseUrl();
-          await axios.get(`${endpoint}/api/tags`, { timeout: 2000 });
+          await modelHttp.get(`${endpoint}/api/tags`, { timeout: 2000 });
           return true;
         }
         case 'llamacpp': {
           const endpoint = this.config.localLLMEndpoint || 'http://localhost:8080';
-          await axios.get(`${endpoint}/health`, { timeout: 2000 });
+          await modelHttp.get(`${endpoint}/health`, { timeout: 2000 });
           return true;
         }
         case 'local-llama': {
@@ -796,7 +796,7 @@ export class OfflineMode extends EventEmitter {
     // Check Ollama
     try {
       const endpoint = this.config.localLLMEndpoint || getOllamaBaseUrl();
-      await axios.get(`${endpoint}/api/tags`, { timeout: 2000 });
+      await modelHttp.get(`${endpoint}/api/tags`, { timeout: 2000 });
       available.push('ollama');
     } catch {
       // Not available
@@ -805,7 +805,7 @@ export class OfflineMode extends EventEmitter {
     // Check llama.cpp HTTP server
     try {
       const endpoint = this.config.localLLMEndpoint || 'http://localhost:8080';
-      await axios.get(`${endpoint}/health`, { timeout: 2000 });
+      await modelHttp.get(`${endpoint}/health`, { timeout: 2000 });
       available.push('llamacpp');
     } catch {
       // Not available
@@ -843,7 +843,7 @@ export class OfflineMode extends EventEmitter {
     try {
       if (this.config.localLLMProvider === 'ollama') {
         const endpoint = this.config.localLLMEndpoint || getOllamaBaseUrl();
-        const response = await axios.get(`${endpoint}/api/tags`, { timeout: 5000 });
+        const response = await modelHttp.get(`${endpoint}/api/tags`, { timeout: 5000 });
         return response.data.models?.map((m: { name: string }) => m.name) || [];
       }
       return [];

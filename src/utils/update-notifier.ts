@@ -1,3 +1,4 @@
+import { isLocalOnly, isOnDeviceAddress } from '../providers/model-egress.js';
 /**
  * Update Notifier
  *
@@ -85,6 +86,7 @@ async function fetchLatestVersion(packageName: string, registryUrl: string): Pro
   return new Promise((resolve) => {
     const url = `${registryUrl}/${packageName}/latest`;
 
+    if (isLocalOnly() && !isOnDeviceAddress(url)) return resolve(null);
     const request = https.get(url, { timeout: 5000 }, (response) => {
       if (response.statusCode !== 200) {
         resolve(null);

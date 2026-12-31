@@ -130,7 +130,7 @@ describe('MCP Approval Elicitation Payload Builder', () => {
 
   describe('parseElicitationDecision', () => {
     it('parses standard MCP accept action', () => {
-      expect(parseElicitationDecision({ action: 'accept' })).toEqual({ approved: true });
+      expect(parseElicitationDecision({ action: 'accept' }).approved).toBe(false);
       expect(parseElicitationDecision({ action: 'accept', content: { decision: 'accept' } })).toEqual({ approved: true });
     });
 
@@ -168,7 +168,7 @@ describe('MCP Approval Elicitation Payload Builder', () => {
       const mockServer = {
         server: {
           getClientCapabilities: () => ({ elicitation: { form: {} } }),
-          elicitInput: vi.fn().mockResolvedValue({ action: 'accept' }),
+          elicitInput: vi.fn().mockResolvedValue({ action: 'accept', content: { decision: 'accept' } }),
         },
       };
 
@@ -253,7 +253,7 @@ describe('ConfirmationService MCP Routing Integration', () => {
     const mockServer = {
       server: {
         getClientCapabilities: () => ({ elicitation: { form: {} } }),
-        elicitInput: vi.fn().mockResolvedValue({ action: 'accept' }),
+        elicitInput: vi.fn().mockResolvedValue({ action: 'accept', content: { decision: 'accept' } }),
       },
     };
 

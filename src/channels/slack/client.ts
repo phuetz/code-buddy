@@ -46,6 +46,12 @@ import { ReconnectionManager } from '../reconnection-manager.js';
 const SLACK_API_BASE = 'https://slack.com/api';
 const SLACK_SOCKET_URL = 'wss://wss-primary.slack.com/websocket';
 
+/** Slack ids tell the kind: `D…` is a direct message, `C…` and `G…` are shared channels. */
+function slackChannelKind(channelId: string | undefined): { isDM?: boolean; isGroup?: boolean } {
+  if (channelId?.startsWith('D')) return { isDM: true, isGroup: false };
+  return /^[CG]/.test(channelId ?? '') ? { isDM: false, isGroup: true } : {};
+}
+
 /**
  * Slack channel implementation
  */
@@ -278,7 +284,10 @@ export class SlackChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: event.user ? [event.user] : [],
       pairingRequired: getDMPairing().requiresPairing('slack'),
+      pairingApproved: await this.isPairedSender('slack', event.user),
+      ...(event.channel_type ? { isDirect: event.channel_type === 'im' } : {}),
     });
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       if (event.channel) {
         try {
@@ -325,7 +334,10 @@ export class SlackChannel extends BaseChannel {
       allowedUsers: this.config.allowedUsers,
       identities: event.user ? [event.user] : [],
       pairingRequired: getDMPairing().requiresPairing('slack'),
+      pairingApproved: await this.isPairedSender('slack', event.user),
+      ...(event.channel_type ? { isDirect: event.channel_type === 'im' } : {}),
     });
+    if (access === 'ignore') return;
     if (access === 'refuse') {
       if (event.channel) {
         try {
@@ -338,7 +350,7 @@ export class SlackChannel extends BaseChannel {
     }
     // DM pairing check: gate unapproved DM senders
     if (access !== 'allow') {
-      const pairingStatus = await checkDMPairing(parsed);
+      const pairingStatus = await checkDMPairing(parsed, this.getAllowedUsers());
       if (!pairingStatus.approved) {
         const pairingMessage = getDMPairing().getPairingMessage(pairingStatus);
         if (pairingMessage && event.channel) {
@@ -346,7 +358,7 @@ export class SlackChannel extends BaseChannel {
             channelId: event.channel,
             content: pairingMessage,
           });
-        } else if (event.channel) {
+        } else if (event.channel && !pairingStatus.silent) {
           try {
             await this.send({ channelId: event.channel, content: UNPAIRED_SENDER_REPLY });
           } catch {
@@ -378,6 +390,7 @@ export class SlackChannel extends BaseChannel {
           id: payload.channel?.id ?? 'unknown',
           type: 'slack',
           name: payload.channel?.name,
+          ...slackChannelKind(payload.channel?.id),
         },
         sender: {
           id: payload.user.id,
@@ -392,12 +405,27 @@ export class SlackChannel extends BaseChannel {
         commandArgs: [action.action_id, action.value ?? ''],
         raw: payload,
       };
+      if (!(await this.acceptInteraction(message))) return;
 
       // Attach session key for session isolation
       message.sessionKey = getSessionKey(message);
 
+      if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
       this.emit('command', message);
     }
+  }
+
+  /** Buttons and slash commands follow the sender rules of a text message. */
+  private async acceptInteraction(message: InboundMessage): Promise<boolean> {
+    const access = await this.checkInteractionAccess(message);
+    if (!access.allowed && access.reply) {
+      try {
+        await this.send({ channelId: message.channel.id, content: access.reply });
+      } catch {
+        /* refuse must not throw */
+      }
+    }
+    return access.allowed;
   }
 
   /**
@@ -410,6 +438,7 @@ export class SlackChannel extends BaseChannel {
         id: command.channel_id,
         type: 'slack',
         name: command.channel_name,
+        ...slackChannelKind(command.channel_id),
       },
       sender: {
         id: command.user_id,
@@ -423,10 +452,17 @@ export class SlackChannel extends BaseChannel {
       commandArgs: command.text.split(/\s+/).filter(Boolean),
       raw: command,
     };
+    if (!(await this.acceptInteraction(message))) return;
 
     // Attach session key for session isolation
     message.sessionKey = getSessionKey(message);
 
+    // Inbound autonomy owns owner-only /stop and /new when enabled (no command router).
+    if (process.env.CODEBUDDY_INBOUND_AUTONOMY === 'true' && /^\/(stop|new)$/.test(command.command)) {
+      this.emit('message', message);
+      return;
+    }
+    if (/^\/(approve|deny|new|stop|goal)(?:@\S+)?(?:\s|$)/i.test(message.content)) this.emit('message', message);
     this.emit('command', message);
   }
 

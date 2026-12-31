@@ -22,7 +22,6 @@ affichage de l'aide générale et de la liste des commandes disponibles.
 
 Attendu : Affichage de la liste des commandes et de l'aide generale
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/help/terminal.txt)
 
 ## Invocation prévue
 

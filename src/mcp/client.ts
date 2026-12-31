@@ -1,11 +1,20 @@
 import { mcpToolAllowed, validateMCPToolFilter } from './import-normalize.js';
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResult, SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { EventEmitter } from "events";
 import { createTransport, MCPTransport, TransportType } from "./transports.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { logger } from "../utils/logger.js";
 import type { MCPServerConfig, MCPTool, ServerStatus } from "./types.js";
+
+// Accept MCP 2026-07-28 protocol revision alongside SDK 1.29.0 built-in versions
+const MCP_REVISION_2026_07_28 = "2026-07-28";
+if (
+  Array.isArray(SUPPORTED_PROTOCOL_VERSIONS) &&
+  !SUPPORTED_PROTOCOL_VERSIONS.includes(MCP_REVISION_2026_07_28)
+) {
+  SUPPORTED_PROTOCOL_VERSIONS.unshift(MCP_REVISION_2026_07_28);
+}
 
 // Re-export types for backwards compatibility
 export type { MCPServerConfig, MCPTool, ServerStatus } from "./types.js";
@@ -307,7 +316,12 @@ export class MCPManager extends EventEmitter {
     this.emit('serverRemoved', serverName);
   }
 
-  async callTool(toolName: string, arguments_: Record<string, unknown>): Promise<CallToolResult> {
+  /** `signal` makes the SDK send `notifications/cancelled`; a server may ignore it. */
+  async callTool(
+    toolName: string,
+    arguments_: Record<string, unknown>,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<CallToolResult> {
     const tool = this.tools.get(toolName);
     if (!tool) {
       throw new Error(`Tool ${toolName} not found`);
@@ -321,10 +335,10 @@ export class MCPManager extends EventEmitter {
     // Extract the original tool name (remove mcp__servername__ prefix)
     const originalToolName = toolName.replace(`mcp__${tool.serverName}__`, '');
 
-    return await client.callTool({
-      name: originalToolName,
-      arguments: arguments_
-    }) as CallToolResult;
+    const request = { name: originalToolName, arguments: arguments_ };
+    return (options.signal
+      ? await client.callTool(request, undefined, { signal: options.signal })
+      : await client.callTool(request)) as CallToolResult;
   }
 
   getTools(): MCPTool[] {

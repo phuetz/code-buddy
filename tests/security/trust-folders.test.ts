@@ -149,3 +149,14 @@ describe('TrustFolderManager', () => {
     });
   });
 });
+
+describe('the current folder and the folders never trusted', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is not trusted merely because a system folder is the current one', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue(path.resolve('/etc'));
+    const manager = new TrustFolderManager();
+    manager.setEnforcement(true);
+    expect(manager.isTrusted(path.resolve('/etc/hosts'))).toBe(false);
+  });
+});

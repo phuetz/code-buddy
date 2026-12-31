@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { mkdirSync } from 'fs';
 import { join } from 'path';
+import { makeTmpDir, removeTestDir } from '../../../helpers/tmp.js';
 import {
   CodeVariantStore,
   selectParentWithPenalty,
@@ -25,12 +26,11 @@ describe('selectParentWithPenalty', () => {
   let qaDir: string;
 
   beforeEach(() => {
-    mkdirSync(join(process.cwd(), '_qa', 'dgm4'), { recursive: true });
-    qaDir = mkdtempSync(join(process.cwd(), '_qa', 'dgm4', 'parent-selection-'));
+    qaDir = makeTmpDir('parent-selection-');
   });
 
   afterEach(() => {
-    rmSync(qaDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    removeTestDir(qaDir);
   });
 
   it('uses fitness times exp(-lambda * children) and excludes unsafe variants', () => {

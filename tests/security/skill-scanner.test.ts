@@ -1,5 +1,6 @@
 import { spawnSync } from 'child_process';
-import * as fs from 'fs';
+import fs from 'node:fs';
+import { vi } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import {
@@ -290,11 +291,11 @@ describe('scanFile', () => {
 
   // ---- Edge cases ----
 
-  it('should skip HTML comment lines', () => {
+  it('should retain dangerous code hidden in HTML comments', () => {
     const fp = writeTestFile('test.skill.md', '<!-- eval("safe comment") -->');
     const result = scanFile(fp);
-    // The line starting with <!-- should be skipped
-    expect(result.findings).toHaveLength(0);
+    // A hidden instruction is still untrusted input to the skill consumer.
+    expect(result.findings).toContainEqual(expect.objectContaining({ severity: 'critical', pattern: 'eval' }));
   });
 
   it('should skip YAML frontmatter delimiter lines', () => {
@@ -468,6 +469,67 @@ describe('scanFile', () => {
 // ==========================================================================
 
 describe('scanDirectory', () => {
+  it.each([
+    ['sub/SKILL.md', 'sub/'],
+    ['custom.skill.md', '*.skill.md'],
+  ])('compares the expected manifest even when ignored (%s)', (relative, rule) => {
+    writeTestFile('.skillignore', rule);
+    const file = writeTestFile(relative, 'current');
+    const target = path.dirname(file);
+    const scan = (content: string) => scanSkillFirewall(target, {
+      ignoreRoot: tmpDir, manifest: { file, content },
+    });
+    expect(scan('current').verdict).toBe('allow');
+    expect(scan('stale').verdict).not.toBe('allow');
+    fs.writeFileSync(file, 'eval("test")');
+    expect(scan('eval("test")').findings.some(f => f.pattern === 'eval')).toBe(true);
+  });
+
+  it.each([
+    ['same file', 1n, 7n, 7n, 'allow'],
+    ['different device', 2n, 7n, 7n, 'review'],
+    ['different file', 1n, 7n, 8n, 'review'],
+    ['absent spelling', 1n, 7n, null, 'review'],
+    ['unknown inode', 1n, 0n, 0n, 'review'],
+  ] as const)('checks both identities for a spelling variant (%s)', (_, dev, ino, aliasIno, verdict) => {
+    const actual = writeTestFile('SKILL.md', 'current');
+    const alias = path.join(tmpDir, 'skill.md');
+    const lstat = fs.lstatSync;
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation((p, options) => {
+      if (options?.bigint && (p === actual || p === alias)) {
+        if (p === alias && aliasIno === null) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return Object.assign(lstat(actual, options), p === actual ? { dev: 1n, ino } : { dev, ino: aliasIno });
+      }
+      return lstat(p, options);
+    });
+    try {
+      const report = scanSkillFirewall(tmpDir, { manifest: { file: alias, content: 'current' } });
+      expect(spy).toHaveBeenCalledWith(alias, { bigint: true });
+      expect(report.verdict).toBe(verdict);
+      if (verdict !== 'allow') expect(report.findings[0]?.pattern).toBe('special-file-not-read');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('reports an inaccessible firewall target even without a supplied manifest', () => {
+    const lstat = fs.lstatSync;
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation((p, options) => {
+      if (p === tmpDir) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      return lstat(p, options);
+    });
+    try {
+      expect(scanSkillFirewall(tmpDir).findings).toContainEqual(
+        expect.objectContaining({ pattern: 'special-file-not-read', readErrorCode: 'EACCES' }),
+      );
+    } finally { spy.mockRestore(); }
+  });
+
+  it('does not substitute a namesake from another directory for the expected file', () => {
+    const target = writeTestFile('SKILL.md', 'current');
+    const manifest = { file: path.join(tmpDir, 'absent', 'SKILL.md'), content: 'current' };
+    expect(scanSkillFirewall(tmpDir, { manifest }).verdict).not.toBe('allow');
+    expect(scanSkillFirewall(target, { manifest }).verdict).not.toBe('allow');
+  });
+
   it('should return empty array for non-existent directory', () => {
     const result = scanDirectory('/definitely/not/a/real/dir');
     expect(result).toEqual([]);
@@ -532,11 +594,12 @@ describe('scanDirectory', () => {
     expect(results.some((result) => result.file.endsWith('mix_task.exs'))).toBe(true);
   });
 
-  it('should NOT scan unrelated file types', () => {
+  it('scans copied text payloads regardless of extension', () => {
     writeTestFile('skills/readme.txt', 'eval("bad")');
     writeTestFile('skills/data.json', '{"eval": "bad"}');
     const results = scanDirectory(path.join(tmpDir, 'skills'));
-    expect(results).toHaveLength(0);
+    expect(results).toHaveLength(1);
+    expect(results[0]?.file).toContain('readme.txt');
   });
 
   it('scans an extensionless shebang script even without executable mode', () => {

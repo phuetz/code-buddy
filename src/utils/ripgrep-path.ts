@@ -31,9 +31,10 @@ function isExecutableFile(candidate: string): boolean {
 
 export function resolveRipgrepPath(options: RipgrepResolutionOptions = {}): string | null {
   const loadBundledPath = options.loadBundledPath ?? loadBundledRipgrepPath;
+  const isExecutable = options.isExecutable ?? isExecutableFile;
   try {
     const bundledPath = loadBundledPath();
-    if (bundledPath) {
+    if (bundledPath && isExecutable(bundledPath)) {
       return bundledPath;
     }
   } catch {
@@ -43,7 +44,6 @@ export function resolveRipgrepPath(options: RipgrepResolutionOptions = {}): stri
 
   const platform = options.platform ?? process.platform;
   const pathValue = options.pathValue ?? process.env.PATH ?? '';
-  const isExecutable = options.isExecutable ?? isExecutableFile;
   const extensions = platform === 'win32'
     ? (options.pathExtValue ?? process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM')
       .split(';')

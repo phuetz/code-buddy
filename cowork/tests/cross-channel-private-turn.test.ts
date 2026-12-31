@@ -65,7 +65,7 @@ describe('Cowork private turn cross-channel boundary', () => {
       '[Attached file text excerpts - verify against source before final answers]:',
       privateSentinel,
     ].join('\n');
-    const telegramFetch = vi.fn(async () => ({ ok: true }));
+    const telegramFetch = vi.fn<typeof fetch>(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
     vi.stubGlobal('fetch', telegramFetch);
     vi.stubEnv('CODEBUDDY_PREFETCH', 'false');
 

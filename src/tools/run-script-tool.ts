@@ -1,4 +1,5 @@
 
+import { sessionDirectory, sessionWritePath } from '../workspace/workspace-isolation.js';
 import { BaseTool } from './base-tool.js';
 import { DockerSandbox } from '../sandbox/docker-sandbox.js';
 import { ToolResult } from '../types/index.js';
@@ -8,17 +9,20 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { logger } from '../utils/logger.js';
 import { validateSyntax } from '../security/syntax-validator.js';
+import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
 
 export class RunScriptTool extends BaseTool {
   readonly name = 'run_script';
   readonly description = 'Execute a Python, TypeScript, or JavaScript script in a secure sandboxed environment (Docker). Supports external dependencies.';
   
-  private workspacePath: string;
 
-  constructor(workspacePath?: string) {
+  constructor(private readonly configuredWorkspace?: string) {
     super();
-    // Default to a temporary workspace if not provided
-    this.workspacePath = workspacePath || path.join(process.cwd(), '.codebuddy', 'workspace');
+  }
+
+  /** One instance serves every session: the default is found at each use. */
+  private get workspacePath(): string {
+    return this.configuredWorkspace || path.join(sessionDirectory(), '.codebuddy', 'workspace');
   }
 
   protected getParameters(): Record<string, ParameterDefinition> {
@@ -73,17 +77,24 @@ export class RunScriptTool extends BaseTool {
       return this.error(`Syntax validation failed (${syntaxCheck.language}): ${syntaxCheck.errors.join('; ')}`);
     }
 
+    const importedGuard = await confirmImportedSkillCode(script, this.workspacePath, language);
+    if (importedGuard && !importedGuard.confirmed) {
+      return this.error(importedGuard.error ?? 'Imported skill script not approved');
+    }
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return this.error(importedChanged);
+
     if (!DockerSandbox.isAvailable()) {
       return this.error('Docker is not available or not running. Please install Docker and ensure it is running to use the run_script tool.');
     }
 
     const runId = randomUUID().slice(0, 8);
     const filename = `script_${runId}.${this.getExtension(language)}`;
-    const hostFilePath = path.join(this.workspacePath, filename);
     const containerFilePath = `/workspace/${filename}`;
 
     try {
       // 1. Write script to host workspace
+      const hostFilePath = sessionWritePath(path.join(this.workspacePath, filename), this.name);
       fs.ensureDirSync(this.workspacePath);
       await fs.writeFile(hostFilePath, script);
 

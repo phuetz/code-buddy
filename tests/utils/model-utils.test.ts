@@ -2,6 +2,8 @@
  * Tests for model utilities
  */
 
+import { getModelToolConfig } from '../../src/config/model-tools.js';
+import { MODEL_DEFAULTS } from '../../src/config/model-defaults.js';
 import {
   isSupportedModel,
   getModelInfo,
@@ -19,7 +21,7 @@ describe('Model Utilities', () => {
     it('should return true for supported models', () => {
       expect(isSupportedModel('grok-4-latest')).toBe(true);
       expect(isSupportedModel('grok-3-latest')).toBe(true);
-      expect(isSupportedModel('claude-opus-4-6')).toBe(true);
+      expect(isSupportedModel(MODEL_DEFAULTS.anthropic)).toBe(true);
       expect(isSupportedModel('gemma4:12b')).toBe(true);
     });
 
@@ -40,7 +42,7 @@ describe('Model Utilities', () => {
     it('should return Ollama info for gemma4:12b', () => {
       const info = getModelInfo('gemma4:12b');
       expect(info.isSupported).toBe(true);
-      expect(info.maxTokens).toBe(8192);
+      expect(info.maxTokens).toBe(getModelToolConfig('gemma4:12b').contextWindow);
       expect(info.provider).toBe('ollama');
     });
 
@@ -109,12 +111,12 @@ describe('Model Utilities', () => {
 
   describe('getDefaultModel', () => {
     it('should return correct default for each provider', () => {
-      expect(getDefaultModel('xai')).toBe('grok-4-latest');
-      expect(getDefaultModel('anthropic')).toBe('claude-opus-4-6');
-      expect(getDefaultModel('openai')).toBe('gpt-4o');
+      expect(getDefaultModel('xai')).toBe(MODEL_DEFAULTS.xai);
+      expect(getDefaultModel('anthropic')).toBe(MODEL_DEFAULTS.anthropic);
+      expect(getDefaultModel('openai')).toBe(MODEL_DEFAULTS.openai);
       expect(getDefaultModel('google')).toBe('gemini-2.5-pro');
       expect(getDefaultModel('lmstudio')).toBe('local-model');
-      expect(getDefaultModel('unknown')).toBe('grok-4-latest');
+      expect(getDefaultModel('unknown')).toBe(MODEL_DEFAULTS.xai);
     });
   });
 
@@ -122,7 +124,7 @@ describe('Model Utilities', () => {
     it('should return all supported models', () => {
       const models = getSupportedModels();
       expect(models).toContain('grok-4-latest');
-      expect(models).toContain('claude-opus-4-6');
+      expect(models).toContain(MODEL_DEFAULTS.anthropic);
       expect(models).toContain('gemini-2.5-pro');
       expect(models.length).toBeGreaterThan(0);
     });
@@ -138,7 +140,7 @@ describe('Model Utilities', () => {
 
     it('should return models for anthropic provider', () => {
       const models = getModelsByProvider('anthropic');
-      expect(models).toContain('claude-opus-4-6');
+      expect(models).toContain(MODEL_DEFAULTS.anthropic);
       expect(models.every((m) => m.startsWith('claude'))).toBe(true);
     });
 

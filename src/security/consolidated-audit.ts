@@ -654,6 +654,34 @@ function collectSuppressions(
   return { accepted, rejected };
 }
 
+/** Public project defaults may contain references, never credential values. */
+function shareableProjectConfig(abs: string): boolean {
+  const loaded = readText(abs);
+  if (loaded.text === null || loaded.error || loaded.skip) return false;
+  const parsed = readStructured(loaded.text, abs.endsWith('.toml') ? 'toml' : 'json');
+  if (!parsed.ok) return false;
+  const reference = new RegExp(`^(?:${SECRET_REF.source}|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})$`);
+  const sensitiveKey = /api[_-]?key|token|secret|password|passwd|credential|authorization|cookie|private[_-]?key|(?:^|[_-])key$/i;
+  const containsCredential = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      if (reference.test(value)) return false;
+      // Credentials can also appear in positional arguments or URL userinfo.
+      return SECRET_PATTERNS.some(({ pattern }) => new RegExp(pattern.source, pattern.flags).test(value))
+        || /[a-z][a-z0-9+.-]*:\/\/[^/\s]*@/i.test(value)
+        || /(?:^|\s)--?(?:api[_-]?key|token|secret|password|credential|authorization|cookie|private[_-]?key)(?:[=\s]|$)/i.test(value);
+    }
+    if (Array.isArray(value)) return value.some(containsCredential);
+    if (!value || typeof value !== 'object') return false;
+    return Object.entries(value).some(([key, item]) => {
+      if (sensitiveKey.test(key)
+        && item !== null && item !== '' && item !== false
+        && !(typeof item === 'string' && reference.test(item))) return true;
+      return containsCredential(item);
+    });
+  };
+  return !containsCredential(parsed.value);
+}
+
 function permissionFindings(
   request: ConsolidatedAuditRequest,
   announced: Set<string>,
@@ -715,12 +743,16 @@ function permissionFindings(
         subject,
       ));
     }
-    if (kind === 'file' && (mode & 0o077) !== 0) {
+    const publicProjectConfig = rootName === 'project'
+      && ['.codebuddy/settings.json', '.codebuddy/mcp.json', '.codebuddy/config.toml'].includes(label)
+      && shareableProjectConfig(abs);
+    const forbiddenBits = publicProjectConfig ? 0o022 : 0o077;
+    if (kind === 'file' && (mode & forbiddenBits) !== 0) {
       out.push(finding(
         'profile.file.loose_permissions',
         'high',
-        'Configuration file is group or world accessible',
-        `${label} mode ${mode.toString(8)} is broader than owner-only. The fix removes group and world bits and does not add owner bits.`,
+        publicProjectConfig ? 'Project configuration is writable by another account' : 'Configuration file is group or world accessible',
+        `${label} mode ${mode.toString(8)} is broader than ${publicProjectConfig ? 'owner-write, public-read' : 'owner-only'}. The fix removes group and world bits and does not add owner bits.`,
         true,
         subject,
       ));
@@ -765,6 +797,15 @@ function permissionFindings(
 function measureSkill(root: string): { overflow: boolean; refused: 'symlink' | 'special' | null } {
   let files = 0;
   let bytes = 0;
+  // A skill file placed directly in skills/ is not a tree to walk.
+  let single;
+  try {
+    single = lstatSync(root);
+  } catch {
+    return { overflow: false, refused: null }; // removed since the listing
+  }
+  if (single.isFile()) return { overflow: single.size > SKILL_BYTE_CAP, refused: null };
+  if (!single.isDirectory()) return { overflow: false, refused: single.isSymbolicLink() ? 'symlink' : 'special' };
   const stack = [root];
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -879,13 +920,16 @@ function skillFindings(request: ConsolidatedAuditRequest): SecurityAuditFinding[
       try {
         report = scanSkillFirewall(abs);
       } catch {
+        // A thrown error and an incomplete scan have the same audit severity.
+      }
+      if (!report || report.findings.some(f => f.pattern === 'special-file-not-read')) {
         out.push(finding(
           'skills.scan.unreadable',
           'high',
           'Skill could not be scanned',
           `${label} could not be scanned. It was not treated as allowed.`,
         ));
-        continue;
+        if (report?.verdict !== 'quarantine') continue;
       }
       if (report.verdict === 'quarantine') {
         out.push(finding(

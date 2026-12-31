@@ -53,6 +53,54 @@ describe('CronScheduler chained jobs', () => {
     expect(secondHistory[0]?.status).toBe('success');
   });
 
+  it.each([false, true])('propagates scheduled accounting=%s through a manual chain', async (countAsScheduled) => {
+    const order: string[] = [];
+    scheduler.setTaskExecutor(async (job, input) => {
+      order.push(`${job.name}:${input ?? '-'}`);
+      return { output: job.name };
+    });
+    const makeJob = (name: string, then?: string) => scheduler.addJob({
+      name, type: 'every', schedule: { every: 3_600_000 },
+      task: { type: 'message', message: name }, maxRuns: 1, then,
+    });
+    const leaf = await makeJob('leaf');
+    const child = await makeJob('child', leaf.id);
+    const parent = await makeJob('parent', child.id);
+    const jobs = [parent, child, leaf];
+    const deadlines = jobs.map((job) => job.nextRunAt?.getTime());
+
+    await scheduler.runJobNow(parent.id, undefined, { countAsScheduled });
+    expect(order).toEqual(['parent:-', 'child:parent', 'leaf:child']);
+    for (const [index, job] of jobs.entries()) {
+      expect(job.runCount).toBe(countAsScheduled ? 1 : 0);
+      expect(job.enabled).toBe(!countAsScheduled);
+      expect(job.status).toBe(countAsScheduled ? 'completed' : 'active');
+      if (!countAsScheduled) expect(job.nextRunAt?.getTime()).toBe(deadlines[index]);
+      expect(await scheduler.getRunHistory(job.id)).toHaveLength(1);
+    }
+    const reloaded = new CronScheduler({ persistPath: path.join(tmpDir, 'jobs.json'), historyPath: path.join(tmpDir, 'runs') });
+    await reloaded.loadFromDisk();
+    for (const [index, job] of jobs.entries()) {
+      const persisted = reloaded.getJob(job.id)!;
+      expect(persisted.runCount).toBe(countAsScheduled ? 1 : 0);
+      expect(persisted.enabled).toBe(!countAsScheduled);
+      if (!countAsScheduled) expect(persisted.nextRunAt?.getTime()).toBe(deadlines[index]);
+    }
+  });
+
+  it('counts the target of a scheduled chain', async () => {
+    const executed: string[] = [];
+    scheduler.setTaskExecutor(async (job) => { executed.push(job.name); return 'ok'; });
+    const child = await scheduler.addJob({ name: 'child', type: 'every', schedule: { every: 3_600_000 }, task: { type: 'message', message: 'c' }, maxRuns: 1 });
+    const parent = await scheduler.addJob({ name: 'parent', type: 'cron', schedule: { cron: '0 * * * *', timezone: 'UTC' }, task: { type: 'message', message: 'p' }, then: child.id, maxRuns: 1 });
+    parent.nextRunAt = new Date(Date.now() - 1_000);
+    await (scheduler as unknown as { tick(): Promise<void> }).tick();
+    expect(executed).toEqual(['parent', 'child']);
+    expect(parent.runCount).toBe(1);
+    expect(child.runCount).toBe(1);
+    expect(child.enabled).toBe(false);
+  });
+
   it('does not chain when the parent job fails', async () => {
     const order: string[] = [];
     scheduler.setTaskExecutor(async (job: CronJob) => {

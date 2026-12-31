@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../../providers/model-egress.js';
 /**
  * Fleet rooms — member client.
  *
@@ -249,6 +250,7 @@ export class FleetRoomClient extends EventEmitter {
           // ignore
         }
       };
+      checkRequestAddress(this.options.url);
       const ws = new WebSocket(this.options.url);
       this.ws = ws;
       const timer = setTimeout(() => fail(new RoomClientError('connection timed out', 'TIMEOUT')), this.requestTimeoutMs);

@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * OpenAI TTS Provider
  *
@@ -87,7 +88,7 @@ export class OpenAITTSProvider implements ITTSProvider {
     const speed = options?.rate ?? this.config.speed ?? 1.0;
     const responseFormat = this.config.responseFormat || 'mp3';
 
-    const response = await fetch(OPENAI_API_URL, {
+    const response = await guardedModelFetch()(OPENAI_API_URL, {
       method: 'POST',
       headers: {
         'Authorization': `Bearer ${this.config.apiKey}`,

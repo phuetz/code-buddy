@@ -24,7 +24,6 @@ Vérifier la couverture des tests.
 
 Attendu : Affichage des cibles de couverture de code configurees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/coverage/terminal.txt)
 
 ## Invocation prévue
 

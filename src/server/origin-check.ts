@@ -56,6 +56,38 @@ export function isOriginAllowed(origin: string | undefined, allowedOrigins: stri
   return false;
 }
 
+export function originEntries(origins: string | string[] | undefined): string[] {
+  return [origins ?? []].flat().flatMap((entry) => entry.split(',')).map((entry) => entry.trim()).filter(Boolean);
+}
+
+function isLocalPattern(pattern: string): boolean {
+  return isLoopbackHost(ORIGIN_PATTERN.exec(pattern)?.[2] ?? '');
+}
+
+/**
+ * Without authentication, being on this machine is the credential, and a page
+ * of another program on another port is not the operator. So an allow-list such
+ * as `http://localhost:*` (the default) names nobody there: the operator has to
+ * write the port (`CORS_ORIGINS=http://localhost:5173`). `*` names nobody either.
+ */
+export function withoutLocalWildcards(origins: string | string[] | undefined): string[] {
+  return originEntries(origins).filter((entry) => entry !== '*' && !(entry.includes('*') && isLocalPattern(entry)));
+}
+
+/** For a refused page of this machine: what its operator can do. */
+export const NAME_LOCAL_PAGE_HINT = 'To allow a local page on another port, name it in CORS_ORIGINS, port included (http://localhost:5173).';
+
+/** The local pages that the operator named, port included. None when clients authenticate. */
+export function namedLocalOrigins(config: { authEnabled: boolean; corsOrigins?: string | string[] }): string[] {
+  return config.authEnabled ? [] : withoutLocalWildcards(config.corsOrigins).filter(isLocalPattern);
+}
+
+/** A page that this server served itself on the machine: its own dashboard or mobile page, whatever the allow-list. */
+export function isOwnLocalPage(origin: string, hostHeader: string | undefined): boolean {
+  if (!hostHeader || (origin !== `http://${hostHeader}` && origin !== `https://${hostHeader}`)) return false;
+  return isLocalPattern(origin);
+}
+
 /** True for loopback binds where network exposure is not a concern. */
 export function isLoopbackHost(hostname: string): boolean {
   const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');

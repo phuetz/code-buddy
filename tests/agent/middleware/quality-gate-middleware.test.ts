@@ -257,14 +257,15 @@ describe('quality gate consumes context.changedFiles (V3)', () => {
     expect(gates.map(g => g.id)).toContain('code-guardian');
   });
 
-  it('falls back to the legacy text scrape when changedFiles is empty', () => {
+  it('scrapes the text only when nobody listed the changed files: an empty list is an answer', () => {
     const mw = new QualityGateMiddleware();
-    const ctx = makeContext({
-      changedFiles: [],
-      history: [toolResultEntry('wrote `src/legacy.ts`')],
-    });
-    const files = (mw as unknown as { extractChangedFiles(c: MiddlewareContext): string[] }).extractChangedFiles(ctx);
-    expect(files).toContain('src/legacy.ts');
+    const extract = (listed: Partial<MiddlewareContext>) =>
+      (mw as unknown as { extractChangedFiles(c: MiddlewareContext): string[] }).extractChangedFiles(
+        makeContext({ ...listed, history: [toolResultEntry('wrote `src/legacy.ts`')] }));
+    expect(extract({})).toContain('src/legacy.ts');
+    expect(extract({ changedFiles: [] })).toEqual([]);
+    // The files of an earlier request were reviewed then.
+    expect(extract({ changedFiles: ['src/before.ts'], turnChangedFiles: [] })).toEqual([]);
   });
 });
 

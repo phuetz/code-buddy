@@ -21,6 +21,13 @@ pub struct RelOut {
     pub reason: Option<String>,
 }
 
+/// JSON-RPC `recallHybrid` body. `semantic: false` means keyword degradation.
+#[derive(Debug, Serialize)]
+pub struct HybridRecallWire {
+    pub semantic: bool,
+    pub results: Vec<RecallResult>,
+}
+
 /// Result shape == TS `CkgRecallResult` (camelCase for the wire).
 #[derive(Debug, Serialize)]
 pub struct RecallResult {
@@ -644,6 +651,12 @@ impl Store {
         )
     }
 
+    /// Confirm that this process can actually produce embeddings, not merely that it was
+    /// compiled with the feature. Loading a model or running inference can still fail.
+    pub fn semantic_recall_available(&mut self) -> bool {
+        self.embed_text("semantic recall capability probe").is_some()
+    }
+
     /// Embed a query/entity. Synthetic (deterministic) takes precedence when opted in so
     /// benches stay hermetic; otherwise ONNX when the feature+model are present.
     fn embed_text(&mut self, text: &str) -> Option<Vec<f32>> {
@@ -795,6 +808,33 @@ impl Store {
                     .map(|e| self.to_result(e, Some(rel), Some(sem as f64)))
             })
             .collect()
+    }
+
+    /// Wire shape for `recallHybrid`: `{ semantic, results }`. A keyword degradation
+    /// sets `semantic` to false so the TypeScript client can fall back to its own hybrid.
+    pub fn recall_hybrid_wire(
+        &mut self,
+        query: &str,
+        limit: usize,
+        types: Option<&[String]>,
+        w_sem: f64,
+        mmr_lambda: f64,
+    ) -> HybridRecallWire {
+        self.load_incremental();
+        let semantic = match self.embed_text(query) {
+            Some(v) if v.iter().any(|x| *x != 0.0) => true,
+            _ => false,
+        };
+        if !semantic {
+            return HybridRecallWire {
+                semantic: false,
+                results: self.recall(query, limit, types),
+            };
+        }
+        HybridRecallWire {
+            semantic: true,
+            results: self.recall_hybrid(query, limit, types, w_sem, mmr_lambda),
+        }
     }
 
     fn rebuild_ann_from_cache(&mut self) {
@@ -957,6 +997,14 @@ impl Store {
 #[cfg(feature = "embeddings")]
 impl Store {
     fn ensure_embedder(&mut self) {
+        // Runtime comparison: the marker string cannot be folded out of the binary.
+        if std::env::var("BUDDY_MEMORY_EMBED_MARKER_PROBE")
+            .ok()
+            .as_deref()
+            == Some(crate::embeddings_build_marker())
+        {
+            return;
+        }
         if self.embed_tried {
             return;
         }

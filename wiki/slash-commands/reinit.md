@@ -22,7 +22,6 @@ Réinitialisation exécutée : AGENTS.md et les fichiers de configuration sont a
 
 Attendu : Reinitialisation de la configuration .codebuddy via analyse Grok
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays/cases/reinit/terminal.txt)
 
 ## Invocation prévue
 

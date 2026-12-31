@@ -1,8 +1,11 @@
+import { directoryLink } from '../setup/platform-fixtures.js';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const qa = await vi.hoisted(async () => {
-  const { join, normalize } = await import('node:path');
-  const root = normalize(join(process.cwd(), '_qa', 'securite-reprise'));
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { mkdtempSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'securite-reprise-'));
   const home = join(root, 'home');
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
@@ -18,6 +21,7 @@ import { checkSecretFileAccess, classifySecretPath, SECRET_SEARCH_EXCLUDE_GLOBS 
 import { JsonQueryTool } from '../../src/tools/json-query-tool.js';
 import { FileSearchTool } from '../../src/tools/file-search-tool.js';
 import { CsvAnalyzeTool } from '../../src/tools/csv-analyze-tool.js';
+import { getWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { ArchiveTool } from '../../src/tools/archive-tool.js';
 import { DocumentTool } from '../../src/tools/document-tool.js';
 import { UnifiedVfsRouter } from '../../src/services/vfs/unified-vfs-router.js';
@@ -37,7 +41,6 @@ const write = (file: string, content: string) => {
 };
 
 beforeAll(() => {
-  fs.rmSync(qa.root, { recursive: true, force: true });
   write(oauth, JSON.stringify({ access_token: fake }));
   write(aws, `key,value\naws,${fake}\n`);
   write(path.join(cb, 'secret.csv'), `key,value\ntoken,${fake}\n`);
@@ -47,7 +50,7 @@ beforeAll(() => {
   write(path.join(cb, 'skill-signing', 'key.pem'), `PRIVATE ${fake}\n`);
   // macOS (APFS) and Windows are case-insensitive: ~/.CodeBuddy already resolves to ~/.codebuddy there.
   const upperCaseHome = path.join(qa.home, '.CodeBuddy');
-  if (process.platform !== 'win32' && !fs.existsSync(upperCaseHome)) fs.symlinkSync(cb, upperCaseHome, 'dir');
+  if (!fs.existsSync(upperCaseHome)) fs.symlinkSync(cb, upperCaseHome, directoryLink);
 });
 
 afterAll(() => {
@@ -63,7 +66,7 @@ describe('reprise des lecteurs autonomes', () => {
     expect(process.env.USERPROFILE).toBe(qa.home);
   });
 
-  it.skipIf(process.platform === 'win32')('résout la variante de casse du dossier Code Buddy vers le même jeton fictif', () => {
+  it('résout la variante de casse du dossier Code Buddy vers le même jeton fictif', () => {
     const variant = fs.statSync(path.join(qa.home, '.CodeBuddy'));
     const original = fs.statSync(cb);
     expect([variant.dev, variant.ino]).toEqual([original.dev, original.ino]);
@@ -95,10 +98,12 @@ describe('reprise des lecteurs autonomes', () => {
   });
 
   it('archive.create refuse un secret direct ou enfoui dans un dossier', async () => {
-    const archive = new ArchiveTool();
-    expect((await archive.create([oauth], { outputPath: path.join(work, 'oauth.zip') })).success).toBe(false);
-    expect((await archive.create([cb], { outputPath: path.join(work, 'home.zip') })).success).toBe(false);
-    expect((await archive.create([path.join(work, 'notes.txt')], { outputPath: path.join(work, 'notes.zip') })).success).toBe(true);
+    await getWorkspaceIsolation().withWorkspaceRootAsync(qa.root, async () => {
+      const archive = new ArchiveTool();
+      expect((await archive.create([oauth], { outputPath: path.join(work, 'oauth.zip') })).success).toBe(false);
+      expect((await archive.create([cb], { outputPath: path.join(work, 'home.zip') })).success).toBe(false);
+      expect((await archive.create([path.join(work, 'notes.txt')], { outputPath: path.join(work, 'notes.zip') })).success).toBe(true);
+    });
   });
 
   it('document refuse un CSV classé secret sous le HOME', async () => {
@@ -110,7 +115,7 @@ describe('reprise des lecteurs autonomes', () => {
   it('workspace_read refuse un .env dans un dépôt configuré', async () => {
     const tool = new WorkspaceReadTool({ workspaceProvider: () => ({
       configPath: path.join(work, 'workspace.json'),
-      repos: [{ name: 'project', path: work }],
+      repos: [{ name: 'project', path: fs.realpathSync.native(work) }], // comme workspace-config
     }) });
     expect((await tool.execute({ repo: 'project', path: '.env' })).success).toBe(false);
     expect((await tool.execute({ repo: 'project', path: 'notes.txt' })).success).toBe(true);
@@ -145,9 +150,10 @@ describe('classification et shell', () => {
     expect(checkSecretFileAccess(file, 'read').secret).toBe(true);
   });
 
-  it.skipIf(process.platform === 'win32')('distingue les deux fichiers Unix /etc/shadow et /etc/passwd sans les lire', () => {
-    expect(classifySecretPath('/etc/shadow').secret).toBe(true);
-    expect(classifySecretPath('/etc/passwd').secret).toBe(false);
+  it('distingue les deux fichiers Unix /etc/shadow et /etc/passwd sans les lire', () => {
+    const platform = process.platform === 'win32' ? 'linux' : process.platform;
+    expect(classifySecretPath('/etc/shadow', '/', { platform }).secret).toBe(true);
+    expect(classifySecretPath('/etc/passwd', '/', { platform }).secret).toBe(false);
   });
 
   it.each([
@@ -170,7 +176,8 @@ describe('classification et shell', () => {
   it('conserve les lectures de configuration publique et la copie de modèle', () => {
     write(path.join(cb, 'settings.json'), '{}');
     expect(findCredentialPathInCommand('cat ~/.codebuddy/settings.json')).toBeNull();
-    expect(findCredentialPathInCommand('cp .env.example .env')).toBeNull();
+    expect(findCredentialPathInCommand('cp .env.example .env')).toBe(process.platform === 'win32' ? '.env' : null);
+    expect(findCredentialPathInCommand('cp .env.example .env', 'win32')).toBe('.env');
     expect(findCredentialPathInCommand('ls ~/.codebuddy')).toBeNull();
   });
 

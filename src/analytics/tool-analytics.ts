@@ -13,9 +13,11 @@
  */
 
 import { EventEmitter } from 'events';
-import fs from 'fs/promises';
 import path from 'path';
 import os from 'os';
+import { readJsonAtomic, readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { withFileLockSync } from '../utils/file-lock.js';
+import { logger } from '../utils/logger.js';
 
 // ============================================================================
 // Types
@@ -71,6 +73,12 @@ export interface ToolAnalyticsSnapshot {
   period: { start: Date; end: Date };
 }
 
+/** Chains seen once are saved too: the next process may see them again. */
+const MAX_SAVED_CHAINS = 500;
+const LOCK_BUSY = 'Tool analytics store busy';
+const LOCK_ATTEMPTS = 50;
+const LOCK_RETRY_MS = 20;
+
 // ============================================================================
 // Tool Analytics Class
 // ============================================================================
@@ -80,6 +88,12 @@ export class ToolAnalytics extends EventEmitter {
   private toolStats: Map<string, ToolStats> = new Map();
   private toolChains: Map<string, ToolChain> = new Map();
   private recentToolSequence: string[] = [];
+  /** Recorded by this instance and not yet written to disk. */
+  private unsaved: ToolExecution[] = [];
+  private unsavedChains: Map<string, ToolChain> = new Map();
+  /** `clear()` was called: the next save replaces the file instead of adding to it. */
+  private discardSaved: boolean = false;
+  private loading: Promise<void> | undefined;
   private maxExecutions: number = 10000;
   private maxChainLength: number = 5;
   private dataDir: string;
@@ -100,6 +114,8 @@ export class ToolAnalytics extends EventEmitter {
     if (this.executions.length > this.maxExecutions) {
       this.executions = this.executions.slice(-this.maxExecutions);
     }
+
+    if (this.persistenceEnabled) this.unsaved.push(execution);
 
     // Update tool stats
     this.updateToolStats(execution);
@@ -179,6 +195,18 @@ export class ToolAnalytics extends EventEmitter {
     }
   }
 
+  /** Count `added.frequency` more occurrences of a chain. */
+  private addChain(chains: Map<string, ToolChain>, added: ToolChain): void {
+    const key = added.tools.join(' -> ');
+    const existing = chains.get(key);
+    if (existing) {
+      existing.frequency += added.frequency;
+      if (added.lastUsed > existing.lastUsed) existing.lastUsed = added.lastUsed;
+    } else {
+      chains.set(key, { ...added, tools: [...added.tools] });
+    }
+  }
+
   /**
    * Update tool chain patterns
    */
@@ -192,22 +220,15 @@ export class ToolAnalytics extends EventEmitter {
 
     // Detect chains of 2-5 tools
     for (let len = 2; len <= Math.min(this.maxChainLength, this.recentToolSequence.length); len++) {
-      const chain = this.recentToolSequence.slice(-len);
-      const chainKey = chain.join(' -> ');
-
-      const existing = this.toolChains.get(chainKey);
-      if (existing) {
-        existing.frequency++;
-        existing.lastUsed = new Date();
-      } else {
-        this.toolChains.set(chainKey, {
-          tools: chain,
-          frequency: 1,
-          successRate: 0,
-          avgDuration: 0,
-          lastUsed: new Date(),
-        });
-      }
+      const seen: ToolChain = {
+        tools: this.recentToolSequence.slice(-len),
+        frequency: 1,
+        successRate: 0,
+        avgDuration: 0,
+        lastUsed: new Date(),
+      };
+      this.addChain(this.toolChains, seen);
+      if (this.persistenceEnabled) this.addChain(this.unsavedChains, seen);
     }
   }
 
@@ -257,9 +278,9 @@ export class ToolAnalytics extends EventEmitter {
   /**
    * Get common tool chains
    */
-  getCommonChains(limit: number = 10): ToolChain[] {
+  getCommonChains(limit: number = 10, minFrequency: number = 2): ToolChain[] {
     return Array.from(this.toolChains.values())
-      .filter(c => c.frequency >= 2)
+      .filter(c => c.frequency >= minFrequency)
       .sort((a, b) => b.frequency - a.frequency)
       .slice(0, limit);
   }
@@ -426,18 +447,48 @@ export class ToolAnalytics extends EventEmitter {
   }
 
   /**
-   * Save analytics to disk
+   * Save analytics to disk. The file is shared by every process of the profile:
+   * only what this instance recorded since its last save is added to it.
    */
   async save(): Promise<void> {
     if (!this.persistenceEnabled) return;
 
-    try {
-      await fs.mkdir(this.dataDir, { recursive: true });
-      const filePath = path.join(this.dataDir, 'tool-analytics.json');
-      await fs.writeFile(filePath, this.exportToJson(), 'utf-8');
-      this.emit('analytics:saved', filePath);
-    } catch (error) {
-      this.emit('error', error);
+    const filePath = this.filePath();
+    for (let attempt = 1; ; attempt++) {
+      try {
+        withFileLockSync(
+          filePath,
+          () => {
+            this.rebase(
+              this.discardSaved ? undefined : readJsonAtomicSync<unknown>(filePath, undefined),
+            );
+            writeJsonAtomicSync(filePath, {
+              snapshot: this.getSnapshot(),
+              toolStats: this.getAllToolStats(),
+              toolChains: this.getCommonChains(MAX_SAVED_CHAINS, 1),
+              exportedAt: new Date().toISOString(),
+            });
+            this.unsaved = [];
+            this.unsavedChains.clear();
+            this.discardSaved = false;
+          },
+          LOCK_BUSY,
+        );
+        this.emit('analytics:saved', filePath);
+        return;
+      } catch (error) {
+        const busy = error instanceof Error && error.message === LOCK_BUSY;
+        if (busy && attempt < LOCK_ATTEMPTS) {
+          await new Promise(resolve => setTimeout(resolve, LOCK_RETRY_MS));
+          continue;
+        }
+        logger.warn('Tool analytics not saved', {
+          path: filePath,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (this.listenerCount('error') > 0) this.emit('error', error);
+        return;
+      }
     }
   }
 
@@ -447,36 +498,50 @@ export class ToolAnalytics extends EventEmitter {
   async load(): Promise<void> {
     if (!this.persistenceEnabled) return;
 
-    try {
-      const filePath = path.join(this.dataDir, 'tool-analytics.json');
-      const content = await fs.readFile(filePath, 'utf-8');
-      const data = JSON.parse(content);
+    const filePath = this.filePath();
+    const data = await readJsonAtomic<unknown>(filePath, undefined);
+    if (data === undefined) {
+      // No file yet, or an unreadable one (already warned): start fresh.
+      this.emit('analytics:load_failed', new Error(`No tool analytics at ${filePath}`));
+      return;
+    }
+    if (this.discardSaved) return;
+    this.rebase(data);
+    this.emit('analytics:loaded', filePath);
+  }
 
-      // Restore tool stats
-      if (data.toolStats && Array.isArray(data.toolStats)) {
-        for (const stat of data.toolStats) {
-          this.toolStats.set(stat.toolName, {
-            ...stat,
-            lastUsed: new Date(stat.lastUsed),
-          });
-        }
+  /** Resolves once the saved analytics have been read; await it before reporting. */
+  ready(): Promise<void> {
+    this.loading ??= this.load().catch((error: unknown) => {
+      logger.warn('Tool analytics not loaded', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    return this.loading;
+  }
+
+  private filePath(): string {
+    return path.join(this.dataDir, 'tool-analytics.json');
+  }
+
+  /** State = the saved file, plus what this instance has not written yet. */
+  private rebase(saved: unknown): void {
+    const data = (saved ?? {}) as { toolStats?: unknown; toolChains?: unknown };
+    this.toolStats.clear();
+    this.toolChains.clear();
+    if (Array.isArray(data.toolStats)) {
+      for (const stat of data.toolStats as ToolStats[]) {
+        this.toolStats.set(stat.toolName, { ...stat, lastUsed: new Date(stat.lastUsed) });
       }
-
-      // Restore tool chains
-      if (data.toolChains && Array.isArray(data.toolChains)) {
-        for (const chain of data.toolChains) {
-          const key = chain.tools.join(' -> ');
-          this.toolChains.set(key, {
-            ...chain,
-            lastUsed: new Date(chain.lastUsed),
-          });
-        }
+    }
+    if (Array.isArray(data.toolChains)) {
+      for (const chain of data.toolChains as ToolChain[]) {
+        this.addChain(this.toolChains, { ...chain, lastUsed: new Date(chain.lastUsed) });
       }
-
-      this.emit('analytics:loaded', filePath);
-    } catch (error) {
-      // File doesn't exist or is invalid, start fresh
-      this.emit('analytics:load_failed', error);
+    }
+    for (const execution of this.unsaved) this.updateToolStats(execution);
+    for (const chain of this.unsavedChains.values()) {
+      this.addChain(this.toolChains, chain);
     }
   }
 
@@ -488,6 +553,9 @@ export class ToolAnalytics extends EventEmitter {
     this.toolStats.clear();
     this.toolChains.clear();
     this.recentToolSequence = [];
+    this.unsaved = [];
+    this.unsavedChains.clear();
+    this.discardSaved = true;
     this.emit('analytics:cleared');
   }
 
@@ -519,10 +587,8 @@ let instance: ToolAnalytics | null = null;
 export function getToolAnalytics(): ToolAnalytics {
   if (!instance) {
     instance = new ToolAnalytics();
-    // Load persisted data asynchronously
-    instance.load().catch(() => {
-      // Ignore load errors, start fresh
-    });
+    // Start reading the saved file; readers await ready().
+    void instance.ready();
   }
   return instance;
 }

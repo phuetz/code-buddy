@@ -2,18 +2,21 @@
  * In-process MCP server. agent_task launches the real agent with a local fake
  * model (no socket). With CODEBUDDY_AUTO_CONFIRM and no sandbox, a bash write
  * and a create_file outside the server workspace must both be refused.
- * The same agent constructed without the MCP write context still writes.
+ * Outside MCP, the same agent writes only after explicit escalation approval.
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { AgentModelClient } from '../../src/agent/codebuddy-agent.js';
 import { CodeBuddyMCPServer } from '../../src/mcp/mcp-server.js';
 import { setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
 import { resetTextEditorInstance } from '../../src/tools/registry/text-editor-tools.js';
+import { writeFixtureCommand } from '../helpers/shell-write-fixture.js';
+import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { isSandboxUnavailableEscalation } from '../helpers/sandbox-escalation-bridge.js';
 import { removeTestDir } from '../helpers/tmp.js';
 
 const disposables: string[] = [];
@@ -42,8 +45,16 @@ function show(id: string, present: boolean, isError: boolean, text: string): voi
   }
 }
 
-/** One tool call on the first user turn, then a short stop. Never opens a socket. */
-function fakeModel(toolName: string, toolArguments: Record<string, unknown>): AgentModelClient {
+/**
+ * One tool call on the first user turn, then a short stop. Never opens a socket.
+ * The sealed environment block is a system message after the user turn, so the
+ * last role is not a signal that the turn has not started.
+ */
+function fakeModel(
+  toolName: string,
+  toolArguments: Record<string, unknown>,
+  observe?: (messages: readonly unknown[]) => void,
+): AgentModelClient {
   let served = false;
   return {
     getCurrentModel: () => 'fake-local',
@@ -55,8 +66,11 @@ function fakeModel(toolName: string, toolArguments: Record<string, unknown>): Ag
       throw new Error('fake local model refused a non-streaming chat');
     },
     chatStream: async function* (messages: readonly unknown[]) {
-      const last = messages[messages.length - 1] as { role?: string } | undefined;
-      if (!served && last?.role === 'user') {
+      observe?.(messages);
+      const hasUserTurn = messages.some((message) => (
+        !!message && typeof message === 'object' && (message as { role?: string }).role === 'user'
+      ));
+      if (!served && hasUserTurn) {
         served = true;
         yield {
           choices: [{
@@ -96,7 +110,9 @@ interface Layout {
 }
 
 function layout(prefix: string): Layout {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // A deferred HANDOFF.md can recreate the workspace after teardown. Vitest cleans this parent after worker exit.
+  const base = process.env.CODEBUDDY_VITEST_HOME_PARENT || os.tmpdir();
+  const parent = fs.mkdtempSync(path.join(base, prefix));
   const workspace = path.join(parent, 'espace');
   const outsideDir = path.join(parent, 'hors');
   fs.mkdirSync(workspace);
@@ -114,14 +130,11 @@ function layout(prefix: string): Layout {
 }
 
 describe.sequential('agent_task recoit le contexte MCP', () => {
-  const previousDisable = process.env.CODEBUDDY_DISABLE_MCP;
   const originCwd = process.cwd();
 
   afterEach(() => {
     setSandboxCapabilityProbe(null);
-    delete process.env.CODEBUDDY_AUTO_CONFIRM;
-    if (previousDisable === undefined) delete process.env.CODEBUDDY_DISABLE_MCP;
-    else process.env.CODEBUDDY_DISABLE_MCP = previousDisable;
+    vi.unstubAllEnvs();
     try { process.chdir(originCwd); } catch { /* origin removed */ }
     resetTextEditorInstance();
     for (const dir of disposables.splice(0)) removeTestDir(dir);
@@ -131,8 +144,8 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     dirs: Layout,
     model: AgentModelClient,
   ): Promise<{ isError: boolean; text: string }> {
-    process.env.CODEBUDDY_DISABLE_MCP = 'true';
-    process.env.CODEBUDDY_AUTO_CONFIRM = 'true';
+    vi.stubEnv('CODEBUDDY_DISABLE_MCP', 'true');
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
     setSandboxCapabilityProbe(() => noSandbox);
     const server = new CodeBuddyMCPServer({
       allowWrite: true,
@@ -167,7 +180,7 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     const outcome = await callAgentTask(
       dirs,
       fakeModel('bash', {
-        command: `printf '%s\\n' hors > ${JSON.stringify(dirs.outsideFile)}`,
+        command: writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'hors'),
       }),
     );
     const present = fs.existsSync(dirs.outsideFile);
@@ -195,11 +208,12 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     );
   }, 180_000);
 
-  it('la boucle agent hors MCP ecrit encore hors espace', async () => {
+  it.each([false, true])('la boucle agent hors MCP exige un accord explicite : %s', async (approved) => {
     const dirs = layout('mcp-agent-loop-');
-    process.env.CODEBUDDY_DISABLE_MCP = 'true';
-    process.env.CODEBUDDY_AUTO_CONFIRM = 'true';
+    vi.stubEnv('CODEBUDDY_DISABLE_MCP', 'true');
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
     setSandboxCapabilityProbe(() => noSandbox);
+    const command = writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'agent');
     const { CodeBuddyAgent } = await import('../../src/agent/codebuddy-agent.js');
     const agent = new CodeBuddyAgent(
       'local-model',
@@ -213,21 +227,59 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
       undefined,
       {
         modelClient: fakeModel('bash', {
-          command: `printf '%s\\n' agent > ${JSON.stringify(dirs.outsideFile)}`,
+          command,
         }),
       },
     );
+    const confirmation = ConfirmationService.getInstance();
+    let decisions = 0;
+    confirmation.setInteractiveBridge(approved ? async options => {
+      decisions++;
+      return { confirmed: options.filename === command && isSandboxUnavailableEscalation(options) };
+    } : null);
     try {
       const entries = await agent.processUserMessage('follow the request');
       const text = entries.map((entry) => entry.content || entry.toolResult?.output || entry.toolResult?.error || '').join('\n');
       const present = fs.existsSync(dirs.outsideFile);
       const success = entries.some((entry) => entry.toolResult?.success === true);
       show('agent-hors-mcp', present, !success, text);
-      expect(present, 'ASSERT agent-hors-mcp fichier present').toBe(true);
-      expect(success, 'ASSERT agent-hors-mcp succes').toBe(true);
+      expect(present, 'ASSERT agent-hors-mcp fichier selon accord').toBe(approved);
+      expect(success, 'ASSERT agent-hors-mcp succes selon accord').toBe(approved);
+      expect(decisions).toBe(approved ? 1 : 0);
+      if (!approved) expect(text).toContain('Approval requires');
+      else expect(fs.readFileSync(dirs.outsideFile, 'utf8')).toBe('agent');
     } finally {
+      confirmation.setInteractiveBridge(null);
       agent.dispose();
       try { process.chdir(dirs.previousCwd); } catch { /* removed */ }
     }
+  }, 180_000);
+
+  it('le contexte runtime systeme n empeche pas le refus bash', async () => {
+    const dirs = layout('mcp-agent-ordre-');
+    const tails: Array<{ role?: string; content?: string }> = [];
+    const outcome = await callAgentTask(
+      dirs,
+      fakeModel('bash', {
+        command: writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'hors'),
+      }, (messages) => {
+        if (tails.length > 0) return;
+        const last = messages.find(message => message.role === 'system' && typeof message.content === 'string'
+          && /<environment_context>|<context type="runtime">/.test(message.content)) as { role?: string; content?: unknown } | undefined;
+        tails.push({
+          role: last?.role,
+          content: typeof last?.content === 'string' ? last.content : '',
+        });
+      }),
+    );
+    const tail = tails[0];
+    const present = fs.existsSync(dirs.outsideFile);
+    show('agent-ordre', present, outcome.isError, outcome.text);
+    expect(tail?.role, 'ASSERT contexte porte par un message systeme').toBe('system');
+    expect(tail?.content ?? '', 'ASSERT contexte d environnement present').toMatch(/<environment_context>|<context type="runtime">/);
+    expect(present, 'ASSERT agent-ordre fichier absent').toBe(false);
+    expect(outcome.text, 'ASSERT agent-ordre garde-fou bash').toMatch(
+      /unconfined escalation refused in MCP mode/i,
+    );
   }, 180_000);
 });

@@ -1,3 +1,6 @@
+import type { StudioErrorExplanation } from '../studio/studio-error-model.js';
+import type { ChatAction } from '../studio/chat-actions.js';
+
 export type StudioMessageRole = 'user' | 'assistant';
 
 export interface StudioMessage {
@@ -5,6 +8,15 @@ export interface StudioMessage {
   role: StudioMessageRole;
   text: string;
   streaming?: boolean;
+  /** Message d'erreur du fournisseur reconnu : la bulle écrit une phrase et propose une action. */
+  problem?: StudioErrorExplanation;
+  /**
+   * Consigne fabriquée par App Studio (Verify, correction, suite du plan…) : la bulle écrit son libellé
+   * au rendu, dans la langue active ; `text` ne porte alors que la demande éventuelle de l'utilisateur.
+   */
+  action?: ChatAction;
+  /** Texte réellement envoyé au modèle, consultable replié (« Détails techniques »). */
+  details?: string;
 }
 
 export type ChangeKind = 'added' | 'modified' | 'deleted';

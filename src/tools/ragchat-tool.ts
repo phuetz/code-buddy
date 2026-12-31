@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 import { z } from 'zod';
 import { RAGCHAT_TOOL_DEF } from '../codebuddy/ragchat-tool-defs.js';
 import type { ToolResult } from '../types/index.js';
@@ -55,7 +56,7 @@ export class RagChatTool implements ITool {
       url.searchParams.set('take', String(args.limit));
     }
     try {
-      const response = await fetch(url, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      const response = await modelFetch(url, { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
         redirect: 'manual', signal: AbortSignal.timeout(10000) });
       if (!response.ok) {
         await response.body?.cancel();

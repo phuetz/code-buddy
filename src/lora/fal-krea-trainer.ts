@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Cloud Krea 2 LoRA training via fal.ai queue API.
  * Endpoint: fal-ai/krea-2-trainer · ~$0.003/step (min 100 steps charged).
@@ -24,7 +25,7 @@ export async function uploadFileToFal(
   const fetchFn = options?.fetch ?? fetch;
   const buf = await fs.readFile(filePath);
   const fileName = path.basename(filePath);
-  const res = await fetchFn(FAL_UPLOAD, {
+  const res = await guardedModelFetch(fetchFn)(FAL_UPLOAD, {
     method: 'POST',
     headers: {
       Authorization: `Key ${apiKey}`,
@@ -59,7 +60,7 @@ export async function submitKrea2Train(
   const apiKey = options?.apiKey ?? resolveFalKey();
   if (!apiKey) throw new Error('FAL_KEY is required for cloud LoRA training');
   const fetchFn = options?.fetch ?? fetch;
-  const res = await fetchFn(`${FAL_QUEUE}/${FAL_ENDPOINT}`, {
+  const res = await guardedModelFetch(fetchFn)(`${FAL_QUEUE}/${FAL_ENDPOINT}`, {
     method: 'POST',
     headers: {
       Authorization: `Key ${apiKey}`,
@@ -107,7 +108,7 @@ export async function pollKrea2Train(
 
   while (Date.now() - started < timeoutMs) {
     if (options?.signal?.aborted) throw new Error('aborted');
-    const st = await fetchFn(`${statusUrl}?logs=0`, {
+    const st = await guardedModelFetch(fetchFn)(`${statusUrl}?logs=0`, {
       headers: { Authorization: `Key ${apiKey}` },
       signal: options?.signal,
     });
@@ -119,7 +120,7 @@ export async function pollKrea2Train(
     const status = body.status ?? 'UNKNOWN';
     options?.onStatus?.(status);
     if (status === 'COMPLETED') {
-      const res = await fetchFn(resultUrl, {
+      const res = await guardedModelFetch(fetchFn)(resultUrl, {
         headers: { Authorization: `Key ${apiKey}` },
         signal: options?.signal,
       });
@@ -146,7 +147,7 @@ export async function downloadToFile(
   options?: { fetch?: typeof fetch; signal?: AbortSignal },
 ): Promise<void> {
   const fetchFn = options?.fetch ?? fetch;
-  const res = await fetchFn(url, { signal: options?.signal });
+  const res = await guardedModelFetch(fetchFn)(url, { signal: options?.signal });
   if (!res.ok) throw new Error(`download failed HTTP ${res.status} for ${url}`);
   const buf = Buffer.from(await res.arrayBuffer());
   await fs.mkdir(path.dirname(destPath), { recursive: true });

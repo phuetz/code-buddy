@@ -1,6 +1,6 @@
 # Self-evolution notes
 
-Code Buddy can read its own documented evolution without calling a provider or inspecting an arbitrary project. The source is the project’s `CHANGELOG.md`, parsed into dated notes containing concise facts, environment variables, commands, and activation state.
+Code Buddy reads the `CHANGELOG.md` shipped with the running version, even when the working directory belongs to another project. It parses notes containing concise facts, environment variables, commands, and activation state. Reading the packaged notes requires only the distribution file.
 
 ## CLI
 
@@ -10,7 +10,7 @@ buddy changelog --self --since 2026-09-02 --subject voice --limit 3
 buddy self evolution --json
 ```
 
-Both commands use the same Markdown presenter. JSON contains `kind: "self_evolution"` and the structured notes. The cache is written only to `.codebuddy/self-model/evolution.json` in the project configuration directory; a changed source file invalidates it. A missing or unreadable cache never prevents a read-only parse.
+Both commands use the same Markdown presenter. JSON contains `kind: "self_evolution"`, the packaged changelog path in `source`, and the structured notes. With `--since`, the start date is inclusive and only dated notes are eligible. Without the filter, undated notes remain eligible and sort after dated notes.
 
 ## Lisa
 
@@ -31,4 +31,4 @@ The source is local and best-effort. It does not use paid APIs, network probes, 
 
 ## Tool
 
-The read-only `self_evolution` tool accepts `since`, `subject`, and `limit`. It is exposed to the model and dispatched in interactive chat, but it is deliberately not marked `fleetSafe`.
+The read-only `self_evolution` tool accepts `since`, `subject`, and `limit`. Its output identifies the packaged changelog. It is exposed to the model and dispatched in interactive chat and keeps its existing fleet policy.

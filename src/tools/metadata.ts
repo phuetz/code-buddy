@@ -1,17 +1,22 @@
 import type { ToolMetadata, ToolCategory } from './types.js';
+import { TOOL_ALIASES } from './registry/tool-alias-map.js';
 
 /**
  * Default tool metadata for all built-in tools
  */
 export const TOOL_METADATA: ToolMetadata[] = [
-  { name: 'a2a_call', effect: 'emission', category: 'web', keywords: ['a2a', 'peer', 'hermes', 'openclaw', 'delegate'], priority: 6, fleetSafe: false, description: 'Send a task to a configured remote A2A peer; remote execution can have effects and requires permission.' },
-  { name: 'resource_catalog', effect: 'read', category: 'system', keywords: ['resource', 'catalog', 'network', 'fleet', 'ragchat', 'available', 'ressources', 'réseau'], priority: 7, fleetSafe: false, description: 'Read explicit resource declarations and select fresh permitted resources; no probes or dispatch.' },
-  { name: 'ragchat_search', effect: 'read', category: 'web',
+  { name: 'a2a_call',
+    when: { fr: 'Déléguer par protocole interagents', en: 'Contact a remote A2A agent' }, effect: 'emission', category: 'web', keywords: ['a2a', 'peer', 'hermes', 'openclaw', 'delegate'], priority: 6, fleetSafe: false, description: 'Send a task to a configured remote A2A peer; remote execution can have effects and requires permission.' },
+  { name: 'resource_catalog',
+    when: { fr: 'Inventorier les ressources réseau déclarées', en: 'Discover configured network resources' }, effect: 'read', category: 'system', keywords: ['resource', 'catalog', 'network', 'fleet', 'ragchat', 'available', 'ressources', 'réseau'], priority: 7, fleetSafe: false, description: 'Read explicit resource declarations and select fresh permitted resources; no probes or dispatch.' },
+  { name: 'ragchat_search',
+    when: { fr: 'Interroger un corpus documentaire avec citations paginées', en: 'Query indexed manuals with page citations' }, effect: 'read', category: 'web',
     keywords: ['ragchat', 'pdf', 'corpus', 'citations', 'pages', 'ocr', 'recherche documentaire'],
     priority: 7, description: 'Search configured authenticated RagChat PDF profiles with exact page citations; read-only.', fleetSafe: false },
   // File reading
   {
     name: 'view_file',
+    when: { fr: 'Voir le contenu du fichier', en: 'View file contents' },
     effect: 'read',
     category: 'file_read',
     keywords: ['view', 'read', 'show', 'display', 'content', 'file', 'open', 'look', 'see', 'check', 'list', 'directory', 'ls', 'cat'],
@@ -21,6 +26,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'read_file',
+    when: { fr: 'Lire des lignes précises', en: 'Read a range of lines' },
     effect: 'read',
     category: 'file_read',
     keywords: ['read', 'view', 'show', 'display', 'content', 'file', 'hermes'],
@@ -32,6 +38,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // File writing
   {
     name: 'create_file',
+    when: { fr: 'Créer un nouveau fichier', en: 'Create a new file' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['create', 'new', 'write', 'generate', 'make', 'add', 'initialize', 'init', 'touch'],
@@ -40,6 +47,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'write_file',
+    when: { fr: 'Écrire un fichier entier', en: 'Write a whole file' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['write', 'create', 'new', 'file', 'content', 'hermes'],
@@ -48,6 +56,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'str_replace_editor',
+    when: { fr: 'Modifier ou remplacer du texte ciblé', en: 'Replace matching text in file' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['edit', 'modify', 'change', 'update', 'replace', 'fix', 'refactor', 'alter', 'patch'],
@@ -56,6 +65,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'patch',
+    when: { fr: 'Appliquer une correction textuelle', en: 'Replace text in file' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['patch', 'edit', 'replace', 'modify', 'file', 'text', 'hermes'],
@@ -64,6 +74,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'edit_file',
+    when: { fr: 'Réécrire rapidement un fichier', en: 'Apply fast edits' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['edit', 'modify', 'change', 'update', 'fast', 'morph', 'apply', 'bulk'],
@@ -72,6 +83,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'multi_edit',
+    when: { fr: 'Grouper plusieurs modifications atomiques', en: 'Batch related replacements' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['multi', 'edit', 'replace', 'batch', 'atomic', 'refactor', 'multiple', 'edits', 'rename'],
@@ -80,9 +92,10 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'apply_patch',
+    when: { fr: 'Appliquer un correctif unifié', en: 'Apply a unified diff' },
     effect: 'reversible',
     category: 'file_write',
-    keywords: ['patch', 'diff', 'apply', 'unified', 'edit', 'update', 'add', 'delete', 'file', 'diff-first'],
+    keywords: ['patch', 'diff', 'apply', 'unified', 'edit', 'update', 'add', 'delete', 'supprimer', 'file', 'diff-first'],
     priority: 8,
     description: 'Apply a diff-first patch to add/update/delete files (required by WritePolicy strict mode)'
   },
@@ -90,6 +103,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Self-model — the robot's own components/bricks
   {
     name: 'self_describe',
+    when: { fr: 'Découvrir tes capacités, limites et fonctions disponibles, activées ou éteintes, comment les activer, ce que tu sais faire', en: 'Discover your capabilities, limits and unused features, what you can do and how to enable disabled options' },
     effect: 'read',
     category: 'file_read',
     keywords: ['self', 'describe', 'components', 'composants', 'briques', 'bricks', 'architecture', 'de quoi es-tu fait', 'de quoi es-tu compose', 'qui es-tu', 'capabilities', 'capacites', 'capteur', 'capteurs', 'sensors', 'modules', 'buddy-sense', 'buddy-vision', 'buddy-memory', 'introspection', 'auto inspection', 'etudie', 'examine', 'inspecte', 'propre code', 'ton code', 'fonctionne', 'fonctionnes', 'fonctionnement', 'limites', 'version', 'conscient', 'consciente', 'conscience', 'consciousness', 'modele de soi', 'theme', 'parametres', 'parametrage', 'settings', 'configuration'],
@@ -99,6 +113,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'self_evolution',
+    when: { fr: 'Évaluer les progrès de ton auto-amélioration', en: 'Inspect self improvement progress' },
     effect: 'read',
     category: 'file_read',
     keywords: ['self', 'evolution', 'evolutions', 'changement', 'changements', 'recent', 'récemment', 'release', 'changelog', 'notes de version', 'version', 'appris', 'learned', 'voice', 'voix', 'memory', 'mémoire', 'companion', 'fiabilité', 'reliability'],
@@ -109,6 +124,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Directory listing
   {
     name: 'list_directory',
+    when: { fr: 'Lister les fichiers et sous-dossiers du répertoire', en: 'List directory contents' },
     effect: 'read',
     category: 'file_read',
     keywords: ['list', 'directory', 'files', 'ls', 'folder', 'contents', 'dir', 'entries'],
@@ -120,6 +136,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // File search
   {
     name: 'search',
+    when: { fr: 'Chercher du texte dans le projet', en: 'Search project text' },
     effect: 'read',
     category: 'file_search',
     keywords: ['search', 'find', 'locate', 'grep', 'look for', 'where', 'which', 'query', 'pattern', 'regex'],
@@ -129,6 +146,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'search_files',
+    when: { fr: 'Retrouver des fichiers par motif', en: 'Find files matching patterns' },
     effect: 'read',
     category: 'file_search',
     keywords: ['search', 'files', 'grep', 'find', 'pattern', 'text', 'hermes'],
@@ -138,6 +156,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'find_symbols',
+    when: { fr: 'Trouver une classe, fonction ou symbole', en: 'Locate named symbols' },
     effect: 'read',
     category: 'file_search',
     keywords: ['symbols', 'functions', 'classes', 'definitions', 'code', 'index', 'semantic'],
@@ -147,6 +166,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'find_references',
+    when: { fr: 'Recenser les appelants et usages avant modification', en: 'Find callers affected by a change' },
     effect: 'read',
     category: 'file_search',
     keywords: ['references', 'usages', 'where used', 'callers', 'semantic'],
@@ -156,6 +176,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'find_definition',
+    when: { fr: 'Localiser une déclaration', en: 'Locate a declaration' },
     effect: 'read',
     category: 'file_search',
     keywords: ['definition', 'go to definition', 'declaration', 'symbol'],
@@ -165,6 +186,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'search_multi',
+    when: { fr: 'Chercher plusieurs expressions', en: 'Search multiple patterns' },
     effect: 'read',
     category: 'file_search',
     keywords: ['multi', 'search', 'batch', 'parallel', 'patterns', 'queries'],
@@ -174,6 +196,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'workspace_search',
+    when: { fr: 'Rechercher dans plusieurs dépôts', en: 'Search across repositories' },
     effect: 'read',
     category: 'file_search',
     keywords: ['workspace', 'multi-repo', 'repository', 'ecosystem', 'search', 'grep'],
@@ -183,6 +206,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'workspace_read',
+    when: { fr: 'Lire dans un autre dépôt', en: 'Read across repositories' },
     effect: 'read',
     category: 'file_read',
     keywords: ['workspace', 'multi-repo', 'repository', 'ecosystem', 'read', 'file'],
@@ -194,6 +218,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // System operations
   {
     name: 'bash',
+    when: { fr: 'Exécuter une commande shell', en: 'Run a shell command' },
     effect: 'emission',
     category: 'system',
     keywords: ['bash', 'terminal', 'command', 'run', 'execute', 'shell', 'npm', 'yarn', 'pip', 'install', 'build', 'test', 'compile'],
@@ -202,6 +227,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'terminal',
+    when: { fr: 'Lancer une commande terminal', en: 'Execute a terminal command' },
     effect: 'emission',
     category: 'system',
     keywords: ['terminal', 'bash', 'shell', 'command', 'execute', 'run', 'hermes'],
@@ -210,6 +236,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'interactive_shell',
+    when: { fr: 'Piloter un terminal interactif', en: 'Control an interactive shell' },
     effect: 'emission',
     category: 'system',
     keywords: [
@@ -222,6 +249,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'process',
+    when: { fr: 'Suivre des processus en arrière-plan', en: 'Monitor background processes' },
     effect: 'emission',
     category: 'system',
     keywords: ['process', 'spawn', 'kill', 'list', 'logs', 'pid', 'monitor'],
@@ -231,6 +259,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'app_server',
+    when: { fr: 'Gérer un serveur applicatif', en: 'Manage an application server' },
     effect: 'emission',
     category: 'system',
     keywords: ['dev server', 'app server', 'localhost', 'preview', 'test app', 'serve', 'npm run dev', 'vite', 'test ui'],
@@ -239,14 +268,16 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'js_repl',
+    when: { fr: 'Évaluer du Javascript interactif', en: 'Evaluate JavaScript snippets' },
     effect: 'emission',
     category: 'system',
     keywords: ['javascript', 'repl', 'eval', 'node', 'snippet', 'runtime'],
     priority: 5,
-    description: 'Execute JavaScript snippets in a controlled runtime'
+    description: 'Execute JavaScript snippets in the host process (approval required)'
   },
   {
     name: 'execute_code',
+    when: { fr: 'Exécuter un extrait de programme', en: 'Run a code snippet' },
     effect: 'emission',
     category: 'system',
     keywords: ['execute_code', 'hermes', 'code', 'script', 'runtime', 'subprocess', 'artifact', 'run'],
@@ -255,6 +286,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'code_exec',
+    when: { fr: 'Enchaîner des outils par programme', en: 'Compose tool calls programmatically' },
     effect: 'emission',
     category: 'utility',
     keywords: ['code_exec', 'code mode', 'javascript', 'orchestration', 'tool bridge', 'responses lite', 'exec'],
@@ -265,6 +297,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Git operations
   {
     name: 'git',
+    when: { fr: 'Examiner branches, changements et commits', en: 'Inspect branches, changes and commits' },
     effect: 'emission',
     category: 'git',
     keywords: ['git', 'commit', 'push', 'pull', 'branch', 'merge', 'diff', 'status', 'checkout', 'stash', 'version', 'control'],
@@ -275,6 +308,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Docker operations
   {
     name: 'docker',
+    when: { fr: 'Gérer images et conteneurs Docker', en: 'Manage Docker containers' },
     effect: 'emission',
     category: 'system',
     keywords: ['docker', 'container', 'image', 'build', 'run', 'stop', 'logs', 'exec', 'compose', 'pull', 'push', 'prune', 'volume', 'network', 'dockerfile'],
@@ -285,6 +319,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Kubernetes operations
   {
     name: 'kubernetes',
+    when: { fr: 'Examiner pods et déploiements Kubernetes', en: 'Inspect pods and deployments' },
     effect: 'emission',
     category: 'system',
     keywords: ['kubernetes', 'k8s', 'kubectl', 'pod', 'deployment', 'service', 'namespace', 'cluster', 'node', 'scale', 'rollout', 'configmap', 'secret', 'ingress', 'helm'],
@@ -295,6 +330,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Web operations
   {
     name: 'web_search',
+    when: { fr: 'Chercher des informations récentes sur internet', en: 'Find recent information online' },
     effect: 'emission',
     category: 'web',
     keywords: ['search', 'google', 'web', 'internet', 'online', 'latest', 'news', 'documentation', 'docs', 'how to', 'info', 'find', 'lookup'],
@@ -304,6 +340,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'community_search',
+    when: { fr: 'Chercher des retours communautaires', en: 'Find community discussions' },
     effect: 'emission',
     category: 'web',
     keywords: ['reddit', 'hacker news', 'community', 'discussion', 'people', 'opinion',
@@ -315,6 +352,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'weather',
+    when: { fr: 'Prévoir météo, pluie et températures', en: 'Check forecasts and temperature' },
     effect: 'emission',
     category: 'web',
     keywords: ['weather', 'météo', 'meteo', 'forecast', 'prévisions', 'previsions', 'température', 'temperature', 'pluie', 'neige', 'vent'],
@@ -325,6 +363,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'stock_quote',
+    when: { fr: 'Consulter le cours des actions', en: 'Check stock quotes' },
     effect: 'emission',
     category: 'web',
     keywords: ['stock', 'bourse', 'cours', 'action', 'quote', 'ticker', 'market', 'index', 'indice', 'nasdaq', 'cac', 'cac 40', 'cotation', 'action en bourse', 'valeur boursière'],
@@ -335,6 +374,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'design_system',
+    when: { fr: 'Définir les styles visuels', en: 'Define interface styles' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['design', 'design system', 'ui', 'brand', 'branding', 'style', 'theme', 'spotify', 'apple', 'brutalism', 'interface', 'landing', 'esthétique', 'charte', 'palette', 'typographie'],
@@ -345,6 +385,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'figma_import',
+    when: { fr: 'Importer une maquette Figma', en: 'Import a Figma design' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['figma', 'import', 'design', 'screen', 'frame', 'ui', 'react', 'maquette', 'composant'],
@@ -354,6 +395,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'csv_analyze',
+    when: { fr: 'Analyser les colonnes et statistiques CSV', en: 'Analyze tabular statistics' },
     effect: 'read',
     category: 'utility',
     keywords: ['csv', 'table', 'tabular', 'columns', 'colonnes', 'numeric', 'stats', 'statistiques', 'preview', 'data', 'analyze', 'analyse', 'spreadsheet'],
@@ -364,6 +406,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'deep_research',
+    when: { fr: 'Croiser des sources pour une synthèse documentée', en: 'Research multiple sources for a cited report' },
     effect: 'emission',
     category: 'web',
     keywords: [
@@ -377,6 +420,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'paper_qa',
+    when: { fr: 'Interroger des publications et articles scientifiques', en: 'Ask about scientific papers' },
     effect: 'read',
     category: 'web',
     keywords: [
@@ -389,6 +433,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'meeting_notes',
+    when: { fr: 'Résumer une réunion enregistrée, décisions et actions', en: 'Summarize meeting recordings and action items' },
     effect: 'reversible',
     category: 'document',
     keywords: [
@@ -401,6 +446,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'comfy_recipe',
+    when: { fr: 'Préparer un workflow ComfyUI', en: 'Prepare a ComfyUI recipe' },
     effect: 'emission',
     category: 'media',
     keywords: [
@@ -414,6 +460,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'web_fetch',
+    when: { fr: 'Lire une page par URL', en: 'Fetch a page by URL' },
     effect: 'emission',
     category: 'web',
     keywords: ['fetch', 'url', 'website', 'page', 'download', 'http', 'https', 'link', 'read'],
@@ -423,6 +470,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'web_scrape',
+    when: { fr: 'Extraire le contenu de pages web', en: 'Scrape web pages' },
     effect: 'emission',
     category: 'web',
     keywords: ['scrape', 'crawl', 'extract', 'cloudflare', 'anti-bot', 'stealth', 'html', 'markdown', 'adaptive', 'selector'],
@@ -432,6 +480,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'web_extract',
+    when: { fr: 'Extraire des données structurées du web', en: 'Extract structured website data' },
     effect: 'emission',
     category: 'web',
     keywords: ['extract', 'fetch', 'url', 'website', 'page', 'http', 'https', 'read', 'hermes'],
@@ -441,6 +490,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'internet_scout_plan',
+    when: { fr: 'Planifier une veille en ligne', en: 'Plan online monitoring' },
     effect: 'read',
     category: 'web',
     keywords: ['internet scout', 'surf', 'browse', 'navigation', 'osint', 'prospecting', 'lead', 'profile enrichment', 'search', 'fetch', 'observe', 'extract', 'assert', 'stagehand', 'evidence', 'rate limit', 'captcha', 'proof'],
@@ -450,6 +500,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'internet_scout_run',
+    when: { fr: 'Effectuer une veille internet', en: 'Run online monitoring' },
     effect: 'emission',
     category: 'web',
     keywords: ['internet scout', 'run', 'surf', 'browse', 'playwright', 'browser', 'navigation', 'osint', 'prospecting', 'lead', 'profile enrichment', 'search', 'fetch', 'observe', 'extract', 'assert', 'stagehand', 'evidence', 'rate limit', 'captcha', 'proof'],
@@ -459,6 +510,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_navigate',
+    when: { fr: 'Ouvrir un site dans le navigateur', en: 'Open a website in browser' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'navigate', 'goto', 'url', 'playwright', 'hermes'],
@@ -467,6 +519,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_click',
+    when: { fr: 'Cliquer sur un bouton ou lien', en: 'Click a button or link' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'click', 'ref', 'element', 'playwright', 'hermes'],
@@ -475,6 +528,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_type',
+    when: { fr: 'Remplir un formulaire web', en: 'Fill in a web form' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'type', 'input', 'text', 'ref', 'playwright', 'hermes'],
@@ -483,6 +537,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_scroll',
+    when: { fr: 'Faire défiler une page', en: 'Scroll a page' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'scroll', 'page', 'viewport', 'ref', 'playwright', 'hermes'],
@@ -491,6 +546,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_back',
+    when: { fr: 'Revenir à la page précédente', en: 'Go back in browser' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'back', 'history', 'navigation', 'playwright', 'hermes'],
@@ -499,6 +555,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_press',
+    when: { fr: 'Presser une touche du navigateur', en: 'Press browser keys' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'press', 'keyboard', 'key', 'playwright', 'hermes'],
@@ -507,6 +564,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_vision',
+    when: { fr: 'Observer visuellement une page', en: 'Inspect page appearance' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'vision', 'screenshot', 'analyze', 'playwright', 'hermes'],
@@ -515,6 +573,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_dialog',
+    when: { fr: 'Répondre aux boîtes de dialogue', en: 'Handle browser dialogs' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'dialog', 'alert', 'confirm', 'prompt', 'beforeunload', 'modal', 'playwright', 'hermes'],
@@ -523,6 +582,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_get_images',
+    when: { fr: 'Récupérer les images de page', en: 'Collect page images' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'image', 'images', 'img', 'media', 'alt', 'playwright', 'hermes'],
@@ -531,6 +591,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_console',
+    when: { fr: 'Diagnostiquer les erreurs de console', en: 'Inspect console errors' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'console', 'logs', 'javascript', 'pageerror', 'debug', 'playwright', 'hermes'],
@@ -539,6 +600,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_snapshot',
+    when: { fr: 'Inspecter la structure accessible', en: 'Inspect page accessibility tree' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'snapshot', 'accessibility', 'refs', 'observe', 'playwright', 'hermes'],
@@ -547,6 +609,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lead_scout_plan',
+    when: { fr: 'Planifier la prospection commerciale', en: 'Plan prospect research' },
     effect: 'read',
     category: 'planning',
     keywords: ['lead scout', 'prospecting', 'prospect', 'leads', 'b2b', 'architectes', 'syndics', 'agences immobilieres', 'maitres oeuvre', 'promoteurs', 'bureaux etudes', 'sirene', 'rnc', 'osint', 'public data', 'script recipe', 'scoring', 'human review'],
@@ -556,6 +619,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lead_scout_run',
+    when: { fr: 'Rechercher des prospects', en: 'Find sales leads' },
     effect: 'emission',
     category: 'planning',
     keywords: ['lead scout', 'run', 'prospecting', 'prospect', 'leads', 'b2b', 'architectes', 'syndics', 'agences immobilieres', 'dataset', 'json', 'csv', 'dedupe', 'scoring', 'review queue', 'email draft', 'human review'],
@@ -565,6 +629,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lead_scout_enrichment_plan',
+    when: { fr: 'Préparer un enrichissement de prospects', en: 'Plan lead enrichment' },
     effect: 'read',
     category: 'planning',
     keywords: ['lead scout', 'enrichment', 'multi-hop', 'script generation', 'sandbox', 'manus', 'architectes', 'website', 'contact page', 'phone', 'telephone', 'email', 'evidence chain', 'public data'],
@@ -574,6 +639,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lead_scout_lesson_candidates',
+    when: { fr: 'Extraire les leçons de prospection', en: 'Learn from prospecting' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['lead scout', 'lessons', 'learning', 'self improvement', 'script feedback', 'sandbox logs', 'patterns', 'enrichment', 'lessons_add'],
@@ -584,6 +650,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Firecrawl (Native Engine v2026.3.14)
   {
     name: 'firecrawl_search',
+    when: { fr: 'Rechercher via Firecrawl', en: 'Search through Firecrawl' },
     effect: 'emission',
     category: 'web',
     keywords: ['search', 'firecrawl', 'crawl', 'web', 'find', 'query', 'results', 'internet'],
@@ -593,6 +660,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'firecrawl_scrape',
+    when: { fr: 'Collecter une page via Firecrawl', en: 'Scrape through Firecrawl' },
     effect: 'emission',
     category: 'web',
     keywords: ['scrape', 'firecrawl', 'crawl', 'extract', 'web', 'page', 'content', 'markdown', 'fetch'],
@@ -603,6 +671,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
 
   {
     name: 'browser',
+    when: { fr: 'Naviguer sur un site interactif', en: 'Browse an interactive website' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser', 'automate', 'click', 'fill', 'form', 'screenshot', 'scrape', 'navigate', 'headless', 'puppeteer', 'playwright', 'selenium', 'test', 'ui', 'automation', 'web', 'observe', 'extract', 'assert', 'assertion', 'stagehand', 'page.act', 'page.extract', 'page.observe'],
@@ -611,6 +680,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'web_test',
+    when: { fr: 'Tester un parcours, bouton ou formulaire du site', en: 'Check website buttons and user flows' },
     effect: 'emission',
     category: 'web',
     keywords: ['web test', 'test ui', 'verify app', 'smoke test', 'e2e', 'console errors', 'check page', 'test app'],
@@ -619,6 +689,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'browser_operator',
+    when: { fr: 'Automatiser un parcours navigateur', en: 'Automate a browser workflow' },
     effect: 'emission',
     category: 'web',
     keywords: ['browser operator', 'browser', 'web automation', 'live web', 'navigate', 'login', 'interaction', 'consent', 'stagehand', 'computer use', 'session', 'stop control', 'proof export', 'operator', 'propose'],
@@ -627,6 +698,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'computer_control',
+    when: { fr: 'Manipuler le bureau, souris ou clavier', en: 'Control desktop mouse and keyboard' },
     effect: 'emission',
     category: 'system',
     keywords: ['computer', 'control', 'desktop', 'mouse', 'keyboard', 'window', 'dialog', 'modal', 'prompt', 'click', 'type', 'automation', 'form', 'field', 'dropdown', 'listbox', 'checkbox', 'radio', 'tab', 'menu', 'tree', 'treeitem', 'slider', 'range', 'link', 'button', 'assert', 'application', 'profile', 'excel', 'spreadsheet', 'notepad', 'calculator'],
@@ -635,6 +707,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'office_macro_execute',
+    when: { fr: 'Exécuter une macro bureautique', en: 'Run an Office macro' },
     effect: 'emission',
     category: 'system',
     keywords: ['office', 'excel', 'word', 'powerpoint', 'vba', 'macro', 'powershell', 'com', 'windows', 'automation'],
@@ -645,6 +718,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Planning
   {
     name: 'create_todo_list',
+    when: { fr: 'Décomposer un travail en tâches', en: 'Create a task checklist' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['todo', 'plan', 'task', 'list', 'organize', 'steps', 'breakdown', 'project'],
@@ -653,6 +727,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'get_todo_list',
+    when: { fr: 'Consulter les tâches restantes', en: 'Read pending tasks' },
     effect: 'read',
     category: 'planning',
     keywords: ['todo', 'task', 'list', 'view', 'show', 'what', 'do', 'faire', 'tâches', 'taches', 'pending', 'status'],
@@ -662,6 +737,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'update_todo_list',
+    when: { fr: 'Actualiser une liste de tâches', en: 'Update checklist progress' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['todo', 'update', 'complete', 'done', 'progress', 'status', 'mark'],
@@ -670,6 +746,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_show',
+    when: { fr: 'Examiner une carte Kanban', en: 'Inspect a Kanban card' },
     effect: 'read',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'show', 'card', 'task', 'board', 'coordination'],
@@ -678,6 +755,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_list',
+    when: { fr: 'Consulter le tableau Kanban', en: 'List board tasks' },
     effect: 'read',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'list', 'cards', 'tasks', 'board', 'coordination'],
@@ -686,6 +764,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_complete',
+    when: { fr: 'Terminer une carte', en: 'Complete a board task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'complete', 'done', 'finish', 'task', 'board'],
@@ -694,6 +773,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_block',
+    when: { fr: 'Signaler un blocage', en: 'Block a board task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'block', 'blocked', 'stuck', 'reason', 'task'],
@@ -702,6 +782,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_heartbeat',
+    when: { fr: 'Renouveler la réservation de tâche', en: 'Renew a task lease' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'heartbeat', 'progress', 'status', 'task', 'agent'],
@@ -710,6 +791,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_comment',
+    when: { fr: 'Commenter une carte', en: 'Comment on a task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'comment', 'note', 'task', 'board', 'coordination'],
@@ -718,6 +800,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_create',
+    when: { fr: 'Ajouter une carte au tableau', en: 'Create a board task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'create', 'card', 'task', 'board', 'coordination'],
@@ -726,6 +809,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_link',
+    when: { fr: 'Relier des tâches dépendantes', en: 'Link task dependencies' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'link', 'artifact', 'url', 'commit', 'issue', 'task'],
@@ -734,6 +818,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'kanban_unblock',
+    when: { fr: 'Débloquer une carte', en: 'Unblock a task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['kanban', 'hermes', 'unblock', 'resume', 'progress', 'task', 'board'],
@@ -742,6 +827,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'send_message',
+    when: { fr: 'Envoyer un message sur un canal', en: 'Send a channel message' },
     effect: 'emission',
     category: 'web',
     keywords: ['send', 'message', 'channel', 'gateway', 'telegram', 'discord', 'slack', 'email', 'hermes'],
@@ -750,6 +836,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'discord',
+    when: { fr: 'Communiquer sur Discord', en: 'Chat on Discord' },
     effect: 'emission',
     category: 'web',
     keywords: ['discord', 'server', 'guild', 'channel', 'messages', 'members', 'thread', 'hermes'],
@@ -758,6 +845,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'discord_admin',
+    when: { fr: 'Administrer un serveur Discord', en: 'Manage a Discord server' },
     effect: 'emission',
     category: 'web',
     keywords: ['discord', 'admin', 'server', 'guild', 'channels', 'roles', 'pins', 'moderation', 'hermes'],
@@ -766,6 +854,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'yb_query_group_info',
+    when: { fr: 'Consulter les détails du groupe', en: 'Inspect group information' },
     effect: 'emission',
     category: 'web',
     keywords: ['yuanbao', 'yb', 'group', 'pai', 'owner', 'member count', 'hermes'],
@@ -774,6 +863,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'yb_query_group_members',
+    when: { fr: 'Lister les membres du groupe', en: 'List group members' },
     effect: 'emission',
     category: 'web',
     keywords: ['yuanbao', 'yb', 'group', 'members', 'mention', 'bots', 'pai', 'hermes'],
@@ -782,6 +872,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'yb_send_dm',
+    when: { fr: 'Envoyer un message privé', en: 'Send a direct message' },
     effect: 'emission',
     category: 'web',
     keywords: ['yuanbao', 'yb', 'dm', 'direct message', 'private message', 'media', 'hermes'],
@@ -790,6 +881,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'yb_search_sticker',
+    when: { fr: 'Chercher un autocollant', en: 'Search stickers' },
     effect: 'emission',
     category: 'web',
     keywords: ['yuanbao', 'yb', 'sticker', 'search', 'tim face', 'emoji', 'hermes'],
@@ -798,6 +890,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'yb_send_sticker',
+    when: { fr: 'Envoyer un autocollant', en: 'Send a sticker' },
     effect: 'emission',
     category: 'web',
     keywords: ['yuanbao', 'yb', 'sticker', 'send', 'chat', 'tim face', 'hermes'],
@@ -806,6 +899,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ha_list_entities',
+    when: { fr: 'Lister les appareils domotiques', en: 'List home automation entities' },
     effect: 'emission',
     category: 'web',
     keywords: ['homeassistant', 'home assistant', 'hass', 'entity', 'entities', 'smart home', 'hermes'],
@@ -814,6 +908,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ha_get_state',
+    when: { fr: 'Consulter un capteur domotique', en: 'Read a home sensor' },
     effect: 'emission',
     category: 'web',
     keywords: ['homeassistant', 'home assistant', 'hass', 'state', 'entity', 'smart home', 'hermes'],
@@ -822,6 +917,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ha_list_services',
+    when: { fr: 'Découvrir les services domotiques', en: 'List home services' },
     effect: 'emission',
     category: 'web',
     keywords: ['homeassistant', 'home assistant', 'hass', 'services', 'actions', 'smart home', 'hermes'],
@@ -830,6 +926,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ha_call_service',
+    when: { fr: 'Commander un appareil domotique', en: 'Operate a home device' },
     effect: 'emission',
     category: 'web',
     keywords: ['homeassistant', 'home assistant', 'hass', 'service', 'control', 'device', 'smart home', 'hermes'],
@@ -838,6 +935,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'mixture_of_agents',
+    when: { fr: 'Comparer les avis de plusieurs modèles et synthétiser leurs réponses', en: 'Combine opinions from several models' },
     effect: 'emission',
     category: 'utility',
     keywords: ['mixture of agents', 'moa', 'openrouter', 'frontier', 'aggregation', 'reasoning', 'hermes'],
@@ -846,6 +944,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_playback',
+    when: { fr: 'Contrôler la lecture Spotify', en: 'Control Spotify playback' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'music', 'playback', 'player', 'pause', 'skip', 'volume', 'recently played', 'hermes'],
@@ -854,6 +953,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_devices',
+    when: { fr: 'Lister les lecteurs Spotify', en: 'List Spotify devices' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'device', 'devices', 'connect', 'transfer playback', 'speaker', 'hermes'],
@@ -862,6 +962,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_queue',
+    when: { fr: 'Gérer la file Spotify', en: 'Manage Spotify queue' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'queue', 'music', 'add to queue', 'play next', 'hermes'],
@@ -870,6 +971,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_search',
+    when: { fr: 'Chercher un artiste sur Spotify', en: 'Find an artist on Spotify' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'search', 'music', 'track', 'album', 'artist', 'playlist', 'hermes'],
@@ -878,6 +980,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_playlists',
+    when: { fr: 'Gérer les listes de lecture Spotify', en: 'Manage Spotify playlists' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'playlist', 'playlists', 'create playlist', 'add items', 'remove items', 'hermes'],
@@ -886,6 +989,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_albums',
+    when: { fr: 'Consulter les albums Spotify', en: 'Browse Spotify albums' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'album', 'albums', 'tracks', 'music', 'hermes'],
@@ -894,6 +998,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spotify_library',
+    when: { fr: 'Gérer les favoris Spotify', en: 'Manage saved Spotify items' },
     effect: 'emission',
     category: 'web',
     keywords: ['spotify', 'library', 'saved tracks', 'saved albums', 'save music', 'remove saved', 'hermes'],
@@ -902,6 +1007,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'x_search',
+    when: { fr: 'Rechercher des publications sur X', en: 'Search posts on X' },
     effect: 'emission',
     category: 'web',
     keywords: ['x', 'twitter', 'xai', 'grok', 'posts', 'threads', 'citations', 'current discussion', 'hermes'],
@@ -910,6 +1016,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'feishu_doc_read',
+    when: { fr: 'Lire un document Feishu', en: 'Read a Feishu document' },
     effect: 'emission',
     category: 'web',
     keywords: ['feishu', 'lark', 'document', 'docx', 'read', 'raw content', 'hermes'],
@@ -918,6 +1025,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'feishu_drive_list_comments',
+    when: { fr: 'Consulter les commentaires Feishu', en: 'List Feishu comments' },
     effect: 'emission',
     category: 'web',
     keywords: ['feishu', 'lark', 'drive', 'comments', 'list', 'document', 'hermes'],
@@ -926,6 +1034,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'feishu_drive_list_comment_replies',
+    when: { fr: 'Consulter les réponses Feishu', en: 'View Feishu replies' },
     effect: 'emission',
     category: 'web',
     keywords: ['feishu', 'lark', 'drive', 'comments', 'replies', 'thread', 'hermes'],
@@ -934,6 +1043,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'feishu_drive_reply_comment',
+    when: { fr: 'Répondre à un commentaire Feishu', en: 'Reply to a Feishu comment' },
     effect: 'emission',
     category: 'web',
     keywords: ['feishu', 'lark', 'drive', 'comment', 'reply', 'document', 'hermes'],
@@ -942,6 +1052,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'feishu_drive_add_comment',
+    when: { fr: 'Ajouter un commentaire Feishu', en: 'Add a Feishu comment' },
     effect: 'emission',
     category: 'web',
     keywords: ['feishu', 'lark', 'drive', 'comment', 'add', 'document', 'hermes'],
@@ -950,6 +1061,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'cronjob',
+    when: { fr: 'Programmer une tâche périodique ou récurrente', en: 'Schedule recurring jobs' },
     effect: 'emission',
     category: 'planning',
     keywords: ['cron', 'cronjob', 'schedule', 'scheduled', 'job', 'jobs', 'reminder', 'monitor', 'heartbeat', 'watchdog', 'hermes'],
@@ -960,6 +1072,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Codebase analysis
   {
     name: 'codebase_map',
+    when: { fr: 'Comprendre la structure du dépôt', en: 'Map repository structure' },
     effect: 'read',
     category: 'codebase',
     keywords: ['codebase', 'structure', 'architecture', 'map', 'overview', 'symbols', 'dependencies', 'analyze', 'graph', 'imports', 'who imports', 'neighbors', 'path', 'layers', 'components', 'modules', 'relationships', 'calls', 'call graph', 'extends', 'inherits', 'methods', 'flowchart', 'organigramme'],
@@ -969,6 +1082,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'code_graph',
+    when: { fr: 'Mesurer les dépendances, impacts et risques de régression si une fonction change', en: 'Trace dependencies and what might break after changing a function' },
     effect: 'read',
     category: 'codebase',
     keywords: ['code graph', 'call graph', 'who calls', 'what calls', 'callers', 'callees', 'impact analysis', 'what breaks', 'affected', 'flowchart', 'mermaid', 'diagram', 'organigramme', 'class hierarchy', 'inheritance', 'extends', 'implements', 'file functions', 'methods', 'signatures', 'dependency path', 'module dependencies', 'communities', 'clusters', 'subsystems', 'semantic search', 'embedding', 'similarity', 'pagerank', 'dead code', 'unused', 'uncalled', 'orphan', 'coupling', 'heatmap', 'refactoring', 'god function', 'hub module', 'drift', 'snapshot', 'evolution', 'visualize', 'interactive', 'd3', 'impact preview', 'pr impact', 'diff impact'],
@@ -978,6 +1092,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spawn_subagent',
+    when: { fr: 'Confier une sous-tâche à un agent spécialisé', en: 'Assign a subtask to a specialist' },
     effect: 'emission',
     category: 'codebase',
     keywords: ['subagent', 'agent', 'review', 'debug', 'test', 'explore', 'document', 'refactor'],
@@ -988,6 +1103,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Media tools
   {
     name: 'screenshot',
+    when: { fr: 'Capturer une fenêtre ou écran', en: 'Capture a window or screen' },
     effect: 'reversible',
     category: 'media',
     keywords: ['screenshot', 'capture', 'screen', 'image', 'snap', 'window'],
@@ -996,6 +1112,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'camera_snapshot',
+    when: { fr: 'Prendre une photo avec la webcam', en: 'Take a camera snapshot' },
     effect: 'reversible',
     category: 'media',
     keywords: ['camera', 'webcam', 'snapshot', 'photo', 'vision', 'see', 'look', 'companion', 'eyes'],
@@ -1004,6 +1121,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'camera_analyze',
+    when: { fr: 'Observer la scène et détecter une présence par caméra', en: 'Inspect camera feed for people or objects' },
     effect: 'read',
     category: 'media',
     keywords: ['camera', 'webcam', 'see', 'vision', 'describe', 'look', 'photo', 'companion', 'eyes', 'analyze', 'what do you see', 'image_path'],
@@ -1012,6 +1130,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'audio',
+    when: { fr: 'Traiter un enregistrement sonore', en: 'Process an audio recording' },
     effect: 'emission',
     category: 'media',
     keywords: ['audio', 'sound', 'music', 'transcribe', 'speech', 'voice', 'mp3', 'wav'],
@@ -1020,6 +1139,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'text_to_speech',
+    when: { fr: 'Lire à voix haute ou vocaliser un texte', en: 'Read text aloud or speak out loud' },
     effect: 'emission',
     category: 'media',
     keywords: ['tts', 'speech', 'audio', 'voice', 'synthesize', 'hermes'],
@@ -1028,6 +1148,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'tool_search',
+    when: { fr: 'Découvrir les outils disponibles par besoin', en: 'Find available tools by purpose' },
     effect: 'read',
     category: 'system',
     keywords: ['tool', 'search', 'discover', 'find', 'capability', 'mcp', 'schema'],
@@ -1039,6 +1160,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'image_generate',
+    when: { fr: 'Dessiner une illustration, couverture ou image originale', en: 'Generate illustrations or cover art' },
     effect: 'emission',
     category: 'media',
     keywords: ['image', 'generate', 'picture', 'photo', 'openai', 'xai', 'hermes', 'gener', 'cree', 'dessin', 'illustration'],
@@ -1047,6 +1169,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lisa_selfie',
+    when: { fr: 'Créer un autoportrait de Lisa', en: 'Create a Lisa self portrait' },
     effect: 'emission',
     category: 'media',
     keywords: [
@@ -1066,6 +1189,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'image_edit',
+    when: { fr: 'Retoucher une photo existante', en: 'Edit an existing picture' },
     effect: 'emission',
     category: 'media',
     keywords: ['image', 'edit', 'inpaint', 'mask', 'mark', 'design', 'retouch', 'modifier', 'zone'],
@@ -1074,6 +1198,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video',
+    when: { fr: 'Manipuler un fichier vidéo', en: 'Process video files' },
     effect: 'emission',
     category: 'media',
     keywords: ['video', 'movie', 'frames', 'thumbnail', 'mp4', 'extract'],
@@ -1082,6 +1207,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_analyze',
+    when: { fr: 'Analyser le contenu visuel de séquences', en: 'Inspect visual footage' },
     effect: 'read',
     category: 'media',
     keywords: ['video', 'analyze', 'vision', 'movie', 'mp4', 'gemini', 'openai', 'hermes'],
@@ -1090,6 +1216,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_generate',
+    when: { fr: 'Produire un clip vidéo', en: 'Generate a video clip' },
     effect: 'emission',
     category: 'media',
     keywords: ['video', 'generate', 'text-to-video', 'image-to-video', 'xai', 'fal', 'hermes', 'gener', 'cree', 'clip', 'film', 'animation'],
@@ -1098,6 +1225,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'markdown_convert',
+    when: { fr: 'Convertir du Markdown', en: 'Convert Markdown documents' },
     effect: 'reversible',
     category: 'document',
     keywords: ['markdown', 'convert', 'convertir', 'pdf', 'docx', 'xlsx', 'pptx', 'word', 'excel', 'powerpoint', 'html', 'csv', 'json', 'xml', 'zip', 'epub', 'ocr', 'transcription', 'table', 'tableau', 'structure', 'extract', 'extraire', 'lire', 'document', 'markitdown'],
@@ -1106,6 +1234,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_stitch',
+    when: { fr: 'Assembler des clips', en: 'Stitch video clips' },
     effect: 'emission',
     category: 'media',
     keywords: ['video', 'stitch', 'montage', 'film', 'concatenate', 'concat', 'chain', 'transition', 'xfade', 'crossfade', 'enchainer', 'assembler', 'monter', 'clip', 'produire', 'production', 'long', 'music', 'voiceover'],
@@ -1114,6 +1243,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_quality_gate',
+    when: { fr: 'Contrôler la qualité du montage', en: 'Check edit quality' },
     effect: 'emission',
     category: 'media',
     keywords: [
@@ -1126,6 +1256,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_long_form_plan',
+    when: { fr: 'Découper un film long en scènes', en: 'Plan long form film scenes' },
     effect: 'read',
     category: 'media',
     keywords: [
@@ -1138,6 +1269,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_trailer_plan',
+    when: { fr: 'Concevoir un teaser ou une bande-annonce promotionnelle', en: 'Plan a promotional trailer' },
     effect: 'read',
     category: 'media',
     keywords: [
@@ -1150,6 +1282,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_flow_handoff',
+    when: { fr: 'Préparer un transfert vers Flow', en: 'Prepare a Flow handoff' },
     effect: 'emission',
     category: 'media',
     keywords: [
@@ -1162,6 +1295,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'video_route',
+    when: { fr: 'Choisir un moteur vidéo', en: 'Choose a video engine' },
     effect: 'read',
     category: 'media',
     keywords: [
@@ -1174,6 +1308,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'understand_video',
+    when: { fr: 'Comprendre ou résumer une vidéo YouTube', en: 'Summarize a YouTube video' },
     effect: 'read',
     category: 'media',
     keywords: ['video', 'youtube', 'transcribe', 'transcript', 'captions', 'subtitles', 'vidéo', 'résume vidéo', 'summarize', 'watch', 'movie', 'mp4', 'visual', 'screencast', 'frames', 'on-screen', 'shown', 'cloud', 'gemini', 'research', 'experiment', 'backlog', 'innovation'],
@@ -1182,6 +1317,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'gpu_media_job',
+    when: { fr: 'Suivre un traitement média GPU', en: 'Track GPU media jobs' },
     effect: 'emission',
     category: 'media',
     keywords: ['gpuNode', 'gpu', 'panoworld', 'longcat', 'avatar', '3dgs', 'world model', 'reconstruction', 'render'],
@@ -1191,6 +1327,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ocr',
+    when: { fr: 'Lire du texte numérisé', en: 'Recognize scanned text' },
     effect: 'read',
     category: 'media',
     keywords: ['ocr', 'text', 'extract', 'image', 'recognize', 'read'],
@@ -1199,6 +1336,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'vision_analyze',
+    when: { fr: 'Décrire une photo ou capture', en: 'Describe a picture or screenshot' },
     effect: 'read',
     category: 'media',
     keywords: ['vision', 'image', 'analyze', 'metadata', 'ocr', 'hermes'],
@@ -1207,6 +1345,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'object_detect',
+    when: { fr: 'Repérer des objets dans une image', en: 'Detect objects in pictures' },
     effect: 'read',
     category: 'media',
     keywords: ['vision', 'image', 'object', 'detect', 'detection', 'yolo', 'yolov8', 'ultralytics', 'person', 'people', 'presence', 'camera'],
@@ -1215,6 +1354,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'clipboard',
+    when: { fr: 'Consulter le presse-papiers', en: 'Access clipboard contents' },
     effect: 'emission',
     category: 'media',
     keywords: ['clipboard', 'copy', 'paste', 'cut'],
@@ -1225,6 +1365,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Document tools
   {
     name: 'pdf',
+    when: { fr: 'Consulter un document PDF', en: 'Read PDF documents' },
     effect: 'reversible',
     category: 'document',
     keywords: ['pdf', 'document', 'extract', 'read', 'pages'],
@@ -1233,6 +1374,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'document',
+    when: { fr: 'Traiter un document bureautique', en: 'Process an office document' },
     effect: 'reversible',
     category: 'document',
     keywords: ['docx', 'xlsx', 'pptx', 'word', 'excel', 'powerpoint', 'office', 'spreadsheet', 'embedded images', 'screenshots'],
@@ -1241,6 +1383,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'archive',
+    when: { fr: 'Compresser ou extraire des archives', en: 'Compress or extract archives' },
     effect: 'reversible',
     category: 'document',
     keywords: ['zip', 'tar', 'archive', 'compress', 'extract', 'unzip', 'rar', '7z'],
@@ -1251,6 +1394,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Reasoning
   {
     name: 'reason',
+    when: { fr: 'Raisonner sur un problème complexe', en: 'Reason through complex problems' },
     effect: 'read',
     category: 'codebase',
     keywords: ['reason', 'think', 'plan', 'analyze', 'architecture', 'design', 'debug', 'complex', 'trade-off', 'compare', 'evaluate', 'strategy', 'decision', 'mcts', 'tree-of-thought'],
@@ -1262,6 +1406,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Docs search
   {
     name: 'docs_search',
+    when: { fr: 'Chercher dans la documentation', en: 'Search documentation' },
     effect: 'read',
     category: 'codebase',
     keywords: ['docs', 'documentation', 'architecture', 'subsystem', 'api', 'security', 'config', 'design', 'how does', 'explain', 'overview'],
@@ -1273,6 +1418,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Plan management
   {
     name: 'plan',
+    when: { fr: 'Planifier les étapes de réalisation', en: 'Plan implementation steps' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['plan', 'goal', 'steps', 'track', 'progress', 'todo', 'organize', 'breakdown', 'checklist', 'PLAN.md'],
@@ -1283,6 +1429,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Script execution
   {
     name: 'run_script',
+    when: { fr: 'Lancer un script', en: 'Execute a script' },
     effect: 'emission',
     category: 'utility',
     keywords: ['script', 'python', 'typescript', 'javascript', 'shell', 'execute', 'run', 'sandbox', 'docker', 'compute', 'data'],
@@ -1293,6 +1440,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Utility tools
   {
     name: 'diagram',
+    when: { fr: 'Dessiner un schéma de flux ou un diagramme d’architecture', en: 'Draw an architecture or flow diagram' },
     effect: 'emission',
     category: 'utility',
     keywords: ['diagram', 'flowchart', 'chart', 'mermaid', 'sequence', 'class', 'uml', 'graph', 'visualize'],
@@ -1301,6 +1449,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'export',
+    when: { fr: 'Exporter un résultat dans un document', en: 'Export results' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['export', 'save', 'convert', 'format', 'json', 'markdown', 'html'],
@@ -1309,6 +1458,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'qr',
+    when: { fr: 'Produire un code QR', en: 'Generate a QR code' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['qr', 'code', 'barcode', 'scan', 'generate'],
@@ -1317,6 +1467,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'a2ui',
+    when: { fr: 'Créer une interface déclarative', en: 'Build a declarative interface' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['a2ui', 'surface', 'component', 'ui', 'interface', 'canvas', 'render'],
@@ -1325,6 +1476,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'canvas',
+    when: { fr: 'Manipuler un canevas visuel', en: 'Work with a visual canvas' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['canvas', 'visual', 'workspace', 'diagram', 'layout', 'element', 'render', 'export', 'import'],
@@ -1333,6 +1485,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'deploy',
+    when: { fr: 'Déployer une application', en: 'Deploy an application' },
     effect: 'emission',
     category: 'utility',
     keywords: ['deploy', 'cloud', 'fly', 'railway', 'render', 'gcp', 'hosting', 'production', 'hetzner', 'northflank'],
@@ -1343,6 +1496,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Agent Tools — attention, knowledge, lessons, discovery, device, verification
   {
     name: 'todo_update',
+    when: { fr: 'Actualiser une tâche', en: 'Update a task' },
     effect: 'reversible',
     category: 'planning',
     keywords: ['todo', 'task', 'plan', 'track', 'progress', 'attention', 'focus'],
@@ -1351,6 +1505,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'restore_context',
+    when: { fr: 'Récupérer un résultat compacté', en: 'Restore compacted output' },
     effect: 'read',
     category: 'utility',
     keywords: ['restore', 'context', 'memory', 'compressed', 'retrieve', 'earlier', 'callId', 'raw', 'exact', 'workspace', 'session'],
@@ -1359,6 +1514,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'context_expand',
+    when: { fr: 'Déplier un ancien segment de conversation', en: 'Expand archived context' },
     effect: 'read',
     category: 'utility',
     keywords: ['context', 'expand', 'segment', 'summary', 'exact', 'archive', 'conversation'],
@@ -1367,6 +1523,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'knowledge_search',
+    when: { fr: 'Retrouver un savoir mémorisé', en: 'Retrieve stored knowledge' },
     effect: 'read',
     category: 'utility',
     keywords: ['knowledge', 'search', 'convention', 'docs', 'domain', 'procedure'],
@@ -1376,6 +1533,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'knowledge_add',
+    when: { fr: 'Enregistrer une connaissance', en: 'Store a knowledge entry' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['knowledge', 'add', 'save', 'persist', 'remember', 'convention'],
@@ -1384,6 +1542,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'ask_human',
+    when: { fr: 'Solliciter une intervention humaine', en: 'Request human assistance' },
     effect: 'read',
     category: 'utility',
     keywords: ['ask', 'human', 'clarify', 'question', 'input', 'pause', 'confirm'],
@@ -1392,6 +1551,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'create_skill',
+    when: { fr: 'Formaliser une procédure réutilisable en savoir-faire', en: 'Turn a workflow into a reusable skill' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['skill', 'create', 'workflow', 'reusable', 'procedure', 'automate'],
@@ -1400,6 +1560,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'extension_forge',
+    when: { fr: 'Créer une extension sur mesure', en: 'Forge a custom extension' },
     effect: 'reversible',
     category: 'system',
     keywords: ['extension', 'forge', 'create', 'widget', 'tool', 'skill', 'self-extension', 'code'],
@@ -1408,6 +1569,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'skill_discover',
+    when: { fr: 'Chercher une compétence ou un savoir-faire existant', en: 'Discover an existing skill' },
     effect: 'emission',
     category: 'utility',
     keywords: ['skill', 'discover', 'search', 'hub', 'install', 'capability', 'plugin'],
@@ -1416,6 +1578,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'skills_list',
+    when: { fr: 'Inventorier les compétences et savoir-faire installés', en: 'List installed skills' },
     effect: 'read',
     category: 'utility',
     keywords: ['skill', 'skills', 'list', 'installed', 'enabled', 'disabled', 'hub', 'hermes'],
@@ -1425,6 +1588,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'skill_view',
+    when: { fr: 'Lire les instructions de compétence', en: 'Inspect skill instructions' },
     effect: 'read',
     category: 'utility',
     keywords: ['skill', 'skills', 'view', 'read', 'content', 'inspect', 'show', 'hub', 'hermes'],
@@ -1434,6 +1598,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'skill_manage',
+    when: { fr: 'Gérer une compétence réutilisable', en: 'Manage reusable skills' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['skill', 'skills', 'manage', 'list', 'view', 'history', 'create', 'discover', 'candidate', 'review', 'install', 'enable', 'disable', 'deprecate', 'delete', 'patch', 'rollback', 'update', 'lifecycle', 'hub', 'hermes'],
@@ -1442,6 +1607,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'device_manage',
+    when: { fr: 'Gérer les appareils connectés', en: 'Manage connected devices' },
     effect: 'emission',
     category: 'utility',
     keywords: ['device', 'ssh', 'adb', 'android', 'remote', 'screenshot', 'camera', 'pair', 'calendar', 'agenda'],
@@ -1450,6 +1616,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'spawn_parallel_agents',
+    when: { fr: 'Répartir des travaux indépendants en parallèle', en: 'Run independent assignments in parallel' },
     effect: 'emission',
     category: 'codebase',
     keywords: ['parallel', 'agents', 'concurrent', 'subtasks', 'batch', 'delegate'],
@@ -1458,6 +1625,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'remember',
+    when: { fr: 'Retenir une préférence durable', en: 'Remember a lasting preference' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['memory', 'remember', 'persist', 'context', 'store', 'preference'],
@@ -1466,6 +1634,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'replace_memory',
+    when: { fr: 'Rectifier un souvenir périmé', en: 'Correct an outdated memory' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['memory', 'replace', 'rewrite', 'update', 'persist', 'preference'],
@@ -1474,6 +1643,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'remind',
+    when: { fr: 'Programmer un rappel à une échéance précise', en: 'Remind someone of a deadline or appointment' },
     effect: 'reversible',
     category: 'utility',
     keywords: [
@@ -1486,7 +1656,22 @@ export const TOOL_METADATA: ToolMetadata[] = [
       'Set a dated one-shot or daily recurring reminder without shelling buddy remind add',
   },
   {
+    name: 'flag_inconsistent_test',
+    when: { fr: 'Signaler un test contradictoire', en: 'Flag contradictory tests' },
+    effect: 'reversible',
+    category: 'utility',
+    keywords: [
+      'test', 'inconsistent', 'flag', 'signaler', 'faux', 'contradictoire',
+      'read-only', 'lecture seule', 'verifier', 'loop',
+    ],
+    priority: 6,
+    fleetSafe: false,
+    description:
+      'Declare an existing test looks wrong instead of editing it; journaled for the verifier and the loop report',
+  },
+  {
     name: 'memory_propose',
+    when: { fr: 'Proposer une mémoire durable', en: 'Propose persistent memory' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['memory', 'candidate', 'propose', 'review', 'long-term', 'persist'],
@@ -1495,6 +1680,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'recall',
+    when: { fr: 'Retrouver un souvenir ou une décision passée', en: 'Recall past decisions' },
     effect: 'read',
     category: 'utility',
     keywords: ['memory', 'recall', 'retrieve', 'lookup', 'context'],
@@ -1504,6 +1690,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'forget',
+    when: { fr: 'Oublier un souvenir enregistré', en: 'Forget a stored memory' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['memory', 'forget', 'remove', 'delete', 'cleanup'],
@@ -1512,6 +1699,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'relationship_context',
+    when: { fr: 'Comprendre le contexte relationnel', en: 'Inspect relationship context' },
     effect: 'read',
     category: 'utility',
     keywords: [
@@ -1534,6 +1722,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lessons_add',
+    when: { fr: 'Consigner une leçon apprise', en: 'Save a lesson learned' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['lesson', 'learn', 'correction', 'pattern', 'rule', 'mistake'],
@@ -1542,6 +1731,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lessons_propose',
+    when: { fr: 'Proposer une leçon après erreur', en: 'Propose a lesson after mistakes' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['lesson', 'propose', 'candidate', 'review', 'learn', 'self improvement', 'pattern'],
@@ -1550,6 +1740,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lessons_search',
+    when: { fr: 'Retrouver une leçon tirée des erreurs', en: 'Search lessons from mistakes' },
     effect: 'read',
     category: 'utility',
     keywords: ['lesson', 'search', 'pattern', 'rule', 'past', 'history', 'mistake'],
@@ -1559,6 +1750,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lessons_list',
+    when: { fr: 'Énumérer les leçons apprises', en: 'List learned lessons' },
     effect: 'read',
     category: 'utility',
     keywords: ['lesson', 'list', 'all', 'show', 'history'],
@@ -1568,6 +1760,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lessons_graph',
+    when: { fr: 'Explorer les liens entre leçons', en: 'Explore lesson relationships' },
     effect: 'read',
     category: 'utility',
     keywords: ['lesson', 'graph', 'obsidian', 'wiki', 'related', 'concepts', 'links', 'notions'],
@@ -1577,6 +1770,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'user_model_observe',
+    when: { fr: 'Noter une préférence utilisateur', en: 'Observe a user preference' },
     effect: 'reversible',
     category: 'utility',
     keywords: ['user', 'model', 'preference', 'observe', 'profile', 'personalization', 'working style', 'trait'],
@@ -1585,6 +1779,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'user_model_recall',
+    when: { fr: 'Retrouver les préférences utilisateur', en: 'Recall user preferences' },
     effect: 'read',
     category: 'utility',
     keywords: ['user', 'model', 'preference', 'recall', 'profile', 'personalization', 'who'],
@@ -1594,6 +1789,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'task_verify',
+    when: { fr: 'Vérifier les critères de réussite', en: 'Verify task completion criteria' },
     effect: 'emission',
     category: 'utility',
     keywords: ['verify', 'test', 'typecheck', 'lint', 'check', 'validate', 'ci'],
@@ -1602,6 +1798,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'knowledge_graph',
+    when: { fr: 'Explorer les relations entre connaissances', en: 'Explore knowledge relationships' },
     effect: 'reversible',
     category: 'codebase',
     keywords: ['knowledge', 'graph', 'relationships', 'imports', 'calls', 'extends', 'dependencies', 'code', 'architecture'],
@@ -1613,6 +1810,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // LSP semantic navigation and diagnostics (read-only)
   {
     name: 'lsp_definition',
+    when: { fr: 'Trouver une définition via LSP', en: 'Locate a definition with LSP' },
     effect: 'read',
     category: 'codebase',
     keywords: ['lsp', 'definition', 'declaration', 'go to definition', 'semantic navigation', 'symbol', 'type'],
@@ -1622,6 +1820,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lsp_references',
+    when: { fr: 'Recenser les références via LSP', en: 'List references with LSP' },
     effect: 'read',
     category: 'codebase',
     keywords: ['lsp', 'references', 'usages', 'callers', 'where used', 'semantic navigation', 'symbol'],
@@ -1631,6 +1830,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lsp_hover',
+    when: { fr: 'Inspecter le type sous le curseur', en: 'Inspect hover type' },
     effect: 'read',
     category: 'codebase',
     keywords: ['lsp', 'hover', 'type', 'signature', 'documentation', 'semantic information', 'symbol'],
@@ -1640,6 +1840,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lsp_symbols',
+    when: { fr: 'Parcourir les symboles via LSP', en: 'Browse symbols through LSP' },
     effect: 'read',
     category: 'codebase',
     keywords: ['lsp', 'symbols', 'outline', 'classes', 'functions', 'methods', 'document structure', 'semantic navigation'],
@@ -1649,6 +1850,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lsp_diagnostics',
+    when: { fr: 'Examiner les diagnostics de compilation', en: 'Inspect compiler diagnostics' },
     effect: 'read',
     category: 'codebase',
     keywords: ['lsp', 'diagnostics', 'errors', 'warnings', 'typecheck', 'lint', 'semantic analysis'],
@@ -1660,6 +1862,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // LSP rename/refactor
   {
     name: 'lsp_rename',
+    when: { fr: 'Renommer un symbole partout', en: 'Rename a symbol consistently' },
     effect: 'reversible',
     category: 'codebase',
     keywords: ['rename', 'refactor', 'symbol', 'lsp', 'language server', 'cross-file', 'identifier'],
@@ -1668,6 +1871,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lsp_code_action',
+    when: { fr: 'Proposer des corrections automatiques', en: 'Find quick fixes' },
     effect: 'reversible',
     category: 'codebase',
     keywords: ['code action', 'quickfix', 'refactor', 'lsp', 'language server', 'suggestion'],
@@ -1678,6 +1882,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Bug finder (static analysis)
   {
     name: 'find_bugs',
+    when: { fr: 'Rechercher des bogues', en: 'Find software defects' },
     effect: 'read',
     category: 'codebase',
     keywords: ['bug', 'find', 'scan', 'analysis', 'static', 'security', 'lint', 'check', 'vulnerability', 'error', 'leak', 'dead code', 'race condition', 'null', 'injection'],
@@ -1689,6 +1894,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Merge conflict resolution
   {
     name: 'resolve_conflicts',
+    when: { fr: 'Résoudre les conflits de fusion', en: 'Resolve merge conflicts' },
     effect: 'reversible',
     category: 'git',
     keywords: ['merge', 'conflict', 'resolve', 'git', 'ours', 'theirs', 'rebase', 'cherry-pick', 'markers'],
@@ -1699,6 +1905,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Vulnerability scanning
   {
     name: 'scan_vulnerabilities',
+    when: { fr: 'Contrôler les failles connues et vulnérabilités des bibliothèques et dépendances', en: 'Check libraries for known vulnerabilities' },
     effect: 'emission',
     category: 'system',
     keywords: ['vulnerability', 'security', 'audit', 'dependency', 'npm', 'pip', 'cargo', 'cve', 'scan', 'advisory'],
@@ -1709,17 +1916,18 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Control
   {
     name: 'terminate',
+    when: { fr: 'Mettre fin à une exécution', en: 'Terminate a running task' },
     effect: 'emission',
     category: 'control' as ToolCategory,
     keywords: ['terminate', 'finish', 'done', 'complete', 'end', 'stop', 'exit', 'signal'],
     priority: 5,
     description: 'Signal task completion and end the agent loop',
-    fleetSafe: true,
   },
 
   // Secrets detection
   {
     name: 'scan_secrets',
+    when: { fr: 'Repérer secrets, clés exposées, jetons et mots de passe dans le dépôt', en: 'Detect exposed credentials, passwords and API keys' },
     effect: 'read',
     category: 'security' as ToolCategory,
     keywords: ['secrets', 'credentials', 'api key', 'token', 'password', 'leak', 'scan', 'security', 'hardcoded', 'detect', 'aws', 'github', 'stripe', 'jwt'],
@@ -1730,6 +1938,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Advisor (second opinion from a stronger reviewer model)
   {
     name: 'advisor',
+    when: { fr: 'Solliciter un second avis indépendant', en: 'Seek a second opinion' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['advisor', 'review', 'second opinion', 'consult', 'check', 'validate', 'expert', 'critique', 'feedback'],
@@ -1740,6 +1949,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Verify (explicit delegation to the independent, fresh-context Verifier agent)
   {
     name: 'verify',
+    when: { fr: 'Faire relire un changement par un vérificateur indépendant', en: 'Have changes reviewed independently' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['verify', 'verification', 'evidence', 'confirm', 'validate', 'oracle', 'independent', 'proof', 'check', 'works'],
@@ -1751,6 +1961,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Delegate agent (single tool that reaches the built-in specialized agents)
   {
     name: 'delegate_agent',
+    when: { fr: 'Déléguer à un autre agent', en: 'Delegate to another agent' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['delegate', 'agent', 'specialized', 'pdf', 'excel', 'xlsx', 'csv', 'data', 'analysis', 'sql', 'database', 'query', 'archive', 'zip', 'tar', 'swe', 'refactor', 'debug', 'pivot', 'correlate'],
@@ -1762,6 +1973,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Document generator (PPTX/DOCX/XLSX/PDF) — complements the read-only `document` tool
   {
     name: 'generate_document',
+    when: { fr: 'Produire un document structuré', en: 'Generate structured documents' },
     effect: 'reversible',
     category: 'document' as ToolCategory,
     keywords: ['generate', 'document', 'pptx', 'docx', 'xlsx', 'pdf', 'powerpoint', 'word', 'excel', 'slides', 'deck', 'report', 'create', 'export'],
@@ -1772,6 +1984,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Fleet — multi-Claude orchestration via peer-RPC (Phase (d).17)
   {
     name: 'fleet_room',
+    when: { fr: 'Réunir la flotte dans un salon', en: 'Coordinate a fleet room' },
     effect: 'emission',
     fleetSafe: false,
     category: 'utility' as ToolCategory,
@@ -1781,6 +1994,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'peer_delegate',
+    when: { fr: 'Confier une tâche à une machine distante de la flotte', en: 'Hand work to another fleet machine' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peer', 'delegate', 'fleet', 'consult', 'ask', 'collaborate', 'remote', 'claude', 'orchestrate', 'sub-agent', 'multi-ai', 'distributed', 'hermes', 'dispatch', 'dispatchProfile', 'profile', 'toolset', 'toolsets', 'policy'],
@@ -1789,6 +2003,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'peer_tool_invoke',
+    when: { fr: 'Invoquer un outil distant', en: 'Call a remote tool' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peer', 'tool', 'invoke', 'fleet', 'view_file', 'list_directory', 'search', 'read', 'remote', 'workspace', 'allowlist', 'file', 'oracle'],
@@ -1798,6 +2013,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'peer_chain',
+    when: { fr: 'Enchaîner plusieurs pairs', en: 'Chain remote peers' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peer', 'chain', 'fleet', 'delegate', 'multi-agent', 'collaborate', 'orchestrate', 'hermes', 'handoff', 'roles', 'review', 'safe', 'code'],
@@ -1806,6 +2022,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'list_peers',
+    when: { fr: 'Lister les machines de la flotte', en: 'List fleet machines' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peers', 'fleet', 'connected', 'remote', 'claudes', 'list', 'discover', 'status', 'provider', 'model', 'capabilities', 'route', 'routing', 'hermes', 'dispatch'],
@@ -1814,6 +2031,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'route_peer',
+    when: { fr: 'Choisir le pair compétent', en: 'Choose a qualified peer' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['peer', 'route', 'fleet', 'model', 'provider', 'capability', 'delegate', 'multi-ai', 'orchestrate', 'select', 'hermes', 'dispatch', 'chain', 'roles', 'dispatchProfile', 'profile', 'toolset', 'toolsets', 'policy', 'safe', 'review', 'research', 'code'],
@@ -1824,6 +2042,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // AskUserQuestion (structured multi-option mid-task questions)
   {
     name: 'ask_user_question',
+    when: { fr: 'Demander une précision utilisateur', en: 'Clarify user requirements' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['ask', 'question', 'user', 'clarify', 'choose', 'option', 'decide', 'multi-choice', 'prompt', 'interactive', 'pick'],
@@ -1834,6 +2053,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // ExitPlanMode (request approval to leave plan mode)
   {
     name: 'exit_plan_mode',
+    when: { fr: 'Sortir du mode planification', en: 'Leave planning mode' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['plan', 'exit', 'approve', 'approval', 'leave', 'execute', 'proceed', 'unlock', 'sign-off'],
@@ -1842,6 +2062,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'submit_plan',
+    when: { fr: 'Soumettre un plan pour approbation', en: 'Submit a plan for approval' },
     effect: 'reversible',
     category: 'planning' as ToolCategory,
     keywords: [
@@ -1856,6 +2077,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // Codebase replace
   {
     name: 'codebase_replace',
+    when: { fr: 'Remplacer du texte dans plusieurs fichiers', en: 'Replace across files' },
     effect: 'reversible',
     category: 'file_write' as ToolCategory,
     keywords: ['replace', 'find', 'rename', 'refactor', 'codebase', 'search', 'substitute', 'sed', 'bulk', 'mass', 'global'],
@@ -1868,6 +2090,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // read their transcript, message them, or spawn isolated sandboxed sub-agents.
   {
     name: 'sessions_list',
+    when: { fr: 'Lister les conversations passées', en: 'List prior conversations' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['sessions', 'list', 'active', 'agents', 'discover', 'coordination', 'multi-agent'],
@@ -1877,6 +2100,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'sessions_history',
+    when: { fr: 'Relire un échange antérieur', en: 'Read past conversation history' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['sessions', 'history', 'transcript', 'messages', 'review', 'context', 'multi-agent'],
@@ -1886,6 +2110,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'session_search',
+    when: { fr: 'Rechercher une décision ou un terme dans les conversations de la semaine passée', en: 'Search previous discussions by week, topic or decision' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['session', 'sessions', 'search', 'history', 'saved', 'recall', 'fts', 'conversation', 'hermes'],
@@ -1895,6 +2120,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'sessions_send',
+    when: { fr: 'Transmettre à une autre session', en: 'Send to another session' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['sessions', 'send', 'message', 'communicate', 'notify', 'multi-agent', 'broadcast'],
@@ -1903,6 +2129,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'sessions_spawn',
+    when: { fr: 'Ouvrir une nouvelle session', en: 'Spawn a new session' },
     effect: 'emission',
     category: 'utility' as ToolCategory,
     keywords: ['sessions', 'spawn', 'create', 'subagent', 'delegate', 'parallel', 'subtask', 'multi-agent'],
@@ -1911,6 +2138,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'code_explorer_ask',
+    when: { fr: 'Étudier les répercussions et appelants du code', en: 'Explore code impact and callers' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['code-explorer', 'ask', 'query', 'understand', 'explain', 'search', 'related files', 'dependents', 'tests'],
@@ -1920,6 +2148,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'screen_memory',
+    when: { fr: 'Retrouver une information vue à l’écran', en: 'Recall screen history' },
     effect: 'read',
     category: 'utility' as ToolCategory,
     keywords: ['screen', 'memory', 'screenpipe', 'recall', 'what did i see', 'history', 'ocr', 'audio', 'transcript', 'said', 'heard'],
@@ -1931,6 +2160,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   // ---- 20 pre-authored tools (wired 2026-07-05) ----
   {
     name: 'scaffold_app',
+    when: { fr: 'Initialiser un squelette applicatif', en: 'Scaffold a starter app' },
     effect: 'reversible',
     category: 'file_write',
     keywords: ['scaffold', 'template', 'app', 'project', 'generate', 'node-cli', 'react', 'express', 'expo', 'mobile'],
@@ -1940,6 +2170,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'project_map',
+    when: { fr: 'Cartographier les modules du projet', en: 'Map project modules' },
     effect: 'read',
     category: 'codebase',
     keywords: ['project', 'map', 'tree', 'structure', 'entrypoint', 'languages'],
@@ -1949,6 +2180,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'dep_inspect',
+    when: { fr: 'Examiner les versions des dépendances', en: 'Inspect dependency versions' },
     effect: 'read',
     category: 'codebase',
     keywords: ['dependencies', 'package.json', 'scripts', 'engines', 'lockfile', 'npm'],
@@ -1958,6 +2190,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'code_stats',
+    when: { fr: 'Mesurer les lignes de code', en: 'Count lines of code' },
     effect: 'read',
     category: 'codebase',
     keywords: ['code', 'stats', 'lines', 'languages', 'comments', 'largest files'],
@@ -1967,6 +2200,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'git_summary',
+    when: { fr: 'Résumer les modifications Git', en: 'Summarize git changes' },
     effect: 'emission',
     category: 'git',
     keywords: ['git', 'summary', 'status', 'branch', 'commit', 'ahead', 'behind'],
@@ -1976,6 +2210,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'todo_scan',
+    when: { fr: 'Repérer les commentaires TODO', en: 'Locate TODO comments' },
     effect: 'read',
     category: 'codebase',
     keywords: ['todo', 'fixme', 'hack', 'xxx', 'scan', 'markers'],
@@ -1985,6 +2220,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'json_query',
+    when: { fr: 'Interroger des données JSON', en: 'Query JSON data' },
     effect: 'read',
     category: 'utility',
     keywords: ['json', 'query', 'path', 'inspect', 'data'],
@@ -1994,6 +2230,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'csv_preview',
+    when: { fr: 'Prévisualiser les lignes CSV', en: 'Preview CSV rows' },
     effect: 'read',
     category: 'utility',
     keywords: ['csv', 'preview', 'columns', 'rows', 'types', 'data'],
@@ -2003,6 +2240,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'env_doctor',
+    when: { fr: 'Diagnostiquer les prérequis locaux', en: 'Diagnose environment prerequisites' },
     effect: 'emission',
     category: 'system',
     keywords: ['environment', 'doctor', 'node', 'node_modules', 'scripts', 'config', 'git', 'docker'],
@@ -2012,6 +2250,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'port_check',
+    when: { fr: 'Vérifier un port local', en: 'Check local port availability' },
     effect: 'emission',
     category: 'system',
     keywords: ['port', 'check', 'loopback', 'available', 'listening', 'server'],
@@ -2021,6 +2260,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'lint_project',
+    when: { fr: 'Contrôler les règles de style', en: 'Check lint rules' },
     effect: 'emission',
     category: 'system',
     keywords: ['lint', 'eslint', 'quality'],
@@ -2030,6 +2270,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'test_runner',
+    when: { fr: 'Exécuter les tests automatisés', en: 'Run automated tests' },
     effect: 'emission',
     category: 'system',
     keywords: ['test', 'vitest', 'jest'],
@@ -2039,6 +2280,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'format_project',
+    when: { fr: 'Formater les sources', en: 'Format project sources' },
     effect: 'emission',
     category: 'system',
     keywords: ['format', 'prettier'],
@@ -2048,6 +2290,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'bundle_analyze',
+    when: { fr: 'Mesurer la taille du paquet produit', en: 'Analyze bundle size' },
     effect: 'read',
     category: 'codebase',
     keywords: ['bundle', 'dist', 'gzip'],
@@ -2057,6 +2300,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'build_project',
+    when: { fr: 'Compiler le projet', en: 'Build project artifacts' },
     effect: 'emission',
     category: 'system',
     keywords: ['build', 'compile'],
@@ -2066,6 +2310,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'license_check',
+    when: { fr: 'Vérifier les licences des dépendances et obligations légales', en: 'Check dependency licenses and obligations' },
     effect: 'read',
     category: 'codebase',
     keywords: ['license', 'compliance', 'dependencies'],
@@ -2075,6 +2320,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'sbom_generate',
+    when: { fr: 'Inventorier les composants logiciels', en: 'Generate a software bill of materials' },
     effect: 'read',
     category: 'codebase',
     keywords: ['sbom', 'dependencies', 'supply-chain'],
@@ -2084,6 +2330,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'http_probe',
+    when: { fr: 'Vérifier la réponse HTTP', en: 'Check HTTP response' },
     effect: 'emission',
     category: 'web',
     keywords: ['http', 'probe', 'loopback'],
@@ -2093,6 +2340,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'file_search',
+    when: { fr: 'Rechercher une expression régulière dans les fichiers', en: 'Search text files with a regular expression' },
     effect: 'read',
     category: 'file_search',
     keywords: ['search', 'regex', 'files'],
@@ -2102,6 +2350,7 @@ export const TOOL_METADATA: ToolMetadata[] = [
   },
   {
     name: 'diff_files',
+    when: { fr: 'Comparer deux fichiers', en: 'Compare two files' },
     effect: 'read',
     category: 'file_search',
     keywords: ['diff', 'files', 'lcs'],
@@ -2110,6 +2359,29 @@ export const TOOL_METADATA: ToolMetadata[] = [
     fleetSafe: true,
   },
 ];
+
+let metadataByName: Map<string, ToolMetadata> | undefined;
+
+function metadataByNameMap(): Map<string, ToolMetadata> {
+  if (!metadataByName) {
+    metadataByName = new Map(TOOL_METADATA.map((entry) => [entry.name, entry]));
+  }
+  return metadataByName;
+}
+
+/**
+ * Catalog row for a tool name. An alias with no row of its own inherits its
+ * target, so effect, fleetSafe and keywords stay those of the implementation.
+ * A direct row still wins: the alias inventory test rejects a class that
+ * differs from the target.
+ */
+export function catalogMetadataFor(name: string): ToolMetadata | undefined {
+  const direct = metadataByNameMap().get(name);
+  if (direct) return direct;
+  const target = TOOL_ALIASES[name];
+  if (!target || target === name) return undefined;
+  return metadataByNameMap().get(target);
+}
 
 /** Metadata visible to RAG / BM25. Gated tools stay out of the index when disabled. */
 export function getActiveToolMetadata(): ToolMetadata[] {
@@ -2122,15 +2394,15 @@ export function getActiveToolMetadata(): ToolMetadata[] {
  */
 export const CATEGORY_KEYWORDS: Record<ToolCategory, string[]> = {
   file_read: ['read', 'view', 'show', 'display', 'content', 'open', 'look', 'see', 'check', 'what is in', 'contents of'],
-  file_write: ['create', 'edit', 'modify', 'change', 'update', 'write', 'add', 'fix', 'refactor', 'replace', 'delete', 'remove'],
-  file_search: ['search', 'find', 'locate', 'where', 'grep', 'look for', 'which file', 'contains'],
+  file_write: ['modifier', 'supprimer', 'create', 'edit', 'modify', 'change', 'update', 'write', 'add', 'fix', 'refactor', 'replace', 'delete', 'remove'],
+  file_search: ['chercher', 'search', 'find', 'locate', 'where', 'grep', 'look for', 'which file', 'contains'],
   system: ['run', 'execute', 'install', 'build', 'test', 'compile', 'npm', 'yarn', 'pip', 'command', 'terminal', 'docker', 'container', 'kubernetes', 'k8s', 'kubectl', 'pod', 'deployment', 'compose'],
   git: ['git', 'commit', 'push', 'pull', 'branch', 'merge', 'diff', 'status', 'version control'],
   web: ['search online', 'google', 'web', 'internet', 'fetch url', 'website', 'documentation', 'latest', 'news', 'browser', 'automate', 'click', 'fill form', 'screenshot', 'scrape', 'headless', 'ui test', 'observe', 'extract from page', 'assert page', 'stagehand', 'weather', 'météo', 'meteo', 'forecast', 'temperature', 'actualité', 'actualite', 'current events', 'real time', 'real-time'],
   planning: ['plan', 'todo', 'task', 'organize', 'steps', 'breakdown'],
   media: ['image', 'audio', 'video', 'screenshot', 'picture', 'photo', 'sound', 'music', 'capture', 'camera', 'webcam', 'vision', 'clip', 'film', 'animation', 'dessin', 'illustration', 'voix'],
   document: ['pdf', 'document', 'docx', 'xlsx', 'word', 'excel', 'archive', 'zip'],
-  utility: ['diagram', 'chart', 'export', 'qr', 'visualize', 'convert'],
+  utility: ['exporter', 'diagram', 'flowchart', 'chart', 'export', 'qr', 'visualize', 'convert'],
   codebase: ['codebase', 'structure', 'architecture', 'analyze', 'overview', 'dependencies'],
   mcp: ['mcp', 'external', 'server', 'plugin']
 };

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-identity",
+  "kind": "field",
+  "result": "failed",
+  "date": "2026-12-08T02:10:26+01:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/08-annexe-17-sans-verdict.json",
+  "artifactSha256": "13d1cc5a40511ff094e0724684b7b1403da5375903fb3d46abb3c778a2c2211c",
+  "summary": "Le contrôle annexe sort en code 17 : « TEMOIN-ANNEXE-17 ».",
+  "observed": [
+    "TEMOIN-ANNEXE-17"
+  ],
+  "sourceDigest": "cf23931a351717d424c3555a2713f569492f69781f8f520e340757c2dd15e7fa",
+  "lane": "Recette CLI et terminal de QA",
+  "prerequisites": "Linux x64, Node 24, HOME isolé"
+}

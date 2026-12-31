@@ -11,7 +11,7 @@ const state = vi.hoisted(() => ({
     toolName: name,
     duration: 1,
   })),
-  confirm: vi.fn(async () => ({ confirmed: true })),
+  confirm: vi.fn(async (): Promise<{ confirmed: boolean; feedback?: string }> => ({ confirmed: true })),
 }));
 
 vi.mock('../src/main/utils/core-loader', () => ({

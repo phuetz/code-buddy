@@ -24,7 +24,6 @@ génération de documentation interrompue par timeout.
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/docs/terminal.txt)
 
 ## Invocation prévue
 

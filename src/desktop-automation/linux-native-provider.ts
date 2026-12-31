@@ -4,8 +4,9 @@
  * Uses xdotool, xclip, wmctrl, and xrandr for desktop automation on Linux/X11.
  */
 
-import { spawn, execSync as nodeExecSync } from 'child_process';
+import { spawn, execFileSync, execSync as nodeExecSync } from 'child_process';
 import { BaseNativeProvider } from './base-native-provider.js';
+import { typeUnicodeOnLinux } from './linux-text-input.js';
 import type {
   ProviderCapabilities,
   MousePosition,
@@ -241,10 +242,12 @@ export class LinuxNativeProvider extends BaseNativeProvider {
 
   async type(text: string, options?: TypeOptions): Promise<void> {
     this.ensureInitialized();
+    if (typeUnicodeOnLinux(text, options?.delay)) return;
     const delay = options?.delay ?? 30;
-    // Escape backslashes and double quotes for shell safety
-    const escapedText = text.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-    await this.exec(`xdotool type --delay ${delay} "${escapedText}"`);
+    execFileSync('xdotool', ['type', '--delay', String(delay), '--', text], {
+      encoding: 'utf-8',
+      timeout: 10000,
+    });
   }
 
   async hotkey(sequence: HotkeySequence): Promise<void> {

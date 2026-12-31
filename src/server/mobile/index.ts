@@ -6,17 +6,20 @@
  */
 
 import express, { Router, type Request, type Response, type NextFunction } from 'express';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../../utils/logger.js';
-import { isDirectLoopbackRequest } from '../middleware/auth.js';
-import { verifyToken } from '../auth/jwt.js';
+import { isLocalOperatorRequest } from '../middleware/auth.js';
+import { isHostOwner } from '../middleware/resource-access.js';
+import { OPEN_MOBILE_ROUTES, ownerGate } from '../middleware/owner-gate.js';
+import { readActiveMobileJwt } from './request-auth.js';
 import { listAlbum, readAlbumEntry } from './album.js';
 import { buildMobileStatus } from './status.js';
 import { readConversationLog } from '../../companion/mobile-conversation-log.js';
 import { fetchLinkPreview } from './link-preview.js';
 import { forwardMobileTextToTelegram } from './telegram-forward.js';
+import { isMobileLisa3dEnabled, mobileLisa3dRouter, readMobileLisa3dShell, withMobileLisa3dWorker } from './lisa-3d.js';
 import {
   deletePushSubscription,
   isMobilePushEnabled,
@@ -78,6 +81,21 @@ mobilePwaRouter.use((_req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+/** On a server without authentication, the machine itself needs no token. With it, everyone shows one. */
+function isLocalWithoutToken(req: Request): boolean {
+  return req.app?.get?.('authEnabled') !== true && !req.headers.authorization && isLocalOperatorRequest(req);
+}
+
+/** Who is asking: a token, or the machine itself, which is the owner's. */
+function mobilePrincipal(req: Request): Parameters<typeof isHostOwner>[0] | undefined {
+  const payload = readActiveMobileJwt(req);
+  if (payload) return { ...payload, userId: payload.userId ?? payload.sub };
+  return isLocalWithoutToken(req) ? { identity: 'owner' } : undefined;
+}
+
+// This router comes before the global authentication: it has the same gate, for its own tokens.
+mobilePwaRouter.use(ownerGate(OPEN_MOBILE_ROUTES, mobilePrincipal));
+
 // `res.sendFile(absolutePath)` makes `send` apply its dotfile policy to EVERY
 // segment of the path, so any install under a hidden directory — the norm for a
 // global npm install (`~/.nvm/versions/node/...`, `~/.npm-global`) — 404s on its
@@ -88,6 +106,14 @@ export function sendAsset(res: Response, fileName: string, root: string = ASSETS
 }
 
 function sendHtml(res: Response, fileName: string): void {
+  if (isMobileLisa3dEnabled()) {
+    res.setHeader('Content-Security-Policy', MOBILE_PWA_CSP
+      .replace("script-src 'self'", "script-src 'self' 'wasm-unsafe-eval'")
+      .replace("connect-src 'self'", "connect-src 'self' blob:"));
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(readMobileLisa3dShell(ASSETS_DIR, fileName));
+    return;
+  }
   res.setHeader('Content-Security-Policy', MOBILE_PWA_CSP);
   sendAsset(res, fileName);
 }
@@ -104,7 +130,18 @@ mobilePwaRouter.get('/manifest.webmanifest', (_req: Request, res: Response) => {
 mobilePwaRouter.get('/sw.js', (_req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/javascript');
   res.setHeader('Service-Worker-Allowed', '/__codebuddy__/mobile/');
+  if (isMobileLisa3dEnabled()) {
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(withMobileLisa3dWorker(readFileSync(path.join(ASSETS_DIR, 'sw.js'), 'utf8')));
+    return;
+  }
   sendAsset(res, 'sw.js');
+});
+
+mobilePwaRouter.use('/lisa-3d', mobileLisa3dRouter);
+mobilePwaRouter.get('/assets/index.html', (_req, res, next) => {
+  if (isMobileLisa3dEnabled()) sendHtml(res, 'index.html');
+  else next(); // Preserve the historical express.static response and headers.
 });
 
 mobilePwaRouter.use(
@@ -120,18 +157,23 @@ mobilePwaRouter.use(
  * The album carries the couple's photos, so unlike the PWA shell it is NOT
  * public. This router is mounted BEFORE the global auth middleware (the shell
  * has to be reachable without a token), so the guard is enforced here: a valid
- * JWT, or a DIRECT loopback request — the same standard `requireLocal-
- * AnonymousAccess` applies, no proxy assertion is trusted.
+ * JWT or, on a server without authentication, a DIRECT loopback request — the
+ * same standard `requireLocalAnonymousAccess` applies.
  */
 export function requireAlbumAccess(req: Request, res: Response, next: NextFunction): void {
-  const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const secret = process.env.JWT_SECRET ?? '';
-  if (token && secret && verifyToken(token, secret)) {
-    next();
+  const payload = readActiveMobileJwt(req);
+  if (payload) {
+    // Photos and conversations belong to the people who chat: a token made for
+    // monitoring or for the fleet does not open them. No scopes = legacy `chat`.
+    if ((payload.scopes ?? ['chat']).some((scope) => scope === 'chat' || scope === 'admin')) {
+      next();
+      return;
+    }
+    res.status(403).json({ error: 'Forbidden', message: 'Album access requires chat scope' });
     return;
   }
-  if (isDirectLoopbackRequest(req.socket.remoteAddress, req.headers)) {
+  // A supplied but invalid/revoked credential must not fall back to local access.
+  if (isLocalWithoutToken(req)) {
     next();
     return;
   }
@@ -139,11 +181,7 @@ export function requireAlbumAccess(req: Request, res: Response, next: NextFuncti
 }
 
 function readRequestUserId(req: Request): string | undefined {
-  const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7).trim() : '';
-  const secret = process.env.JWT_SECRET ?? '';
-  if (!token || !secret) return undefined;
-  const payload = verifyToken(token, secret);
+  const payload = readActiveMobileJwt(req);
   const sub = payload && typeof (payload as { sub?: unknown }).sub === 'string'
     ? (payload as { sub: string }).sub
     : undefined;
@@ -233,8 +271,11 @@ mobilePwaRouter.get('/health', (_req: Request, res: Response) => {
   });
 });
 
-mobilePwaRouter.get('/status', async (_req: Request, res: Response) => {
-  res.json(await buildMobileStatus());
+// Provider, fleet peers and mood are the owner's. Another user only learns which buttons to show.
+mobilePwaRouter.get('/status', requireAlbumAccess, async (req: Request, res: Response) => {
+  res.json(isHostOwner(mobilePrincipal(req) ?? {})
+    ? await buildMobileStatus()
+    : { telegramForward: false, mobilePush: isMobilePushEnabled() });
 });
 
 mobilePwaRouter.get('/sessions', requireResumeAccess, (req: Request, res: Response) => {

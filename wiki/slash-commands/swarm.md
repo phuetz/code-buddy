@@ -24,7 +24,6 @@ Faire travailler plusieurs agents spécialisés sur une tâche.
 
 Attendu : Statut de l'essaim d'agents
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/swarm/terminal.txt)
 
 ## Invocation prévue
 

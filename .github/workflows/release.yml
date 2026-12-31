@@ -72,15 +72,38 @@ jobs:
     - name: Smoke tests (deterministic core suites)
       run: npm test -- tests/fleet tests/kanban
 
-    - name: Publish to npm
-      run: npm publish --access public
-
-    - name: Pack tarball
-      run: npm pack
-
     - name: Extract version from tag
       id: version
       run: echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+
+    # Garde du paquet : refuse toute carte des sources (*.map), fichier .env,
+    # secret, fichier privé (*.private.json, auth.json), chemin personnel
+    # (/home/<nom>, /data/<nom>, /Users/<nom>, C:\Users\<nom>), fichier _qa/
+    # ou manifeste/binaire divergent dans le tarball.
+    - name: Check npm pack policy and package contents
+      run: |
+        npm run check:pack
+        npm run check:package
+
+    - name: Pack verified release tarball
+      run: npm pack
+
+    - name: Verify tarball provenance, installed CLI and divergent manifest detection
+      run: |
+        VERSION="${{ steps.version.outputs.VERSION }}"
+        TARBALL="phuetz-code-buddy-${VERSION}.tgz"
+        node scripts/verify-candidate-package.mjs \
+          --tarball "$TARBALL" \
+          --expected-version "$VERSION" \
+          --expected-revision "${GITHUB_SHA}" \
+          --omit-optional \
+          --write-checksum "${TARBALL}.sha256" \
+          --report "${RUNNER_TEMP}/candidate-attestation.json"
+
+    - name: Publish verified tarball to npm
+      run: |
+        VERSION="${{ steps.version.outputs.VERSION }}"
+        npm publish "./phuetz-code-buddy-${VERSION}.tgz" --access public --provenance
 
     - name: Write release notes to a file
       # The body goes through a file, never through an argument: 2 200 commits between
@@ -88,6 +111,8 @@ jobs:
       # ("Argument list too long") and the release step died after npm had published.
       run: |
         VERSION="${{ steps.version.outputs.VERSION }}"
+        TARBALL="phuetz-code-buddy-${VERSION}.tgz"
+        TARBALL_SHA256="$(awk '{print $1}' "${TARBALL}.sha256")"
         NOTES="docs/RELEASE-NOTES-${VERSION}.md"
         {
           if [ -f "$NOTES" ]; then
@@ -99,6 +124,13 @@ jobs:
             echo
             echo "_Full history: see CHANGELOG.md._"
           fi
+          echo
+          echo "## Verification & Provenance"
+          echo
+          echo "- Commit: \`${GITHUB_SHA}\`"
+          echo "- Tarball: \`${TARBALL}\`"
+          echo "- SHA-256: \`${TARBALL_SHA256}\`"
+          echo "- Verify locally after install: \`buddy --version && buddy runtime status --expected-version ${VERSION} --expected-revision ${GITHUB_SHA} --check\`"
           echo
           echo "## Installation"
           echo
@@ -122,4 +154,6 @@ jobs:
         body_path: ${{ runner.temp }}/release-body.md
         draft: false
         prerelease: false
-        files: phuetz-code-buddy-${{ steps.version.outputs.VERSION }}.tgz
+        files: |
+          phuetz-code-buddy-${{ steps.version.outputs.VERSION }}.tgz
+          phuetz-code-buddy-${{ steps.version.outputs.VERSION }}.tgz.sha256

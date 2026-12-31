@@ -1,3 +1,4 @@
+import { filterRunArtifact, filterRunOutput } from './run-redaction.js';
 import { getDataRedactionEngine, type DataRedactionEngine } from '../security/data-redaction.js';
 import {
   type RunEvent,
@@ -52,6 +53,8 @@ export interface RunTrajectoryExportToolCall {
 }
 
 export interface RunTrajectoryExportToolResult {
+  callId?: string;
+  blockedBy?: string;
   durationMs?: number;
   error?: unknown;
   output?: unknown;
@@ -116,7 +119,6 @@ export function buildRunTrajectoryExport(
   const record = store.getRun(runId);
   if (!record) return null;
 
-  const events = store.getEvents(runId);
   const maxArtifactBytes = normalizeMaxBytes(options.maxArtifactBytes, DEFAULT_MAX_ARTIFACT_BYTES);
   const maxEventValueBytes = normalizeMaxBytes(options.maxEventValueBytes, DEFAULT_MAX_EVENT_VALUE_BYTES);
   const redaction: RedactionContext = {
@@ -124,8 +126,11 @@ export function buildRunTrajectoryExport(
     redactor: getDataRedactionEngine(),
   };
 
-  const summary = record.summary;
-  const run = buildExportRun(summary, record.metrics);
+  const count = (n: number): void => { redaction.count += n; };
+  const events = filterRunOutput(store.getEvents(runId), count);
+  const summary = filterRunOutput(record.summary, count);
+  const metrics = filterRunOutput(record.metrics, count);
+  const run = buildExportRun(summary, metrics);
   const prompt = buildPrompt(events, summary, redaction, maxEventValueBytes);
   const selectedContext = buildSelectedContext(events, redaction, maxEventValueBytes);
   const toolCalls = buildToolCalls(events, redaction, maxEventValueBytes);
@@ -165,7 +170,7 @@ export function buildRunTrajectoryExport(
     toolResults,
     artifacts,
     finalAnswer,
-    metrics: record.metrics,
+    metrics,
     events: redactedEvents,
   };
 }
@@ -328,6 +333,8 @@ function buildToolResults(
     .map((event, index) => ({ event, index }))
     .filter(({ event }) => event.type === 'tool_result')
     .map(({ event, index }): RunTrajectoryExportToolResult => ({
+      callId: firstString(event.data.toolCallId, event.data.callId, event.data.id),
+      blockedBy: firstString(event.data.blockedBy),
       durationMs: typeof event.data.durationMs === 'number' ? event.data.durationMs : undefined,
       error: event.data.error !== undefined ? redactValue(event.data.error, redaction, maxBytes) : undefined,
       output: extractToolOutput(event.data, redaction, maxBytes),
@@ -361,14 +368,15 @@ function buildArtifacts(
   maxBytes: number,
   redaction: RedactionContext,
 ): RunTrajectoryExportArtifact[] {
+  const count = (n: number): void => { redaction.count += n; };
   return artifacts.map((name) => {
-    const item: RunTrajectoryExportArtifact = { name };
+    const item: RunTrajectoryExportArtifact = { name: filterRunOutput(name, count) };
     if (!includeContent) return item;
 
     const content = store.getArtifact(runId, name);
     if (content === null) return item;
 
-    const preview = redactText(clipText(content, maxBytes), redaction);
+    const preview = clipText(redactText(filterRunArtifact(name, content, count), redaction), maxBytes);
     item.contentPreview = preview;
     item.includedContentBytes = preview.length;
     return item;
@@ -390,17 +398,15 @@ function extractToolOutput(
 
 function redactValue(value: unknown, redaction: RedactionContext, maxBytes: number): unknown {
   if (typeof value === 'string') {
-    return redactText(clipText(value, maxBytes), redaction);
+    return clipText(redactText(value, redaction), maxBytes);
   }
 
-  const preRedacted = isRecord(value) || Array.isArray(value)
-    ? redaction.redactor.redactObject(value as object)
-    : value;
-  const json = safeStringify(preRedacted);
-  const clipped = clipText(json, maxBytes);
-  const redacted = redactText(clipped, redaction);
+  // filterRunOutput already classified keys on the original structure.
+  // Keep the export's additional PII scan without reclassifying schema labels.
+  const json = redactText(safeStringify(value), redaction);
+  const redacted = clipText(json, maxBytes);
 
-  if (clipped.length !== json.length) return redacted;
+  if (redacted.length !== json.length) return redacted;
 
   try {
     return JSON.parse(redacted) as unknown;

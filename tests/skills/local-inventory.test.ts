@@ -15,6 +15,8 @@ beforeEach(async () => {
   process.chdir(home);
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
+  // Le hub vit dans le profil ; sans CODEBUDDY_HOME, c'est le ~/.codebuddy du HOME de test.
+  vi.stubEnv('CODEBUDDY_HOME', undefined);
   resetSkillsHub();
 });
 afterEach(async () => {

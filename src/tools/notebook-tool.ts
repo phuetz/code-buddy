@@ -5,12 +5,14 @@
  * Supports cell manipulation, execution output parsing, and code extraction.
  */
 
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import type { ToolResult } from '../types/index.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import { logger } from '../utils/logger.js';
+import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -114,6 +116,10 @@ export class NotebookTool {
   }): Promise<ToolResult> {
     try {
       const { action, path: filePath } = params;
+      if (action === 'execute_cell' || action === 'execute_all' || action === 'kernel_start') {
+        const refusal = importedHostRefusal();
+        if (refusal) return refusal;
+      }
 
       switch (action) {
         case 'read':
@@ -440,6 +446,14 @@ export class NotebookTool {
       return { success: false, error: `Cell ${cellIndex} is a ${cell.cell_type} cell, not a code cell` };
     }
 
+    const cellSource = Array.isArray(cell.source) ? cell.source.join('') : String(cell.source ?? '');
+    const importedGuard = await confirmImportedSkillCode(cellSource, path.dirname(path.resolve(filePath)), 'python');
+    if (importedGuard && !importedGuard.confirmed) {
+      return { success: false, error: importedGuard.error ?? 'Imported skill script not approved' };
+    }
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return { success: false, error: importedChanged };
+
     // Create a temporary notebook with just this cell
     const tempNotebook: Notebook = {
       nbformat: notebook.nbformat,
@@ -464,6 +478,7 @@ export class NotebookTool {
         tempPath,
       ];
 
+      assertHostLaunch();
       const { stderr } = await execFileAsync('jupyter', args, {
         timeout: ((timeout || 120) + 30) * 1000,
         cwd: path.dirname(resolvedPath),
@@ -527,6 +542,17 @@ export class NotebookTool {
     const resolvedPath = path.resolve(filePath);
     const outputName = path.basename(resolvedPath);
 
+    const allSource = (await this.loadNotebook(filePath)).cells
+      .filter(c => c.cell_type === 'code')
+      .map(c => (Array.isArray(c.source) ? c.source.join('') : String(c.source ?? '')))
+      .join('\n');
+    const importedGuard = await confirmImportedSkillCode(allSource, path.dirname(resolvedPath), 'python');
+    if (importedGuard && !importedGuard.confirmed) {
+      return { success: false, error: importedGuard.error ?? 'Imported skill script not approved' };
+    }
+    const importedChanged = importedGuard?.verifyUnchanged() ?? null;
+    if (importedChanged) return { success: false, error: importedChanged };
+
     try {
       const args = [
         'nbconvert',
@@ -538,6 +564,7 @@ export class NotebookTool {
         resolvedPath,
       ];
 
+      assertHostLaunch();
       const { stderr } = await execFileAsync('jupyter', args, {
         timeout: ((timeout || 120) + 30) * 1000,
         cwd: path.dirname(resolvedPath),
@@ -606,6 +633,7 @@ export class NotebookTool {
       const { spawn } = await import('child_process');
       const kernel = kernelName || 'python3';
 
+      assertHostLaunch();
       this.kernelProcess = spawn('jupyter', ['kernel', `--KernelManager.kernel_name=${kernel}`], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });

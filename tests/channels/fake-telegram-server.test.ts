@@ -3,22 +3,21 @@
  * These tests speak HTTP to 127.0.0.1 only. They must never call api.telegram.org.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TelegramChannel } from '../../src/channels/telegram/index.js';
 import {
   listenFakeTelegram,
   pushTextMessage,
-} from '../../_qa/gk10/fake-telegram.mjs';
+} from '../fixtures/telegram/fake-telegram.mjs';
 
 const TOKEN = '123456:gk10-fake-token';
 
-describe('fake Telegram Bot API (_qa/gk10/fake-telegram.mjs)', () => {
+describe('fake Telegram Bot API (tracked synthetic fixture)', () => {
   const previousBase = process.env.TELEGRAM_API_BASE;
   const previousHome = process.env.HOME;
   const previousOffsetDir = process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR;
-  const qaHomeRoot = path.join(process.cwd(), '_qa', 'gk10', 'home');
+  let home: string | undefined;
   let fake: Awaited<ReturnType<typeof listenFakeTelegram>> | undefined;
   let originalFetch: typeof fetch;
 
@@ -32,12 +31,13 @@ describe('fake Telegram Bot API (_qa/gk10/fake-telegram.mjs)', () => {
     else process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = previousOffsetDir;
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
+    home = undefined;
   });
 
   async function start() {
     originalFetch = globalThis.fetch;
-    fs.mkdirSync(qaHomeRoot, { recursive: true });
-    const home = fs.mkdtempSync(path.join(qaHomeRoot, 'fake-'));
+    home = makeTmpDir('gk10-fake-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
     fake = await listenFakeTelegram({ token: TOKEN, port: 0 });
@@ -92,6 +92,25 @@ describe('fake Telegram Bot API (_qa/gk10/fake-telegram.mjs)', () => {
     expect(dumped).not.toContain(TOKEN);
     expect(dumped).toContain('<redacted-token>');
     expect(dumped).not.toContain('api.telegram.org');
+  });
+
+  it('accepts widget sends, state edits and query answers through the real client', async () => {
+    const server = await start();
+    const previous = process.env.CODEBUDDY_TELEGRAM_WIDGETS;
+    process.env.CODEBUDDY_TELEGRAM_WIDGETS = 'true';
+    try {
+      const bot = new TelegramChannel({ type: 'telegram', enabled: true, token: TOKEN });
+      const sent = await bot.sendWidget('4242', { html: '<b>run</b>', chat_data: '{"step":0}' });
+      expect(sent.message_id).toBeGreaterThan(0);
+      await bot.editMessageWidgetData('4242', sent.message_id, { chat_data: '{"step":1}' });
+      await bot.answerWidgetQuery('query-test', 'ok');
+      const outbound = await fetch(`${server.base}/_qa/outbound`).then(r => r.json());
+      expect(outbound.outbound.map((row: { method: string }) => row.method)).toEqual(['sendWidget', 'editMessageWidgetData', 'answerWidgetQuery']);
+      expect(outbound.outbound[1].chat_data).toBe('{"step":1}');
+    } finally {
+      if (previous === undefined) delete process.env.CODEBUDDY_TELEGRAM_WIDGETS;
+      else process.env.CODEBUDDY_TELEGRAM_WIDGETS = previous;
+    }
   });
 
   it('long-polls getUpdates until a message is pushed, then honours offset', async () => {

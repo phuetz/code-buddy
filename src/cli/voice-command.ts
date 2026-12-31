@@ -93,6 +93,19 @@ export async function runVoiceCommand(options: VoiceCommandOptions = {}): Promis
       `${options.once ? '' : ' Ctrl-C to quit.'}`
   );
 
+  // Sur GPU, recharger le modèle à chaque phrase (mode ponctuel) coûterait plus que le calcul.
+  let releaseSpeechWorker: (() => Promise<void>) | undefined;
+  if (!options.transcribe) {
+    const { sttGpuRequested } = await import('../voice/stt-gpu.js');
+    if (sttGpuRequested()) {
+      const { keepSpeechWorkerResident, prewarmSpeechWorker } = await import(
+        '../sensory/speech-reaction.js'
+      );
+      releaseSpeechWorker = keepSpeechWorkerResident();
+      void prewarmSpeechWorker();
+    }
+  }
+
   try {
     let round = 0;
     for (;;) {
@@ -117,5 +130,6 @@ export async function runVoiceCommand(options: VoiceCommandOptions = {}): Promis
   } finally {
     await flushConversation?.();
     disposeConversation?.();
+    await releaseSpeechWorker?.();
   }
 }

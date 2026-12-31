@@ -22,7 +22,6 @@ Aucun rapport après /scan-todos, malgré 60 secondes d’attente. La fixture co
 
 Attendu : Rapport de detection des commentaires AI directifs
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays-async/cases/scan-todos/terminal.txt)
 
 ## Invocation prévue
 

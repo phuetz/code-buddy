@@ -1,3 +1,6 @@
+import { integrationCommand, integrationSearch } from '../host-command.js';
+import { importedToolRefusal, importedHostRefusal } from '../../security/imported-skill-host.js';
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * JSON-RPC Server for code-buddy
  *
@@ -33,8 +36,10 @@ import {
   ServerCapabilities,
 } from './protocol.js';
 
+import type { CodeBuddyClient, CodeBuddyMessage } from '../../codebuddy/client.js';
+import type { createAuxiliaryClientKeeper } from '../../providers/auxiliary-llm.js';
+
 // Import code-buddy internals (lazy loaded to reduce startup time)
-let codebuddyClient: unknown = null;
 let fcsRuntime: unknown = null;
 
 export interface JsonRpcServerOptions {
@@ -54,6 +59,7 @@ export class JsonRpcServer {
   private conversationHistory: Map<string, Array<{ role: string; content: string }>> = new Map();
   private contextFiles: Map<string, { content: string; size: number }> = new Map();
   private options: JsonRpcServerOptions;
+  private keepClient?: ReturnType<typeof createAuxiliaryClientKeeper>;
 
   constructor(options: JsonRpcServerOptions = {}) {
     this.options = options;
@@ -259,16 +265,20 @@ export class JsonRpcServer {
     return null;
   }
 
-  private async handleAiComplete(params: AiCompleteParams): Promise<AiCompleteResult> {
-    // Lazy load grok client
-    if (!codebuddyClient) {
-      const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-      const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-      const apiKey = this.options.apiKey || resolveActiveProviderApiKey() || '';
-      codebuddyClient = new CodeBuddyClient(apiKey);
-    }
+  /** `--api-key` names an xAI key; otherwise the provider configured on this machine. */
+  private async clientOfSession(): Promise<CodeBuddyClient> {
+    const { createAuxiliaryClientKeeper, xaiKeySettings } = await import('../../providers/auxiliary-llm.js');
+    this.keepClient ??= createAuxiliaryClientKeeper('json_rpc');
+    return this.keepClient({
+      purpose: 'the JSON-RPC server',
+      ownRoleOnly: true,
+      ...(this.options.apiKey ? { settings: xaiKeySettings(this.options.apiKey) } : {}),
+    });
+  }
 
-    const client = codebuddyClient as { chat: (messages: Array<{ role: string; content: string }>) => Promise<{ choices: Array<{ message: { content: string } }>; usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } }> };
+  private async handleAiComplete(params: AiCompleteParams): Promise<AiCompleteResult> {
+    const client = await this.clientOfSession();
+    const model = params.options?.model?.trim() || client.getCurrentModel();
 
     const systemPrompt = params.context?.language
       ? `You are a code completion assistant for ${params.context.language}. Provide only the code to complete, no explanations.`
@@ -283,12 +293,12 @@ export class JsonRpcServer {
       { role: 'user', content: userPrompt },
     ];
 
-    const response = await client.chat(messages);
+    const response = await client.chat(messages as CodeBuddyMessage[], undefined, { model });
     const content = response.choices?.[0]?.message?.content || '';
 
     return {
       text: content,
-      model: params.options?.model || 'grok-2',
+      model,
       usage: response.usage ? {
         promptTokens: response.usage.prompt_tokens,
         completionTokens: response.usage.completion_tokens,
@@ -309,15 +319,8 @@ export class JsonRpcServer {
     // Add user message
     history.push({ role: 'user', content: params.message });
 
-    // Lazy load grok client
-    if (!codebuddyClient) {
-      const { CodeBuddyClient } = await import('../../codebuddy/index.js');
-      const { resolveActiveProviderApiKey } = await import('../../config/env-schema.js');
-      const apiKey = this.options.apiKey || resolveActiveProviderApiKey() || '';
-      codebuddyClient = new CodeBuddyClient(apiKey);
-    }
-
-    const client = codebuddyClient as { chat: (messages: Array<{ role: string; content: string }>) => Promise<{ choices: Array<{ message: { content: string } }> }> };
+    const client = await this.clientOfSession();
+    const model = client.getCurrentModel();
 
     // Build context from files
     let contextPrompt = '';
@@ -337,7 +340,7 @@ export class JsonRpcServer {
       ? [{ role: 'system', content: contextPrompt }, ...history]
       : history;
 
-    const response = await client.chat(messages);
+    const response = await client.chat(messages as CodeBuddyMessage[]);
     const content = response.choices?.[0]?.message?.content || '';
 
     // Add assistant response to history
@@ -346,7 +349,7 @@ export class JsonRpcServer {
     return {
       response: content,
       conversationId,
-      model: 'grok-2',
+      model,
     };
   }
 
@@ -426,12 +429,10 @@ export class JsonRpcServer {
   }
 
   private async handleToolsCall(params: ToolsCallParams): Promise<ToolsCallResult> {
+    const refusal = importedToolRefusal(params.name);
+    if (refusal) return refusal;
     const fs = await import('fs/promises');
     const path = await import('path');
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     try {
       switch (params.name) {
         case 'read_file': {
@@ -461,15 +462,14 @@ export class JsonRpcServer {
         case 'search_files': {
           const pattern = params.arguments.pattern as string;
           const searchPath = (params.arguments.path as string) || '.';
-          const { stdout } = await execAsync(`grep -r -l "${pattern}" "${searchPath}" 2>/dev/null || true`);
-          const files = stdout.trim().split('\n').filter(Boolean);
+          const files = await integrationSearch(pattern, searchPath, true);
           return { success: true, result: files };
         }
 
         case 'execute_command': {
           const command = params.arguments.command as string;
           const cwd = (params.arguments.cwd as string) || this.options.workdir || process.cwd();
-          const { stdout, stderr } = await execAsync(command, { cwd });
+          const { stdout, stderr } = await integrationCommand(command, { cwd });
           return { success: true, result: { stdout, stderr } };
         }
 
@@ -485,6 +485,8 @@ export class JsonRpcServer {
   }
 
   private async handleFcsExecute(params: FcsExecuteParams): Promise<FcsExecuteResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return { ...refusal, output: [], duration: 0 };
     // Lazy load FCS runtime
     if (!fcsRuntime) {
       const { FCSRuntime } = await import('../../scripting/runtime.js');
@@ -594,14 +596,10 @@ export class JsonRpcServer {
   }
 
   private async handleGitStatus(): Promise<{ status: string; branch: string }> {
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     const cwd = this.options.workdir || process.cwd();
 
-    const { stdout: status } = await execAsync('git status --porcelain', { cwd });
-    const { stdout: branch } = await execAsync('git branch --show-current', { cwd });
+    const { stdout: status } = await integrationCommand(safeGitCommand('git status --porcelain'), { cwd });
+    const { stdout: branch } = await integrationCommand(safeGitCommand('git branch --show-current'), { cwd });
 
     return {
       status: status.trim(),
@@ -610,14 +608,10 @@ export class JsonRpcServer {
   }
 
   private async handleGitDiff(params: { staged?: boolean }): Promise<{ diff: string }> {
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     const cwd = this.options.workdir || process.cwd();
     const cmd = params.staged ? 'git diff --staged' : 'git diff';
 
-    const { stdout } = await execAsync(cmd, { cwd });
+    const { stdout } = await integrationCommand(safeGitCommand(cmd), { cwd });
     return { diff: stdout };
   }
 

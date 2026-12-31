@@ -1,9 +1,12 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * Shared low-level ElevenLabs HTTP client.
  *
  * Keep authentication and synthesis request construction in one place so the
  * talk-mode provider and Lisa's resident voice path cannot drift apart.
  */
+
+import { elevenLabsLanguageField } from './elevenlabs-language.js';
 
 export const ELEVENLABS_API_URL = 'https://api.elevenlabs.io/v1';
 export const DEFAULT_ELEVENLABS_MODEL = 'eleven_flash_v2_5';
@@ -13,6 +16,8 @@ export interface ElevenLabsSpeechRequest {
   voiceId: string;
   text: string;
   modelId: string;
+  /** ISO 639 code. Dropped unless {@link elevenLabsLanguageField} accepts the model. */
+  languageCode?: string;
   outputFormat?: string;
   voiceSettings?: {
     stability?: number;
@@ -31,6 +36,26 @@ export interface ElevenLabsSpeechResponse {
   characterCost?: number;
 }
 
+function speechPayload(request: ElevenLabsSpeechRequest): string {
+  const languageCode = elevenLabsLanguageField(request.modelId, request.languageCode);
+  return JSON.stringify({
+    text: request.text,
+    model_id: request.modelId,
+    ...(languageCode ? { language_code: languageCode } : {}),
+    ...(request.voiceSettings
+      ? {
+          voice_settings: {
+            stability: request.voiceSettings.stability ?? 0.5,
+            similarity_boost: request.voiceSettings.similarityBoost ?? 0.75,
+            style: request.voiceSettings.style ?? 0,
+            use_speaker_boost: request.voiceSettings.useSpeakerBoost ?? true,
+            ...(request.voiceSettings.speed !== undefined ? { speed: request.voiceSettings.speed } : {}),
+          },
+        }
+      : {}),
+  });
+}
+
 function acceptFor(outputFormat: string): string {
   if (outputFormat.startsWith('pcm_')) return 'audio/pcm';
   if (outputFormat.startsWith('wav_')) return 'audio/wav';
@@ -44,7 +69,7 @@ function acceptFor(outputFormat: string): string {
 export async function requestElevenLabsSpeech(
   request: ElevenLabsSpeechRequest
 ): Promise<ElevenLabsSpeechResponse> {
-  const fetchImpl = request.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(request.fetchImpl);
   const outputFormat = request.outputFormat ?? 'mp3_44100_128';
   const url = new URL(
     `${ELEVENLABS_API_URL}/text-to-speech/${encodeURIComponent(request.voiceId)}`
@@ -58,21 +83,7 @@ export async function requestElevenLabsSpeech(
       'Content-Type': 'application/json',
       Accept: acceptFor(outputFormat),
     },
-    body: JSON.stringify({
-      text: request.text,
-      model_id: request.modelId,
-      ...(request.voiceSettings
-        ? {
-            voice_settings: {
-              stability: request.voiceSettings.stability ?? 0.5,
-              similarity_boost: request.voiceSettings.similarityBoost ?? 0.75,
-              style: request.voiceSettings.style ?? 0,
-              use_speaker_boost: request.voiceSettings.useSpeakerBoost ?? true,
-              ...(request.voiceSettings.speed !== undefined ? { speed: request.voiceSettings.speed } : {}),
-            },
-          }
-        : {}),
-    }),
+    body: speechPayload(request),
     ...(request.signal ? { signal: request.signal } : {}),
   });
 
@@ -111,7 +122,7 @@ export interface ElevenLabsSpeechStreamResponse {
 export async function requestElevenLabsSpeechStream(
   request: ElevenLabsSpeechRequest
 ): Promise<ElevenLabsSpeechStreamResponse> {
-  const fetchImpl = request.fetchImpl ?? fetch;
+  const fetchImpl = guardedModelFetch(request.fetchImpl);
   const outputFormat = request.outputFormat ?? 'mp3_44100_128';
   const url = new URL(
     `${ELEVENLABS_API_URL}/text-to-speech/${encodeURIComponent(request.voiceId)}/stream`
@@ -125,21 +136,7 @@ export async function requestElevenLabsSpeechStream(
       'Content-Type': 'application/json',
       Accept: acceptFor(outputFormat),
     },
-    body: JSON.stringify({
-      text: request.text,
-      model_id: request.modelId,
-      ...(request.voiceSettings
-        ? {
-            voice_settings: {
-              stability: request.voiceSettings.stability ?? 0.5,
-              similarity_boost: request.voiceSettings.similarityBoost ?? 0.75,
-              style: request.voiceSettings.style ?? 0,
-              use_speaker_boost: request.voiceSettings.useSpeakerBoost ?? true,
-              ...(request.voiceSettings.speed !== undefined ? { speed: request.voiceSettings.speed } : {}),
-            },
-          }
-        : {}),
-    }),
+    body: speechPayload(request),
     ...(request.signal ? { signal: request.signal } : {}),
   });
 

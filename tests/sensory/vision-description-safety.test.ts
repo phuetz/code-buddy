@@ -14,7 +14,7 @@ describe('vision description safety', () => {
 
   it('redacts known secrets, PII and private paths before authorised egress', () => {
     const result = redactVisionDescriptionForEgress(
-      'mail test@example.com tel 06 12 34 56 78 clé sk-proj-abcdefghijklmnopqrstuvwxyz dans /home/user/secret.txt',
+      'mail test@example.com tel 01 00 00 00 00 clé sk-proj-abcdefghijklmnopqrstuvwxyz dans /home/user/secret.txt',
     );
     expect(result).toContain('[REDACTED:pii-email]');
     expect(result).toContain('[REDACTED:pii-phone]');

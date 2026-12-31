@@ -13,6 +13,40 @@ import { resolveSessionLimits } from '../../src/config/middleware-limits.js';
 const perMillion = (perThousand: number) => perThousand * 1000;
 
 describe('shared model prices', () => {
+  it.each([
+    // 40k uncached input + 5k output + 20k cache reads; prompt stays below 100k.
+    ['claude-opus-5-5', 4, 20, 0.2, 0.264],
+    ['claude-sonnet-5-5', 2, 10, 0.1, 0.132],
+    ['claude-haiku-5-5', 0.1, 0.5, 0.01, 0.0067],
+  ] as const)(
+    'calcule le tarif standard de %s avec lecture cache',
+    (model, input, output, cache, total) => {
+      const price = MODEL_PRICE_DATA[model];
+      const per1k = getPricingPer1k(model);
+      // All three rates are resolved by the shared adapter.
+      const cost =
+        40 * per1k.inputPer1k +
+        5 * per1k.outputPer1k +
+        20 * (per1k.cachedInputPer1k ?? NaN);
+      expect(cost).toBeCloseTo(total, 10);
+      expect(price).toMatchObject({
+        inputPerMillion: input,
+        outputPerMillion: output,
+        cachedInputPerMillion: cache,
+        source: 'https://platform.claude.com/docs/en/about-claude/pricing',
+        checkedAt: '2026-10-31',
+        verified: true,
+      });
+      expect(price?.scope).toContain('Batch');
+      if (model === 'claude-haiku-5-5') {
+        expect(price?.scope).toContain('100,000');
+        expect(price?.longContext).toEqual({
+          thresholdTokens: 100_000, inputPerMillion: 0.5, outputPerMillion: 2.5, cachedInputPerMillion: 0.05,
+        });
+      }
+    }
+  );
+
   it('keeps every overlapping consumer on the same input and output rate', () => {
     const router = new ModelRouter('/tmp/model-price-consistency');
     for (const [model, price] of Object.entries(MODEL_PRICE_DATA)) {
@@ -23,7 +57,12 @@ describe('shared model prices', () => {
       const adapter = getModelPricing(model);
       const tracker = TRACKER_PRICING[model];
       const indicator = INDICATOR_PRICING.find(entry => entry.model === model);
-      expect(registry, model).toEqual({ inputPerMillion: price.inputPerMillion, outputPerMillion: price.outputPerMillion });
+      expect(registry, model).toEqual({
+        inputPerMillion: price.inputPerMillion,
+        outputPerMillion: price.outputPerMillion,
+        ...(price.cachedInputPerMillion !== undefined ? { cachedInputPerMillion: price.cachedInputPerMillion } : {}),
+        ...(price.longContext !== undefined ? { longContext: price.longContext } : {}),
+      });
       expect(adapter, model).toEqual(registry);
       expect(tracker, model).toBeDefined();
       expect(perMillion(tracker!.inputPer1k), model).toBeCloseTo(price.inputPerMillion);
@@ -31,6 +70,7 @@ describe('shared model prices', () => {
       if (price.inputPerMillion > 0) {
         expect(indicator?.inputPer1M, model).toBe(price.inputPerMillion);
         expect(indicator?.outputPer1M, model).toBe(price.outputPerMillion);
+        expect(indicator?.cachedInputPer1M, model).toBe(price.cachedInputPerMillion);
       }
       const optimization = OPTIMIZATION_MODELS[model];
       if (optimization) expect(optimization.costPerMillionTokens, model).toBe(price.inputPerMillion);

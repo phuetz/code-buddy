@@ -61,19 +61,23 @@ describe('ConfirmationService.setInteractiveBridge', () => {
     service.dispose();
   });
 
-  it('dontAskAgain from the bridge sets the session flag', async () => {
+  it('dontAskAgain from the bridge retains only the exact approved operation', async () => {
     const service = freshService();
     service.setInteractiveBridge(async () => ({ confirmed: true, dontAskAgain: true }));
     await service.requestConfirmation({ operation: 'bash', filename: 'ls' }, 'bash');
-    // Next request short-circuits on the session flag without calling the bridge.
+    // The same operation reuses the grant; a different command needs review.
     let bridgeCalls = 0;
     service.setInteractiveBridge(async () => {
       bridgeCalls++;
       return { confirmed: true };
     });
-    const second = await service.requestConfirmation({ operation: 'bash', filename: 'pwd' }, 'bash');
+    const second = await service.requestConfirmation({ operation: 'bash', filename: 'ls' }, 'bash');
     expect(second.confirmed).toBe(true);
     expect(bridgeCalls).toBe(0);
+    expect(service.getSessionFlags().bashCommands).toBe(false);
+    const third = await service.requestConfirmation({ operation: 'bash', filename: 'pwd' }, 'bash');
+    expect(third.confirmed).toBe(true);
+    expect(bridgeCalls).toBe(1);
     service.dispose();
   });
 
@@ -103,6 +107,41 @@ describe('ConfirmationService.setInteractiveBridge', () => {
 
 describe('DesktopPermissionBridge detailed responses', () => {
   const request: EnginePermissionRequest = { id: 'req-1', operation: 'write_file', filename: '/tmp/y.txt' };
+
+  it('correlates simultaneous service requests through IPC in reverse order', async () => {
+    const service = freshService();
+    const ids: string[] = [];
+    const bridge = new DesktopPermissionBridge(event => {
+      if (event.type === 'permission.request') ids.push((event.payload as { bridgeId: string }).bridgeId);
+    });
+    service.setInteractiveBridge(async options => ({
+      confirmed: await bridge.requestPermission({ id: options.requestId!, operation: options.operation }) === 'allow',
+    }));
+    try {
+      const a = service.requestConfirmation({ operation: 'edit', filename: 'a', forcePrompt: true });
+      const b = service.requestConfirmation({ operation: 'edit', filename: 'b', forcePrompt: true });
+      expect(ids).toHaveLength(2);
+      bridge.handleResponse(ids[1]!, 'deny');
+      expect(await b).toMatchObject({ requestId: ids[1], confirmed: false });
+      bridge.handleResponse(ids[0]!, 'allow');
+      expect(await a).toMatchObject({ requestId: ids[0], confirmed: true });
+      expect(bridge.pendingCount).toBe(0);
+    } finally { bridge.cancelAll(); service.dispose(); }
+  });
+
+  it('dismisses and denies every dialog on host disconnect', async () => {
+    const dismissed: string[] = [];
+    const bridge = new DesktopPermissionBridge(event => {
+      if (event.type === 'permission.dismiss') dismissed.push((event.payload as { toolUseId: string }).toolUseId);
+    });
+    const a = bridge.requestPermission({ ...request, id: 'A' });
+    const b = bridge.requestPermission({ ...request, id: 'B' });
+    bridge.cancelAll();
+    expect(await Promise.all([a, b])).toEqual(['deny', 'deny']);
+    expect(dismissed).toEqual(['A', 'B']);
+    bridge.handleResponse('A', 'allow');
+    expect(bridge.pendingCount).toBe(0);
+  });
 
   it('round-trips the denial reason from handleResponse', async () => {
     const bridge = new DesktopPermissionBridge(() => {});

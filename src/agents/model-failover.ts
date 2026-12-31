@@ -1,3 +1,5 @@
+import { getAnthropicModel } from '../config/model-defaults.js';
+import { fallbackData, MODEL_DEFAULTS } from '../config/model-fallbacks.js';
 export interface FailoverEntry {
   provider: string;
   model: string;
@@ -104,7 +106,7 @@ export class ModelFailoverChain {
     if (process.env.GROK_API_KEY) {
       chain.addProvider({
         provider: 'grok',
-        model: 'grok-3',
+        model: fallbackData.onboarding.grok,
         apiKey: 'GROK_API_KEY',
         baseURL: process.env.GROK_BASE_URL,
       });
@@ -113,7 +115,7 @@ export class ModelFailoverChain {
     if (process.env.ANTHROPIC_API_KEY) {
       chain.addProvider({
         provider: 'claude',
-        model: 'claude-sonnet-4-20250514',
+        model: getAnthropicModel(),
         apiKey: 'ANTHROPIC_API_KEY',
       });
     }
@@ -121,7 +123,7 @@ export class ModelFailoverChain {
     if (process.env.OPENAI_API_KEY) {
       chain.addProvider({
         provider: 'chatgpt',
-        model: 'gpt-4o',
+        model: MODEL_DEFAULTS.openai,
         apiKey: 'OPENAI_API_KEY',
       });
     }
@@ -129,7 +131,7 @@ export class ModelFailoverChain {
     if (process.env.GOOGLE_API_KEY) {
       chain.addProvider({
         provider: 'gemini',
-        model: 'gemini-2.0-flash',
+        model: fallbackData.onboarding.gemini,
         apiKey: 'GOOGLE_API_KEY',
       });
     }

@@ -5,7 +5,12 @@
  */
 import type { Session } from '../types';
 
+export type HistorySectionKey = 'pinned' | 'today' | 'yesterday' | 'week' | 'month' | 'older';
+
 export interface HistorySection {
+  /** Stable id of the bucket, translated by the UI (`threads.groups.<key>`, E8). */
+  key: HistorySectionKey;
+  /** Historical French label, kept for callers that still read it. */
   label: string;
   sessions: Session[];
 }
@@ -32,16 +37,16 @@ export function groupSessions(
   startOfToday.setHours(0, 0, 0, 0);
   const today = startOfToday.getTime();
 
-  const buckets: Array<{ label: string; test: (s: Session) => boolean }> = [
-    { label: 'Épinglées', test: (s) => Boolean(s.pinned) },
-    { label: "Aujourd'hui", test: (s) => s.updatedAt >= today },
-    { label: 'Hier', test: (s) => s.updatedAt >= today - DAY },
-    { label: '7 derniers jours', test: (s) => s.updatedAt >= today - 7 * DAY },
-    { label: '30 derniers jours', test: (s) => s.updatedAt >= today - 30 * DAY },
-    { label: 'Plus ancien', test: () => true },
+  const buckets: Array<{ key: HistorySectionKey; label: string; test: (s: Session) => boolean }> = [
+    { key: 'pinned', label: 'Épinglées', test: (s) => Boolean(s.pinned) },
+    { key: 'today', label: "Aujourd'hui", test: (s) => s.updatedAt >= today },
+    { key: 'yesterday', label: 'Hier', test: (s) => s.updatedAt >= today - DAY },
+    { key: 'week', label: '7 derniers jours', test: (s) => s.updatedAt >= today - 7 * DAY },
+    { key: 'month', label: '30 derniers jours', test: (s) => s.updatedAt >= today - 30 * DAY },
+    { key: 'older', label: 'Plus ancien', test: () => true },
   ];
 
-  const sections: HistorySection[] = buckets.map(({ label }) => ({ label, sessions: [] }));
+  const sections: HistorySection[] = buckets.map(({ key, label }) => ({ key, label, sessions: [] }));
   for (const session of visible) {
     for (let i = 0; i < buckets.length; i++) {
       if (buckets[i]!.test(session)) {

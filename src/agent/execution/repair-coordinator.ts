@@ -9,6 +9,7 @@
  */
 
 import { EventEmitter } from "events";
+import { resolveModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import { getErrorMessage } from "../../types/index.js";
 import {
   RepairEngine,
@@ -106,6 +107,7 @@ export interface RepairCoordinatorEvents {
 export class RepairCoordinator extends EventEmitter {
   private config: RepairConfig;
   private repairEngine: RepairEngine | null = null;
+  private repairModel: string | undefined;
   private attemptCounts: Map<string, number> = new Map();
 
   constructor(
@@ -121,7 +123,10 @@ export class RepairCoordinator extends EventEmitter {
    * Initialize the repair engine lazily
    */
   private getRepairEngine(): RepairEngine {
-    if (!this.repairEngine) {
+    // The session model may have changed since the last repair.
+    const model = this.apiKey ? resolveModelForEndpoint(this.baseURL) : undefined;
+    if (!this.repairEngine || model !== this.repairModel) {
+      this.repairModel = model;
       this.repairEngine = createRepairEngine(
         this.config.engineConfig,
         this.apiKey,

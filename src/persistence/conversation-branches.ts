@@ -5,6 +5,7 @@ import { EventEmitter } from "events";
 import { CodeBuddyMessage } from "../codebuddy/client.js";
 import { logger } from "../utils/logger.js";
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { preserveDamagedFile } from '../utils/preserve-damaged-file.js';
 
 /** Metadata for conversation branches */
 export interface BranchMetadata {
@@ -40,6 +41,8 @@ export class ConversationBranchManager extends EventEmitter {
   private branches: Map<string, ConversationBranch> = new Map();
   private currentBranchId: string = "main";
   private storagePath: string;
+  /** Branches whose file could be neither read nor copied: never written over. */
+  private protectedIds = new Set<string>();
 
   constructor(sessionId?: string) {
     super();
@@ -63,14 +66,7 @@ export class ConversationBranchManager extends EventEmitter {
       for (const file of files) {
         if (!file.endsWith(".json")) continue;
 
-        const filePath = path.join(this.storagePath, file);
-        const branch = readJsonAtomicSync<ConversationBranch | null>(filePath, null, {
-          mode: 0o600,
-          isValid: (value): value is ConversationBranch => Boolean(
-            value && typeof value === 'object' && !Array.isArray(value) &&
-            typeof (value as ConversationBranch).id === 'string',
-          ),
-        });
+        const branch = this.readBranch(file);
         if (!branch) continue;
         branch.createdAt = new Date(branch.createdAt);
         branch.updatedAt = new Date(branch.updatedAt);
@@ -79,15 +75,75 @@ export class ConversationBranchManager extends EventEmitter {
 
       // Create main branch if it doesn't exist
       if (!this.branches.has("main")) {
-        this.createBranch("main", "Main conversation");
+        this.createMainBranch();
       }
     } catch (_error) {
       // Create fresh main branch
-      this.createBranch("main", "Main conversation");
+      this.createMainBranch();
     }
   }
 
+  /**
+   * Read one branch file. A damaged file is copied aside before a recovery
+   * copy or an empty branch can take its place.
+   */
+  private readBranch(file: string): ConversationBranch | null {
+    const filePath = path.join(this.storagePath, file);
+    let readable = true;
+    try {
+      fs.readFileSync(filePath);
+    } catch {
+      readable = false;
+    }
+    try {
+      if (!readable) this.keepOriginal(filePath);
+      return readJsonAtomicSync<ConversationBranch | null>(filePath, null, {
+        mode: 0o600,
+        persistRecovery: readable,
+        onCorrupt: (contents) => {
+          if (!this.keepOriginal(filePath, contents)) throw new Error('damaged branch not preserved');
+        },
+        isValid: (value): value is ConversationBranch => Boolean(
+          value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof (value as ConversationBranch).id === 'string',
+        ),
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /** Copy a file aside; when that fails, forbid any write to this branch. */
+  private keepOriginal(filePath: string, contents?: Buffer): boolean {
+    const copy = preserveDamagedFile(filePath, contents);
+    if (copy) {
+      logger.warn(`[ConversationBranches] Unreadable branch file; original kept as ${copy}`);
+      return true;
+    }
+    this.protectedIds.add(path.basename(filePath, '.json'));
+    logger.warn(`[ConversationBranches] Unreadable branch file left untouched, changes to it are not saved: ${filePath}`);
+    return false;
+  }
+
+  private createMainBranch(): void {
+    // Reached with a file still on disk when the directory itself could not be listed.
+    const filePath = path.join(this.storagePath, 'main.json');
+    if (!this.protectedIds.has('main') && fs.existsSync(filePath)) {
+      const found = this.readBranch('main.json');
+      if (found?.id === 'main') {
+        found.createdAt = new Date(found.createdAt);
+        found.updatedAt = new Date(found.updatedAt);
+        this.branches.set('main', found);
+        return;
+      }
+      // About to be replaced: copy it aside and say where.
+      if (!this.protectedIds.has('main')) this.keepOriginal(filePath);
+    }
+    this.createBranch("main", "Main conversation");
+  }
+
   private saveBranch(branch: ConversationBranch): void {
+    if (this.protectedIds.has(branch.id)) return;
     try {
       fs.ensureDirSync(this.storagePath);
       const filePath = path.join(this.storagePath, `${branch.id}.json`);
@@ -102,6 +158,7 @@ export class ConversationBranchManager extends EventEmitter {
   }
 
   private deleteBranchFile(branchId: string): void {
+    if (this.protectedIds.has(branchId)) return;
     try {
       const filePath = path.join(this.storagePath, `${branchId}.json`);
       if (fs.existsSync(filePath)) {

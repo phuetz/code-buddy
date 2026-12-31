@@ -53,6 +53,13 @@ describe('CostPredictor', () => {
     predictor = new CostPredictor(mockTracker);
   });
 
+  it('selects long context pricing from the estimated request input', () => {
+    // 599984 content chars + 16 framing chars = 150000 estimated tokens.
+    const prediction = predictor.predict([{ role: 'user', content: 'x'.repeat(599_984) }], 'claude-haiku-5-5');
+    expect(prediction.estimatedInputTokens).toBe(150_000);
+    expect(prediction.estimatedCost).toBeCloseTo(0.07625, 10); // 150k * .5/M + 500 * 2.5/M
+  });
+
   describe('predict()', () => {
     it('should return a valid CostPrediction with all required fields', () => {
       const messages = [

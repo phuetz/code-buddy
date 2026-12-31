@@ -30,6 +30,7 @@ import {
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { spawnSync } from 'child_process';
 
 // ═══════════════════════════════════════════════════════════════
 // Feature 1: RewindManager
@@ -169,6 +170,48 @@ describe('RewindManager', () => {
 // ═══════════════════════════════════════════════════════════════
 describe('BackgroundTaskManager', () => {
   let manager: BackgroundTaskManager;
+  let windowsLoopFixtureDir: string | undefined;
+  let descendantScript: string | undefined;
+  const windowsLoopScriptEnv = 'CODEBUDDY_TEST_BACKGROUND_LOOP_SCRIPT';
+  const descendantCommandScriptEnv = 'CODEBUDDY_TEST_DESCENDANT_COMMAND_SCRIPT';
+  const previousWindowsLoopScript = process.env[windowsLoopScriptEnv];
+  const previousDescendantCommandScript = process.env[descendantCommandScriptEnv];
+  const useBash = process.platform !== 'win32';
+
+  beforeAll(() => {
+    if (process.platform !== 'win32') return;
+    windowsLoopFixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'background-task-test-'));
+    descendantScript = path.join(windowsLoopFixtureDir, 'keep-descendant-running.mjs');
+    fs.writeFileSync(
+      descendantScript,
+      'process.stdout.write(`CHILD_PID=${process.pid}\\n`);\nsetInterval(() => {}, 60_000);\n',
+    );
+
+    const windowsLoopScript = path.join(windowsLoopFixtureDir, 'keep-running.cmd');
+    fs.writeFileSync(windowsLoopScript, '@echo off\r\n:loop\r\ngoto loop\r\n');
+    process.env[windowsLoopScriptEnv] = `"${windowsLoopScript}"`;
+    const descendantCommandScript = path.join(windowsLoopFixtureDir, 'run-descendant.cmd');
+    fs.writeFileSync(
+      descendantCommandScript,
+      `@echo off\r\n"${process.execPath}" "${descendantScript}"\r\n`,
+    );
+    process.env[descendantCommandScriptEnv] = `"${descendantCommandScript}"`;
+  });
+
+  afterAll(() => {
+    if (previousWindowsLoopScript === undefined) {
+      delete process.env[windowsLoopScriptEnv];
+    } else {
+      process.env[windowsLoopScriptEnv] = previousWindowsLoopScript;
+    }
+    if (previousDescendantCommandScript === undefined) {
+      delete process.env[descendantCommandScriptEnv];
+    } else {
+      process.env[descendantCommandScriptEnv] = previousDescendantCommandScript;
+    }
+    if (!windowsLoopFixtureDir) return;
+    fs.rmSync(windowsLoopFixtureDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
 
   beforeEach(() => {
     resetBackgroundTaskManager();
@@ -194,6 +237,34 @@ describe('BackgroundTaskManager', () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     return task;
+  }
+
+  async function waitForDescendantPid(id: string, timeoutMs = 5_000): Promise<number | undefined> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const match = manager.getTaskOutput(id).match(/CHILD_PID=(\d+)/);
+      if (match) return Number(match[1]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return undefined;
+  }
+
+  function isProcessAlive(pid: number): boolean {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function waitForProcessExit(pid: number, timeoutMs = 5_000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (!isProcessAlive(pid)) return true;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return !isProcessAlive(pid);
   }
 
   it('should launch a task and return an auto-incrementing ID', () => {
@@ -241,13 +312,76 @@ describe('BackgroundTaskManager', () => {
   });
 
   it('should kill a running task', async () => {
-    const id = manager.launchTask('sleep 60');
+    const command = useBash ? 'sleep 60' : `call %${windowsLoopScriptEnv}%`;
+    const id = manager.launchTask(command);
     // Give it a moment to spawn
     await new Promise((resolve) => setTimeout(resolve, 200));
     const killed = manager.killTask(id);
-    expect(killed).toBe(true);
+    expect(killed, manager.getTaskOutput(id)).toBe(true);
     const task = manager.getTask(id);
     expect(task!.status).toBe('failed');
+  });
+
+  it.skipIf(process.platform !== 'win32')('should kill descendant processes on Windows', async () => {
+    const command = `call %${descendantCommandScriptEnv}%`;
+    const id = manager.launchTask(command);
+    let childPid: number | undefined;
+
+    try {
+      childPid = await waitForDescendantPid(id);
+      expect(childPid, manager.getTaskOutput(id)).toBeDefined();
+      const killed = manager.killTask(id);
+      expect(killed, manager.getTaskOutput(id)).toBe(true);
+      expect(await waitForProcessExit(childPid!)).toBe(true);
+    } finally {
+      if (childPid && isProcessAlive(childPid)) {
+        const windowsDirectory = process.env.SystemRoot || process.env.WINDIR;
+        const taskkill = windowsDirectory
+          ? path.join(windowsDirectory, 'System32', 'taskkill.exe')
+          : 'taskkill.exe';
+        const cleanup = spawnSync(taskkill, ['/PID', String(childPid), '/T', '/F'], {
+          stdio: 'ignore',
+          timeout: 10_000,
+          windowsHide: true,
+        });
+        if (cleanup.error || cleanup.status !== 0) {
+          process.kill(childPid, 'SIGKILL');
+        }
+      }
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('should keep tracking a task when every Windows tree kill method fails', () => {
+    const command = useBash ? 'sleep 60' : `call %${windowsLoopScriptEnv}%`;
+    const id = manager.launchTask(command);
+    const systemRoot = process.env.SystemRoot;
+    const windir = process.env.WINDIR;
+    const programW6432 = process.env.ProgramW6432;
+    const programFiles = process.env.ProgramFiles;
+    const missingRoot = path.join(windowsLoopFixtureDir!, 'missing');
+
+    try {
+      process.env.SystemRoot = missingRoot;
+      process.env.WINDIR = missingRoot;
+      process.env.ProgramW6432 = missingRoot;
+      process.env.ProgramFiles = missingRoot;
+
+      expect(manager.killTask(id)).toBe(false);
+      expect(manager.getTask(id)?.status).toBe('running');
+      expect(manager.getTaskOutput(id)).toContain('Failed to terminate task');
+    } finally {
+      if (systemRoot === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = systemRoot;
+      if (windir === undefined) delete process.env.WINDIR;
+      else process.env.WINDIR = windir;
+      if (programW6432 === undefined) delete process.env.ProgramW6432;
+      else process.env.ProgramW6432 = programW6432;
+      if (programFiles === undefined) delete process.env.ProgramFiles;
+      else process.env.ProgramFiles = programFiles;
+
+      const killed = manager.killTask(id);
+      expect(killed, manager.getTaskOutput(id)).toBe(true);
+    }
   });
 
   it('should return false when killing nonexistent task', () => {
@@ -255,7 +389,10 @@ describe('BackgroundTaskManager', () => {
   });
 
   it('should filter output by regex', async () => {
-    const id = manager.launchTask('printf "alpha\\nbeta\\ngamma\\nalpha2\\n"');
+    const command = useBash
+      ? 'printf "alpha\\nbeta\\ngamma\\nalpha2\\n"'
+      : '(echo alpha&echo beta&echo gamma&echo alpha2)';
+    const id = manager.launchTask(command);
     await waitForTaskStatus(id, 'completed');
     const filtered = manager.getTaskOutput(id, /alpha/);
     expect(filtered).toContain('alpha');

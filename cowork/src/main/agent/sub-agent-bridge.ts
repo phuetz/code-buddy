@@ -111,7 +111,7 @@ async function loadModule(): Promise<AgentToolsModule | null> {
 
 export class SubAgentBridge {
   private sendToRenderer: (event: ServerEvent) => void;
-  /** Map agentId → sessionId for event routing */
+  /** Core threads remain resumable after close/complete and emit resume synchronously. */
   private agentToSession = new Map<string, string>();
   private eventListenersAttached = false;
 
@@ -127,7 +127,7 @@ export class SubAgentBridge {
     this.eventListenersAttached = true;
 
     try {
-      mod.agentEvents.on('status-changed', (...args: unknown[]) => {
+      const onStatus = (...args: unknown[]) => {
         const thread = args[0] as {
           id: string;
           nickname: string;
@@ -146,9 +146,12 @@ export class SubAgentBridge {
             nickname: thread.nickname,
           },
         });
-      });
+      };
+      mod.agentEvents.on('status-changed', onStatus);
+      mod.agentEvents.on('close', onStatus);
+      mod.agentEvents.on('resume', onStatus);
 
-      mod.agentEvents.on('completed', (...args: unknown[]) => {
+      const onCompleted = (...args: unknown[]) => {
         const thread = args[0] as {
           id: string;
           nickname: string;
@@ -166,8 +169,9 @@ export class SubAgentBridge {
             result: thread.result ?? '',
           },
         });
-        this.agentToSession.delete(thread.id);
-      });
+      };
+      mod.agentEvents.on('complete', onCompleted);
+      mod.agentEvents.on('completed', onCompleted);
 
       log('[SubAgentBridge] Event listeners attached');
     } catch (err) {
@@ -254,7 +258,6 @@ export class SubAgentBridge {
   async close(agentId: string): Promise<boolean> {
     const mod = await loadModule();
     if (!mod) return false;
-    this.agentToSession.delete(agentId);
     return mod.closeAgent(agentId);
   }
 

@@ -1,6 +1,6 @@
 /**
  * `CODEBUDDY_VOICE_MAX_TOKENS` says how long the robot should talk. It is an
- * operator decision, not a hint: Patrice set 48 and heard a 656-character answer
+ * operator decision, not a hint: Auteur set 48 and heard a 656-character answer
  * split into fourteen phrases, because the budget was computed as
  * `Math.max(96, min(512, max(configured, conversationTokenBudget(...))))` — the
  * floor and the automatic budget both overrode him.

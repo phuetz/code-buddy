@@ -40,11 +40,11 @@ export function getDefaultModels(): string[] {
 }
 
 /**
- * Update the current model in project settings
+ * Save the current model, for the provider in use when it is known
  */
-export function updateCurrentModel(modelName: string): void {
+export function updateCurrentModel(modelName: string, provider?: string): void {
   const manager = getSettingsManager();
-  manager.setCurrentModel(modelName);
+  manager.setCurrentModel(modelName, provider);
 }
 
 /**

@@ -135,7 +135,7 @@ describe('buddy changelog command', () => {
       sections: Array<{ title: string }>;
     };
     expect(result.totalCommits).toBe(0);
-    expect(result.message).toContain('Aucun commit trouvé sur la plage');
+    expect(result.message).toContain('No commits found in the range');
     expect(result.range).toMatchObject({ mode: 'date', since: '2026-08-16' });
     expect(result.sections.map((section) => section.title)).toEqual([
       '⚠ Breaking Changes',
@@ -200,6 +200,6 @@ describe('buddy changelog command', () => {
       code: 'buddy.changelog',
       exitCode: 1,
     });
-    expect(stderr.join('')).toContain(`Ce dossier n’est pas un dépôt Git : ${path.resolve('/pas-un-repo')}`);
+    expect(stderr.join('')).toContain(`This directory is not a Git repository: ${path.resolve('/pas-un-repo')}`);
   });
 });

@@ -37,6 +37,7 @@ import { PolicyResolver } from './policy-resolver.js';
 import { getProfile, getProfileNames } from './profiles.js';
 import { getToolGroups, registerToolGroups } from './tool-groups.js';
 import { writeJsonAtomicSync } from '../../utils/atomic-write.js';
+import { logger } from '../../utils/logger.js';
 
 // ============================================================================
 // Policy Manager
@@ -72,8 +73,10 @@ export class PolicyManager extends EventEmitter {
    */
   checkTool(toolName: string, args?: Record<string, unknown>): PolicyDecision {
     // Check cache first
+    // A conditional rule reads the arguments or the clock: nothing is reused then.
     const cacheKey = this.getCacheKey(toolName, args);
-    const cached = this.decisionCache.get(cacheKey);
+    const reusable = !this.hasConditionalRule();
+    const cached = reusable ? this.decisionCache.get(cacheKey) : undefined;
     if (cached) {
       return cached;
     }
@@ -89,7 +92,7 @@ export class PolicyManager extends EventEmitter {
     const decision = this.resolver.resolve(toolName, context);
 
     // Cache the decision
-    this.decisionCache.set(cacheKey, decision);
+    if (reusable) this.decisionCache.set(cacheKey, decision);
 
     // Log if audit mode is enabled
     if (this.config.auditLog) {
@@ -386,23 +389,23 @@ export class PolicyManager extends EventEmitter {
    */
   private loadConfig(): PolicyConfig {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const content = fs.readFileSync(this.configPath, 'utf-8');
-        const loaded = JSON.parse(content) as Partial<PolicyConfig>;
+      if (!fs.lstatSync(this.configPath, { throwIfNoEntry: false })) return { ...DEFAULT_POLICY_CONFIG };
+      const content = fs.readFileSync(this.configPath, 'utf-8');
+      const loaded = JSON.parse(content) as Partial<PolicyConfig>;
 
-        // Validate and merge with defaults
-        return {
-          ...DEFAULT_POLICY_CONFIG,
-          ...loaded,
-          // Ensure arrays are not undefined
-          globalRules: loaded.globalRules || [],
-          agentRules: loaded.agentRules || {},
-          providerRules: loaded.providerRules || {},
-          toolOverrides: loaded.toolOverrides || {},
-        };
-      }
+      // Validate and merge with defaults
+      return {
+        ...DEFAULT_POLICY_CONFIG,
+        ...loaded,
+        // Ensure arrays are not undefined
+        globalRules: loaded.globalRules || [],
+        agentRules: loaded.agentRules || {},
+        providerRules: loaded.providerRules || {},
+        toolOverrides: loaded.toolOverrides || {},
+      };
     } catch (error) {
       this.emit('policy:error', { error: error as Error });
+      logger.warn(`Failed to load tool policy config: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     return { ...DEFAULT_POLICY_CONFIG };
@@ -432,6 +435,12 @@ export class PolicyManager extends EventEmitter {
   /**
    * Get cache key for tool/args combination
    */
+  private hasConditionalRule(): boolean {
+    const { globalRules, agentRules, providerRules } = this.config;
+    return [globalRules, ...Object.values(agentRules), ...Object.values(providerRules)]
+      .some((rules) => rules.some((rule) => Boolean(rule.conditions?.length)));
+  }
+
   private getCacheKey(toolName: string, args?: Record<string, unknown>): string {
     if (!args || Object.keys(args).length === 0) {
       return toolName;

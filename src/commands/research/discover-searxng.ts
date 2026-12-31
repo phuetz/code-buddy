@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/model-egress.js';
 /**
  * Optional local SearXNG discovery for Deep Research.
  *
@@ -48,7 +49,7 @@ export async function maybeDiscoverLocalSearxng(
   for (const base of CANDIDATES) {
     try {
       const url = `${base}/search?q=_codebuddy_probe&format=json`;
-      const response = await fetchImpl(url, {
+      const response = await guardedModelFetch(fetchImpl)(url, {
         signal: AbortSignal.timeout(timeoutMs),
         headers: { Accept: 'application/json' },
       });

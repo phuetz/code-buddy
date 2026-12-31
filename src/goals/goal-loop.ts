@@ -7,6 +7,7 @@
  * back into the session. Safe to call when no goal is set — returns fast.
  */
 
+import { advanceGoalMemento, disarmGoalMemento, getGoalMemento } from './goal-memento.js';
 import { CodeBuddyClient } from '../codebuddy/client.js';
 import { logger } from '../utils/logger.js';
 import { decomposeGoal, shouldAutoDecomposeGoal } from './goal-decomposer.js';
@@ -19,12 +20,22 @@ import {
   type CriterionProofResult,
   type ProofRecorder,
 } from './proof-ledger.js';
+import { appendImplementationTestLockNotice } from '../security/implementation-test-lock.js';
+import {
+  formatInconsistentTestFlags,
+  snapshotInconsistentTestFlags,
+} from '../agent/dev-loop/inconsistent-tests.js';
 
 export interface GoalTurnOutcome {
   /** User-visible status line (✓ / ⏸ / ↻) to append to chat history. */
   message?: string;
   /** When set, the caller should auto-submit this as the next user message. */
   continuationPrompt?: string;
+  /**
+   * /loop --memento : fin de génération. L'hôte vide le contexte de l'agent
+   * (instance neuve) AVANT d'envoyer `continuationPrompt`, qui porte le carnet.
+   */
+  mementoReset?: boolean;
   /**
    * Structured snapshot for host UIs (e.g. the Cowork goal banner). Mirrors the
    * post-decision GoalState so the renderer can show turn progress + verdict
@@ -211,9 +222,41 @@ export async function maybeContinueGoalAfterTurn(
   }
 
   const outcome: GoalTurnOutcome = { ...goalSnapshot(manager) };
+  const flagBlock = formatInconsistentTestFlags(snapshotInconsistentTestFlags());
   if (decision.message) outcome.message = decision.message;
+  if (flagBlock) {
+    outcome.message = outcome.message ? `${outcome.message}\n\n${flagBlock}` : flagBlock;
+  }
   if (decision.shouldContinue && decision.continuationPrompt) {
-    outcome.continuationPrompt = decision.continuationPrompt;
+    let continuation = appendImplementationTestLockNotice(decision.continuationPrompt);
+    if (flagBlock && !continuation.includes('Signalements de tests incohérents')) {
+      continuation = `${continuation}\n\n${flagBlock}`;
+    }
+    const memento = manager.state && getGoalMemento(options.sessionKey)
+      ? await advanceGoalMemento({
+          ...(options.sessionKey ? { sessionKey: options.sessionKey } : {}),
+          goalId: manager.state.goalId,
+          turn: manager.state.turnsUsed,
+          client: options.client,
+          lastResponse,
+          verdict: verifierResult?.verdict ?? 'unverified',
+          ...(verifierResult?.evidence ? { verifyEvidence: verifierResult.evidence } : {}),
+          decisionReason: decision.reason,
+        })
+      : null;
+    if (memento?.exhausted) {
+      manager.pause('memento: générations épuisées');
+      outcome.message = outcome.message ? `${outcome.message}\n${memento.message}` : memento.message;
+      return { ...outcome, ...goalSnapshot(manager) };
+    }
+    if (memento?.reset && memento.preamble) {
+      continuation = `${memento.preamble}\n\n${continuation}`;
+      outcome.mementoReset = true;
+      if (memento.message) outcome.message = outcome.message ? `${outcome.message}\n${memento.message}` : memento.message;
+    }
+    outcome.continuationPrompt = continuation;
+  } else if (getGoalMemento(options.sessionKey) && !manager.isActive()) {
+    disarmGoalMemento(options.sessionKey);
   }
   return outcome;
 }

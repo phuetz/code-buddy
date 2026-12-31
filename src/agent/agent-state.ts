@@ -6,8 +6,14 @@
  * Extracted from CodeBuddyAgent for better modularity and testability.
  */
 
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { EventEmitter } from "events";
-import { CostTracker, getCostTracker } from "../utils/cost-tracker.js";
+import {
+  CostTracker,
+  getCostTracker,
+  type CostBillingContext,
+  type ProviderReportedUsage,
+} from "../utils/cost-tracker.js";
 import { AgentModeManager, getAgentModeManager, AgentMode } from "./agent-mode.js";
 import { SandboxManager, getSandboxManager } from "../security/sandbox.js";
 import { ContextManagerV2, createContextManager } from "../context/context-manager-v2.js";
@@ -77,7 +83,9 @@ export class AgentState extends EventEmitter {
     this.config = { ...DEFAULT_AGENT_CONFIG, ...options };
 
     // Apply YOLO mode if set in environment or options
-    if (process.env.YOLO_MODE === "true" || options.yoloMode) {
+    if (isPermissionBypassDisabled()) {
+      this.config.yoloMode = false;
+    } else if (process.env.YOLO_MODE === "true" || options.yoloMode) {
       this.config = { ...this.config, ...YOLO_CONFIG };
     }
 
@@ -110,6 +118,7 @@ export class AgentState extends EventEmitter {
    * Update configuration
    */
   updateConfig(updates: Partial<AgentConfig>): void {
+    if (updates.yoloMode && isPermissionBypassDisabled()) return;
     const oldConfig = { ...this.config };
     this.config = { ...this.config, ...updates };
     this.emit("config:updated", { old: oldConfig, new: this.config });
@@ -135,6 +144,7 @@ export class AgentState extends EventEmitter {
    * Enable or disable YOLO mode
    */
   setYoloMode(enabled: boolean): void {
+    if (enabled && isPermissionBypassDisabled()) return;
     if (enabled) {
       this.updateConfig(YOLO_CONFIG);
     } else {
@@ -192,17 +202,30 @@ export class AgentState extends EventEmitter {
     inputTokens: number,
     outputTokens: number,
     model: string,
-    providerUsage?: { promptTokens: number; completionTokens: number }
+    providerUsage?: ProviderReportedUsage,
+    context?: CostBillingContext,
   ): void {
-    // Keep the historical 3-argument contract when no provider usage is known:
-    // callers and tests spy on `calculateCost(input, output, model)` exactly.
-    const cost = providerUsage
-      ? this.costTracker.calculateCost(inputTokens, outputTokens, model, 0, providerUsage)
+    // Keep the historical 3-argument contract when neither provider usage nor
+    // billing context is known: callers and tests spy on
+    // `calculateCost(input, output, model)` exactly.
+    const cost = providerUsage || context
+      ? this.costTracker.calculateCost(
+        inputTokens,
+        outputTokens,
+        model,
+        providerUsage?.cachedTokens ?? 0,
+        providerUsage,
+        context,
+      )
       : this.costTracker.calculateCost(inputTokens, outputTokens, model);
     this.sessionCost += cost;
     const effectiveInput = providerUsage?.promptTokens ?? inputTokens;
     const effectiveOutput = providerUsage?.completionTokens ?? outputTokens;
-    this.costTracker.recordUsage(effectiveInput, effectiveOutput, model);
+    if (providerUsage || context) {
+      this.costTracker.recordUsage(effectiveInput, effectiveOutput, model, context, providerUsage);
+    } else {
+      this.costTracker.recordUsage(effectiveInput, effectiveOutput, model);
+    }
     this.emit("cost:recorded", { cost, total: this.sessionCost });
 
     if (this.isSessionCostLimitReached()) {

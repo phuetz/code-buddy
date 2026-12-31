@@ -22,7 +22,6 @@ rechargement à chaud de la configuration en mémoire.
 
 Attendu : Confirmation du rechargement de la configuration a chaud
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/reload/terminal.txt)
 
 ## Invocation prévue
 

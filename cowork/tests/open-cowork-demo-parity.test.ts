@@ -46,9 +46,14 @@ describe('Open Cowork demo parity', () => {
       demoSection.matchAll(/(?:src|href)="([^"]+\.(?:gif|mp4|jpg|png))"/g),
       (match) => match[1]
     );
-    expect(mediaRefs.length).toBeGreaterThanOrEqual(10);
-    for (const ref of mediaRefs) {
-      expect(ref.startsWith(studioMediaPrefix)).toBe(true);
+    // The exported README is text-only since df8a54e2a. Verify the local
+    // gallery separately and reject new embeds in the exported document.
+    expect(mediaRefs).toEqual([]);
+    const gallery = readdirSync(path.join(coworkRoot, studioMediaPrefix))
+      .filter(name => /^cowork-demo-.*\.(gif|mp4)$/.test(name));
+    expect(gallery.length).toBeGreaterThanOrEqual(10);
+    for (const ref of gallery.map(name => studioMediaPrefix + name)) {
+      expect(ref).not.toContain('\\');
       // The referenced media actually ships in the repo
       expect(existsSync(path.join(coworkRoot, ref))).toBe(true);
     }

@@ -1,3 +1,7 @@
+import { hookCommandRefusal, spawnHook } from './hook-process.js';
+import { interpretHookOutput, isStrictHook } from './hook-output.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Hook Runner — Enterprise-grade multi-handler hook execution
  *
@@ -12,10 +16,7 @@
  * @module hook-runner
  */
 
-import { spawn } from 'child_process';
-import * as fs from 'fs';
-import * as path from 'path';
-import { logger } from '../utils/logger.js';
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv, hookShell } from './project-hook-config.js';
 import type {
   ExtendedHook,
   ExtendedHookContext,
@@ -24,6 +25,14 @@ import type {
   CommandHandler,
   HttpHandler,
 } from './hook-types.js';
+
+function successfulOutput(body: string, strict: boolean): ExtendedHookResult {
+  const result = interpretHookOutput(body, false, strict);
+  if (!result.allowed) return { success: false, blocked: true, permissionDecision: 'deny', error: result.feedback };
+  let permissionDecision: ExtendedHookResult['permissionDecision'];
+  try { permissionDecision = JSON.parse(body)?.permissionDecision; } catch { /* ordinary text */ }
+  return { success: true, output: body, updatedInput: result.updatedInput, permissionDecision };
+}
 
 /**
  * HookRunner — executes extended hooks with multiple handler types.
@@ -55,18 +64,8 @@ export class HookRunner {
    * Looks for the `extendedHooks` array in the config file.
    */
   private loadConfig(): void {
-    const configPath = path.join(this.projectRoot, '.codebuddy', 'hooks.json');
-    if (!fs.existsSync(configPath)) return;
-
-    try {
-      const raw = fs.readFileSync(configPath, 'utf-8');
-      const config = JSON.parse(raw);
-      if (Array.isArray(config.extendedHooks)) {
-        this.hooks = config.extendedHooks;
-      }
-    } catch (err) {
-      logger.debug(`Failed to load extended hooks: ${err}`);
-    }
+    const config = loadHookConfig<{ extendedHooks?: ExtendedHook[] }>(this.projectRoot);
+    this.hooks = Array.isArray(config?.extendedHooks) ? config.extendedHooks : [];
   }
 
   /**
@@ -120,6 +119,7 @@ export class HookRunner {
 
     const matching = this.hooks.filter((h) => {
       if (h.event !== event) return false;
+      if (!canExecuteLoadedHook(h)) return false;
       if (h.enabled === false) return false;
       if (h.pattern && fullContext.toolName) {
         return new RegExp(h.pattern).test(fullContext.toolName);
@@ -136,7 +136,7 @@ export class HookRunner {
 
       switch (hook.handler.type) {
         case 'command':
-          result = await this.runCommand(hook.handler, fullContext);
+          result = await this.runCommand(hook.handler, fullContext).catch(() => ({ success: false, error: 'Hook execution failed' }));
           break;
         case 'http':
           result = await this.runHttp(hook.handler, fullContext);
@@ -166,7 +166,11 @@ export class HookRunner {
 
       if (!result.success) combined.success = false;
 
-      if (result.blocked) {
+      if (result.permissionDecision === 'deny') combined.permissionDecision = 'deny';
+      if (result.blocked || result.permissionDecision === 'deny' ||
+          (!result.success && (hook.handler.type === 'command' || hook.handler.type === 'http') && isStrictHook(hook.handler))) {
+        combined.success = false;
+        delete combined.updatedInput;
         combined.blocked = true;
         combined.error = result.error;
         break; // Stop processing further hooks
@@ -205,13 +209,18 @@ export class HookRunner {
     handler: CommandHandler,
     context: ExtendedHookContext
   ): Promise<ExtendedHookResult> {
+    const refusal = await hookCommandRefusal(this.projectRoot, handler.command);
+    if (refusal) return { success: false, blocked: true, error: refusal };
     return new Promise((resolve) => {
       const timeout = handler.timeout || 30000;
 
-      const child = spawn('sh', ['-c', handler.command], {
+      const shell = hookShell(handler.command);
+      const child = spawnHook(shell.executable, shell.args, {
+        windowsHide: true,
+        ...shell.options,
         stdio: ['pipe', 'pipe', 'pipe'],
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           CODEBUDDY_HOOK_EVENT: context.event,
           CODEBUDDY_HOOK_TOOL: context.toolName || '',
         },
@@ -221,13 +230,15 @@ export class HookRunner {
       let stderr = '';
       let timedOut = false;
 
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         timedOut = true;
-        child.kill('SIGTERM');
+        await stopTimedOutChild(child);
+        resolve({ success: false, error: `Timed out after ${timeout}ms` });
       }, timeout);
 
-      child.stdin.write(JSON.stringify(context));
-      child.stdin.end();
+      // A command may decide before reading the payload (EOF/EPIPE).
+      child.stdin.on('error', () => {});
+      child.stdin.end(JSON.stringify(context));
 
       child.stdout.on('data', (d: Buffer) => {
         stdout += d.toString();
@@ -240,32 +251,10 @@ export class HookRunner {
       child.on('close', (code) => {
         clearTimeout(timer);
 
-        if (timedOut) {
-          resolve({
-            success: false,
-            error: `Timed out after ${timeout}ms`,
-          });
-          return;
-        }
-
-        let parsed: Record<string, unknown> | null = null;
-        try {
-          parsed = JSON.parse(stdout.trim());
-        } catch {
-          // Not JSON — use as plain text
-        }
+        if (timedOut) return;
 
         if (code === 0) {
-          resolve({
-            success: true,
-            output: stdout.trim(),
-            updatedInput: parsed?.updatedInput as Record<string, unknown> | undefined,
-            permissionDecision: parsed?.permissionDecision as
-              | 'allow'
-              | 'deny'
-              | 'ask'
-              | undefined,
-          });
+          resolve(successfulOutput(stdout.trim(), isStrictHook(handler)));
         } else if (code === 2) {
           // Exit code 2 = block (Standard convention)
           resolve({
@@ -282,6 +271,7 @@ export class HookRunner {
       });
 
       child.on('error', (err: Error) => {
+        if (timedOut) return;
         clearTimeout(timer);
         resolve({
           success: false,
@@ -305,12 +295,10 @@ export class HookRunner {
     handler: HttpHandler,
     context: ExtendedHookContext
   ): Promise<ExtendedHookResult> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), handler.timeout || 30000);
     try {
-      const controller = new AbortController();
-      const timeout = handler.timeout || 30000;
-      const timer = setTimeout(() => controller.abort(), timeout);
-
-      const response = await fetch(handler.url, {
+      const response = await modelFetch(handler.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -320,27 +308,11 @@ export class HookRunner {
         signal: controller.signal,
       });
 
-      clearTimeout(timer);
-
-      const body = await response.text();
-      let parsed: Record<string, unknown> | null = null;
-      try {
-        parsed = JSON.parse(body);
-      } catch {
-        // Not JSON — use as plain text
-      }
-
+      if (!isStrictHook(handler)) clearTimeout(timer);
+      const body = response.status === 403
+        ? await response.text().catch(() => '') : await response.text();
       if (response.ok) {
-        return {
-          success: true,
-          output: body,
-          updatedInput: parsed?.updatedInput as Record<string, unknown> | undefined,
-          permissionDecision: parsed?.permissionDecision as
-            | 'allow'
-            | 'deny'
-            | 'ask'
-            | undefined,
-        };
+        return successfulOutput(body, isStrictHook(handler));
       } else if (response.status === 403) {
         return {
           success: false,
@@ -359,6 +331,8 @@ export class HookRunner {
         success: false,
         error: `HTTP hook failed: ${message}`,
       };
+    } finally {
+      clearTimeout(timer);
     }
   }
 

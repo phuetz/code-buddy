@@ -1,3 +1,4 @@
+import { renderOutput } from '../../conversation/output-presentation.js';
 /**
  * Mobile PWA voice notes: sniff audio bytes, transcribe via the existing STT
  * engines, optionally synthesize Lisa's reply. Injectables keep tests off the
@@ -60,7 +61,12 @@ export function isAudioMime(mimeType: string): boolean {
   return mimeType.startsWith('audio/');
 }
 
-function readEbmlVint(bytes: Buffer, offset: number): { value: number; length: number } | null {
+/** Element ids keep their length marker (0x1A45DFA3); sizes drop it. */
+function readEbmlVint(
+  bytes: Buffer,
+  offset: number,
+  keepMarker = false,
+): { value: number; length: number } | null {
   if (offset >= bytes.length) return null;
   const first = bytes[offset];
   if (first === undefined) return null;
@@ -71,7 +77,7 @@ function readEbmlVint(bytes: Buffer, offset: number): { value: number; length: n
     mask >>= 1;
   }
   if (length > 8 || offset + length > bytes.length) return null;
-  let value = first & (mask - 1);
+  let value = keepMarker ? first : first & (mask - 1);
   for (let i = 1; i < length; i += 1) {
     value = value * 256 + (bytes[offset + i] ?? 0);
   }
@@ -86,7 +92,7 @@ function parseWebmDurationMs(bytes: Buffer): number | null {
   const visit = (start: number, end: number, depth: number): void => {
     let pos = start;
     while (pos < end && depth < 8) {
-      const id = readEbmlVint(bytes, pos);
+      const id = readEbmlVint(bytes, pos, true);
       if (!id) break;
       const size = readEbmlVint(bytes, pos + id.length);
       if (!size) break;
@@ -301,7 +307,7 @@ export async function synthesizeMobileVoiceReply(
   text: string,
   deps: { synthesize?: VoiceSynthesize } = {},
 ): Promise<{ mimeType: string; data: string; durationMs: number } | null> {
-  const clean = text.trim();
+  const clean = renderOutput(text, 'spoken');
   if (!clean) return null;
   const synthesize = deps.synthesize ?? testSynthesize;
   if (synthesize) return synthesize(clean);

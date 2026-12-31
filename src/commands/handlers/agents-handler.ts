@@ -1,3 +1,4 @@
+import { sessionResource } from '../../providers/session-llm-route.js';
 /**
  * Agents (MultiAgentSystem) slash command handler — `/agents`
  *
@@ -18,7 +19,7 @@
  *   /agents strategy <name>        — set default strategy for next run
  *
  * **V0.1 design decisions** (see plan idempotent-meandering-giraffe.md):
- * - apiKey from `process.env.GROK_API_KEY` (think-handlers.ts pattern).
+ * - key, address and model of the current session (`requireAuxiliaryEndpoint`).
  *   V0.2 = inject the configured Code Buddy client via `setAgentsClient`.
  * - Fire-and-forget for `run`: singleton + 1 workflow at a time. If user
  *   `run`s while one is active → refuse politely.
@@ -32,7 +33,6 @@
  *   directory `src/agent/multi-agent/agents/`.
  */
 
-import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
 import { CommandHandlerResult } from './branch-handlers.js';
 import { logger } from '../../utils/logger.js';
 import type {
@@ -44,7 +44,7 @@ import type {
   WorkflowThreadDelegationOptions,
 } from '../../agent/multi-agent/types.js';
 import type { PersistedWorkflow } from '../../agent/multi-agent/workflow-persistence.js';
-import { resolveProviderFromCatalog } from '../../providers/provider-catalog.js';
+import { requireAuxiliaryEndpoint } from '../../providers/auxiliary-llm.js';
 import { failureFlag } from '../slash-failure.js';
 
 const VALID_ACTIONS = new Set([
@@ -96,13 +96,17 @@ Configure defaults in TOML under [multi_agent_system]:
 
 Cost note: a workflow runs 4 agents (orchestrator + coder + reviewer + tester)
 with up to N iterations of LLM calls each. Use /agents plan first to preview.
-Requires GROK_API_KEY, or CODEBUDDY_PROVIDER=ollama (local, $0).
+Uses the provider and model of the current session.
 In headless mode (buddy -p), /agents run and /swarm wait for the workflow
 and print the summary instead of returning immediately.`;
 
-let agentsEnabled = false;
-let activeStrategy: CollaborationStrategy = 'hierarchical';
-let coordinatorWired = false;  // Phase F: wire MAS events → Coordinator only once
+const workflowState = sessionResource(() => ({
+  agentsEnabled: false,
+  activeStrategy: 'hierarchical' as CollaborationStrategy,
+  coordinatorWired: null as object | null,
+  activeWorkflow: null as ActiveWorkflow | null,
+  lastResult: null as LastResult | null,
+}));
 
 /**
  * Internal helpers — let other handlers (notably `/swarm`) temporarily
@@ -110,36 +114,25 @@ let coordinatorWired = false;  // Phase F: wire MAS events → Coordinator only 
  * surface. Underscore prefix marks "internal API, not for slash commands".
  */
 export function _peekActiveStrategy(): CollaborationStrategy {
-  return activeStrategy;
+  const state = workflowState();
+  return state.activeStrategy;
 }
 export function _setActiveStrategy(strategy: CollaborationStrategy): void {
-  activeStrategy = strategy;
+  const state = workflowState();
+  state.activeStrategy = strategy;
 }
 
 export interface AgentsInvocationOptions {
   threadDelegation?: WorkflowThreadDelegationOptions;
 }
 
-export function _resolveAgentsCredentials(): { apiKey: string; baseURL?: string } | { error: string } {
-  const grok = process.env.GROK_API_KEY?.trim();
-  const grokBase = process.env.GROK_BASE_URL?.trim();
-  if (grok) {
-    return grokBase ? { apiKey: grok, baseURL: grokBase } : { apiKey: grok };
+export function _resolveAgentsCredentials(): { apiKey: string; baseURL?: string; model?: string } | { error: string } {
+  try {
+    const { apiKey, baseURL, model } = requireAuxiliaryEndpoint('agents', { purpose: 'the multi-agent workflow', ownRoleOnly: true });
+    return { apiKey, baseURL, model };
+  } catch (error) {
+    return { error: `Error: ${error instanceof Error ? error.message : String(error)}` };
   }
-  const provider = (process.env.CODEBUDDY_PROVIDER ?? '').trim().toLowerCase();
-  const ollamaHost = process.env.OLLAMA_HOST?.trim();
-  if (provider === 'ollama' || ollamaHost) {
-    const resolved = resolveProviderFromCatalog({ providerOverride: 'ollama' });
-    return {
-      apiKey: resolved?.apiKey || 'ollama',
-      baseURL: resolved?.baseURL || getOllamaV1BaseUrl(),
-    };
-  }
-  return {
-    error:
-      'Error: GROK_API_KEY is not set. Cannot run multi-agent workflow. ' +
-      'For a local model set CODEBUDDY_PROVIDER=ollama and OLLAMA_HOST.',
-  };
 }
 
 function shouldWaitForWorkflow(): boolean {
@@ -206,9 +199,6 @@ interface LastResult {
   finishedAt: Date;
 }
 
-let activeWorkflow: ActiveWorkflow | null = null;
-let lastResult: LastResult | null = null;
-
 function textResult(content: string): CommandHandlerResult {
   return {
     handled: true,
@@ -224,10 +214,11 @@ function textResult(content: string): CommandHandlerResult {
  *
  * MAS emits `workflow:event` with type 'task_started' or 'task_completed'
  * and a `data` payload containing { task } or { task, result }.
- * Idempotent — only wires once per process via `coordinatorWired` flag.
+ * Idempotent — a system is only wired once (`state.coordinatorWired`).
  */
 async function wireCoordinatorIfPresent(system: { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number }): Promise<void> {
-  if (coordinatorWired) return;
+  const state = workflowState();
+  if (state.coordinatorWired === system) return;
   try {
     const { getEnhancedCoordinator } = await import('../../agent/multi-agent/enhanced-coordination.js');
     const coordinator = getEnhancedCoordinator();
@@ -245,7 +236,7 @@ async function wireCoordinatorIfPresent(system: { on: (e: string, h: (...a: unkn
         }
       }
     }) as (...a: unknown[]) => void);
-    coordinatorWired = true;
+    state.coordinatorWired = system;
     logger.debug('EnhancedCoordinator wired to MAS workflow events');
   } catch (err) {
     logger.debug('EnhancedCoordinator wiring skipped (optional)', { error: String(err) });
@@ -253,11 +244,12 @@ async function wireCoordinatorIfPresent(system: { on: (e: string, h: (...a: unkn
 }
 
 async function formatStatus(): Promise<string> {
+  const state = workflowState();
   const lines: string[] = [];
   lines.push('Multi-Agent System Status');
   lines.push('═'.repeat(40));
-  lines.push(`Enabled:           ${agentsEnabled ? 'yes' : 'no'}`);
-  lines.push(`Default strategy:  ${activeStrategy}`);
+  lines.push(`Enabled:           ${state.agentsEnabled ? 'yes' : 'no'}`);
+  lines.push(`Default strategy:  ${state.activeStrategy}`);
   lines.push('');
 
   // Phase O — show orchestrator state if active.
@@ -285,23 +277,23 @@ async function formatStatus(): Promise<string> {
     }
   }
 
-  if (activeWorkflow) {
-    const elapsed = Math.round((Date.now() - activeWorkflow.startedAt.getTime()) / 1000);
+  if (state.activeWorkflow) {
+    const elapsed = Math.round((Date.now() - state.activeWorkflow.startedAt.getTime()) / 1000);
     lines.push(`ACTIVE WORKFLOW (running):`);
-    lines.push(`  Goal:      ${activeWorkflow.goal}`);
-    lines.push(`  Started:   ${activeWorkflow.startedAt.toISOString()} (${elapsed}s ago)`);
+    lines.push(`  Goal:      ${state.activeWorkflow.goal}`);
+    lines.push(`  Started:   ${state.activeWorkflow.startedAt.toISOString()} (${elapsed}s ago)`);
     lines.push(`  Stop with: /agents stop`);
   } else if (!(await shouldUseOrchestrator())) {
     lines.push('Active workflow:   (none)');
   }
 
-  if (lastResult) {
+  if (state.lastResult) {
     lines.push('');
     lines.push(`LAST RESULT:`);
-    lines.push(`  Goal:     ${lastResult.goal}`);
-    lines.push(`  Success:  ${lastResult.success ? 'yes' : 'no'}`);
-    lines.push(`  Duration: ${Math.round(lastResult.durationMs / 1000)}s`);
-    lines.push(`  Summary:  ${lastResult.summary.slice(0, 200)}${lastResult.summary.length > 200 ? '…' : ''}`);
+    lines.push(`  Goal:     ${state.lastResult.goal}`);
+    lines.push(`  Success:  ${state.lastResult.success ? 'yes' : 'no'}`);
+    lines.push(`  Duration: ${Math.round(state.lastResult.durationMs / 1000)}s`);
+    lines.push(`  Summary:  ${state.lastResult.summary.slice(0, 200)}${state.lastResult.summary.length > 200 ? '…' : ''}`);
   }
 
   return lines.join('\n');
@@ -314,6 +306,7 @@ export async function handleAgents(
   args: string[],
   invocation: AgentsInvocationOptions = {},
 ): Promise<CommandHandlerResult> {
+  const state = workflowState();
   const action = (args[0] || 'status').trim().toLowerCase();
   const rest = args.slice(1);
 
@@ -332,20 +325,20 @@ export async function handleAgents(
 
   // Disable doesn't need apiKey either — just dispose
   if (action === 'disable') {
-    if (!agentsEnabled) {
+    if (!state.agentsEnabled) {
       return textResult('Multi-agent system is not enabled.');
     }
-    if (activeWorkflow) {
+    if (state.activeWorkflow) {
       const { resetMultiAgentSystem } = await import('../../agent/multi-agent/multi-agent-system.js');
       // System.stop() inside dispose path will signal the running workflow;
       // the promise itself races to completion in the background.
       resetMultiAgentSystem();
-      activeWorkflow = null;
+      state.activeWorkflow = null;
     } else {
       const { resetMultiAgentSystem } = await import('../../agent/multi-agent/multi-agent-system.js');
       resetMultiAgentSystem();
     }
-    agentsEnabled = false;
+    state.agentsEnabled = false;
     logger.info('MultiAgentSystem disabled via /agents slash command');
     return textResult('Multi-agent system stopped.');
   }
@@ -359,7 +352,7 @@ export async function handleAgents(
     if (!VALID_STRATEGIES.has(name)) {
       return textResult(`Unknown strategy: ${name}\nValid: ${[...VALID_STRATEGIES].join(' | ')}`);
     }
-    activeStrategy = name;
+    state.activeStrategy = name;
     return textResult(`Default strategy set to: ${name}`);
   }
 
@@ -393,17 +386,17 @@ export async function handleAgents(
       }
     }
 
-    if (!activeWorkflow) {
+    if (!state.activeWorkflow) {
       return textResult('No active workflow to stop.');
     }
     const { getMultiAgentSystem } = await import('../../agent/multi-agent/multi-agent-system.js');
     const stopCreds = _resolveAgentsCredentials();
     if (!('error' in stopCreds)) {
-      const system = getMultiAgentSystem(stopCreds.apiKey, stopCreds.baseURL);
+      const system = getMultiAgentSystem(stopCreds.apiKey, stopCreds.baseURL, undefined, stopCreds.model);
       system.stop();
     }
-    const stoppedGoal = activeWorkflow.goal;
-    activeWorkflow = null;
+    const stoppedGoal = state.activeWorkflow.goal;
+    state.activeWorkflow = null;
     logger.info(`MultiAgentSystem workflow stopped via /agents slash`, { goal: stoppedGoal });
     return textResult(`Workflow stopped: ${stoppedGoal}`);
   }
@@ -507,22 +500,22 @@ export async function handleAgents(
   if ('error' in creds) {
     return textResult(creds.error);
   }
-  const { apiKey, baseURL } = creds;
+  const { apiKey, baseURL, model } = creds;
 
   const { getMultiAgentSystem } = await import('../../agent/multi-agent/multi-agent-system.js');
 
   if (action === 'enable') {
-    const wasEnabled = agentsEnabled;
-    const system = getMultiAgentSystem(apiKey, baseURL); // instantiate singleton
+    const wasEnabled = state.agentsEnabled;
+    const system = getMultiAgentSystem(apiKey, baseURL, undefined, model); // instantiate singleton
     await wireCoordinatorIfPresent(system as unknown as { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number });
-    agentsEnabled = true;
+    state.agentsEnabled = true;
     if (wasEnabled) {
       return textResult('Multi-agent system already enabled. Use /agents status to check state.');
     }
     logger.info('MultiAgentSystem enabled via /agents slash command');
     return textResult(
       'Multi-agent system started.\n' +
-      `Default strategy: ${activeStrategy}\n` +
+      `Default strategy: ${state.activeStrategy}\n` +
       'Use /agents run <goal> to launch a workflow, /agents plan <goal> to preview only.'
     );
   }
@@ -532,14 +525,14 @@ export async function handleAgents(
     if (!goal) {
       return textResult('Usage: /agents plan <goal>');
     }
-    if (!agentsEnabled) {
-      getMultiAgentSystem(apiKey, baseURL);
-      agentsEnabled = true;
+    if (!state.agentsEnabled) {
+      getMultiAgentSystem(apiKey, baseURL, undefined, model);
+      state.agentsEnabled = true;
     }
-    const system = getMultiAgentSystem(apiKey, baseURL);
+    const system = getMultiAgentSystem(apiKey, baseURL, undefined, model);
     await wireCoordinatorIfPresent(system as unknown as { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number });
     try {
-      const result = await system.runWorkflow(goal, { strategy: activeStrategy, dryRun: true });
+      const result = await system.runWorkflow(goal, { strategy: state.activeStrategy, dryRun: true });
       const planText = result.plan?.phases?.length
         ? result.plan.phases
             .map((p, i) => `Phase ${i + 1}: ${p.name}\n  ${(p.tasks || []).map((t) => `- ${t.description}`).join('\n  ')}`)
@@ -575,11 +568,11 @@ export async function handleAgents(
       // For default=1, this is the singleton (V0.3 wire path); for pool>1
       // the additional MAS instances rely on the same lazy import — accepted
       // V0.4.1 limitation: only the singleton is wired (advisor cut).
-      const sys = getMultiAgentSystem(apiKey, baseURL);
+      const sys = getMultiAgentSystem(apiKey, baseURL, undefined, model);
       await wireCoordinatorIfPresent(sys as unknown as { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number });
-      agentsEnabled = true;
+      state.agentsEnabled = true;
       const submission = await orchestrator.submitWorkflow(goal, {
-        strategy: activeStrategy,
+        strategy: state.activeStrategy,
         ...(invocation.threadDelegation
           ? { threadDelegation: invocation.threadDelegation }
           : {}),
@@ -593,7 +586,7 @@ export async function handleAgents(
       return textResult(
         `Workflow ${verb} for: ${goal}\n` +
           `WorkflowId: ${submission.workflowId}\n` +
-          `Strategy: ${activeStrategy}\n` +
+          `Strategy: ${state.activeStrategy}\n` +
           `Pool: ${stats.active}/${stats.capacity} active, ${stats.queued} queued\n` +
           `Monitor with: /agents status\n` +
           `Stop with:    /agents stop`,
@@ -601,17 +594,17 @@ export async function handleAgents(
     }
 
     // V0.3 path — single workflow at a time, current.json persistence.
-    if (activeWorkflow) {
+    if (state.activeWorkflow) {
       return textResult(
-        `Workflow already in progress: ${activeWorkflow.goal}\n` +
+        `Workflow already in progress: ${state.activeWorkflow.goal}\n` +
         'Stop it first with /agents stop, then re-run.'
       );
     }
-    if (!agentsEnabled) {
-      getMultiAgentSystem(apiKey, baseURL);
-      agentsEnabled = true;
+    if (!state.agentsEnabled) {
+      getMultiAgentSystem(apiKey, baseURL, undefined, model);
+      state.agentsEnabled = true;
     }
-    const system = getMultiAgentSystem(apiKey, baseURL);
+    const system = getMultiAgentSystem(apiKey, baseURL, undefined, model);
     await wireCoordinatorIfPresent(system as unknown as { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number });
 
     // Phase G — persistence. Save initial state + on every workflow:event
@@ -621,7 +614,7 @@ export async function handleAgents(
     let liveState: PersistedWorkflow = {
       goal,
       startedAt: new Date().toISOString(),
-      strategy: activeStrategy,
+      strategy: state.activeStrategy,
       status: 'running',
       plan: null,
       results: [],
@@ -668,21 +661,21 @@ export async function handleAgents(
 
     const startedAt = new Date();
     const promise = system.runWorkflow(goal, {
-      strategy: activeStrategy,
+      strategy: state.activeStrategy,
       ...(invocation.threadDelegation
         ? { threadDelegation: invocation.threadDelegation }
         : {}),
     }).then(
       (result) => {
         streamerHandle.detach();
-        lastResult = {
+        state.lastResult = {
           goal,
           success: result.success,
           summary: result.summary || '(no summary)',
           durationMs: result.totalDuration,
           finishedAt: new Date(),
         };
-        activeWorkflow = null;
+        state.activeWorkflow = null;
         liveState = {
           ...liveState,
           status: result.success ? 'completed' : 'failed',
@@ -701,14 +694,14 @@ export async function handleAgents(
       },
       (err: unknown) => {
         streamerHandle.detach();
-        lastResult = {
+        state.lastResult = {
           goal,
           success: false,
           summary: `Error: ${err instanceof Error ? err.message : String(err)}`,
           durationMs: Date.now() - startedAt.getTime(),
           finishedAt: new Date(),
         };
-        activeWorkflow = null;
+        state.activeWorkflow = null;
         liveState = {
           ...liveState,
           status: 'failed',
@@ -720,8 +713,8 @@ export async function handleAgents(
         throw err;
       }
     );
-    activeWorkflow = { goal, startedAt, promise };
-    logger.info(`MultiAgentSystem workflow started`, { goal, strategy: activeStrategy });
+    state.activeWorkflow = { goal, startedAt, promise };
+    logger.info(`MultiAgentSystem workflow started`, { goal, strategy: state.activeStrategy });
     if (shouldWaitForWorkflow()) {
       try {
         const result = await promise;
@@ -734,7 +727,7 @@ export async function handleAgents(
     }
     return textResult(
       `Workflow started for: ${goal}\n` +
-      `Strategy: ${activeStrategy}\n` +
+      `Strategy: ${state.activeStrategy}\n` +
       `Monitor with: /agents status\n` +
       `Stop with:    /agents stop\n` +
       `(Persisted to ~/.codebuddy/agents/current.json — /agents resume on next boot.)`
@@ -755,9 +748,9 @@ export async function handleAgents(
         `\nUse /agents run <new-goal> for a fresh workflow, or delete current.json to clear.`
       );
     }
-    if (activeWorkflow) {
+    if (state.activeWorkflow) {
       return textResult(
-        `Cannot resume — another workflow is in progress: ${activeWorkflow.goal}\n` +
+        `Cannot resume — another workflow is in progress: ${state.activeWorkflow.goal}\n` +
         'Stop it first with /agents stop.'
       );
     }
@@ -766,11 +759,11 @@ export async function handleAgents(
     // schemaVersion v0.3 = saved by Phase J-aware code with completedTaskIds.
     // schemaVersion v0.1 = pre-Phase-J save migrated on load (completedTaskIds derived from results).
     // Both paths now actually resume by re-launching runWorkflow with resumeFrom.
-    if (!agentsEnabled) {
-      getMultiAgentSystem(apiKey, baseURL);
-      agentsEnabled = true;
+    if (!state.agentsEnabled) {
+      getMultiAgentSystem(apiKey, baseURL, undefined, model);
+      state.agentsEnabled = true;
     }
-    const system = getMultiAgentSystem(apiKey, baseURL);
+    const system = getMultiAgentSystem(apiKey, baseURL, undefined, model);
     await wireCoordinatorIfPresent(system as unknown as { on: (e: string, h: (...a: unknown[]) => void) => void; listenerCount: (e: string) => number });
 
     const completedTaskIds = persisted.completedTaskIds ?? persisted.results.map(([id]) => id);
@@ -785,14 +778,14 @@ export async function handleAgents(
 
     const promise = system.runWorkflow(persisted.goal, resumeOpts).then(
       (result) => {
-        lastResult = {
+        state.lastResult = {
           goal: persisted.goal,
           success: result.success,
           summary: result.summary || '(no summary)',
           durationMs: result.totalDuration,
           finishedAt: new Date(),
         };
-        activeWorkflow = null;
+        state.activeWorkflow = null;
         if (result.success) {
           persistence.clearWorkflow().catch(() => { /* logged inside */ });
         }
@@ -800,19 +793,19 @@ export async function handleAgents(
         return result;
       },
       (err: unknown) => {
-        lastResult = {
+        state.lastResult = {
           goal: persisted.goal,
           success: false,
           summary: `Error: ${err instanceof Error ? err.message : String(err)}`,
           durationMs: Date.now() - startedAt.getTime(),
           finishedAt: new Date(),
         };
-        activeWorkflow = null;
+        state.activeWorkflow = null;
         logger.error('MultiAgentSystem workflow resume failed', { goal: persisted.goal, error: String(err) });
         throw err;
       }
     );
-    activeWorkflow = { goal: persisted.goal, startedAt, promise };
+    state.activeWorkflow = { goal: persisted.goal, startedAt, promise };
 
     return textResult(
       `Resuming interrupted workflow (V0.3 per-task checkpoint):\n` +
@@ -838,9 +831,10 @@ export async function handleAgents(
  * Call alongside resetMultiAgentSystem() in beforeEach/afterEach.
  */
 export function _resetAgentsHandlerForTests(): void {
-  agentsEnabled = false;
-  activeStrategy = 'hierarchical';
-  activeWorkflow = null;
-  lastResult = null;
-  coordinatorWired = false;
+  const state = workflowState();
+  state.agentsEnabled = false;
+  state.activeStrategy = 'hierarchical';
+  state.activeWorkflow = null;
+  state.lastResult = null;
+  state.coordinatorWired = null;
 }

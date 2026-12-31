@@ -1,7 +1,6 @@
 import {
   validateGeneratedCode,
   detectLanguage,
-  formatValidationReport,
 } from '../../src/security/code-validator.js';
 
 describe('Code Validator', () => {
@@ -123,21 +122,6 @@ describe('Code Validator', () => {
         'javascript'
       );
       expect(result.counts.critical).toBeGreaterThanOrEqual(1);
-    });
-  });
-
-  describe('formatValidationReport', () => {
-    it('should report no issues for safe code', () => {
-      const result = validateGeneratedCode('const x = 1;', 'javascript');
-      const report = formatValidationReport(result);
-      expect(report).toContain('No security issues found');
-    });
-
-    it('should format findings with severity', () => {
-      const result = validateGeneratedCode('eval(x);', 'javascript');
-      const report = formatValidationReport(result);
-      expect(report).toContain('CRITICAL');
-      expect(report).toContain('eval');
     });
   });
 });

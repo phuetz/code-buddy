@@ -24,7 +24,6 @@ affichage de la liste des fichiers chargés dans le contexte actif.
 
 Attendu : Affichage de la liste des fichiers charges dans le contexte
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/context/terminal.txt)
 
 ## Invocation prévue
 

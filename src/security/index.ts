@@ -61,7 +61,6 @@ export {
   getSandboxManager,
   resetSandboxManager,
   type SandboxConfig,
-  type SandboxResult,
 } from './sandbox.js';
 
 export {
@@ -134,6 +133,7 @@ export type {
   PackViolation,
   PackAuditResult,
   PackPolicyOptions,
+  ForbiddenDigest,
 } from './pack-contents-policy.js';
 
 export {
@@ -142,11 +142,11 @@ export {
   FORBIDDEN_DIRECTORIES,
   FORBIDDEN_PATTERNS,
   FORBIDDEN_PERSONAL_PATTERNS,
+  FORBIDDEN_PERSONAL_DIGESTS,
 } from './pack-contents-policy.js';
 
 import { EventEmitter } from 'events';
 import { getApprovalModeManager, ApprovalMode, ApprovalResult, OperationRequest } from './approval-modes.js';
-import { getSandboxManager, SandboxResult } from './sandbox.js';
 import { getSecurityModeManager, SecurityMode } from './security-modes.js';
 import { RedactionResult, getDataRedactionEngine } from './data-redaction.js';
 
@@ -265,31 +265,6 @@ export class SecurityManager extends EventEmitter {
     } else if (!result.approved) {
       this.stats.blocked++;
       this.recordEvent('approval', request.tool, 'blocked', { reason: result.reason });
-    }
-
-    return result;
-  }
-
-  /**
-   * Execute command in sandbox
-   */
-  async sandboxExecute(command: string): Promise<SandboxResult> {
-    if (!this.config.sandboxEnabled) {
-      return {
-        stdout: '',
-        stderr: '',
-        exitCode: 0,
-        timedOut: false,
-        sandboxed: false,
-      };
-    }
-
-    const sandboxManager = getSandboxManager();
-    const result = await sandboxManager.execute(command);
-
-    if (result.sandboxed) {
-      this.stats.sandboxed++;
-      this.recordEvent('sandbox', 'execute', 'allowed', { command });
     }
 
     return result;

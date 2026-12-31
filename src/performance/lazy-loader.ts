@@ -413,9 +413,9 @@ export function registerCommonModules(loader: LazyLoader): void {
     return module.default || module;
   }, { priority: LoadPriority.DEFERRED });
 
-  loader.register('alasql', async () => {
-    const module = await import('alasql');
-    return module.default || module;
+  loader.register('sql.js', async () => {
+    const module = await import('sql.js');
+    return module.default();
   }, { priority: LoadPriority.DEFERRED });
 
   // React/Ink - high priority for UI mode

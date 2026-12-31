@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * AI Code Review Tool
  *
@@ -6,7 +7,8 @@
  */
 
 import { EventEmitter } from 'events';
-import { CodeBuddyClient, CodeBuddyMessage } from '../codebuddy/client.js';
+import type { CodeBuddyClient, CodeBuddyMessage } from '../codebuddy/client.js';
+import { createAuxiliaryClientKeeper } from '../providers/auxiliary-llm.js';
 import { BashTool } from './bash/index.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import * as path from 'path';
@@ -90,7 +92,7 @@ const DEFAULT_CONFIG: ReviewConfig = {
   maxFunctionLength: 50,
   excludePatterns: ['node_modules', 'dist', 'build', '.git', '*.min.js'],
   includeOnlyPatterns: [],
-  model: 'grok-3-latest',
+  model: '',
   contextLines: 5,
 };
 
@@ -127,7 +129,7 @@ Be thorough but avoid false positives. Only report genuine issues.`;
  */
 export class CodeReviewTool extends EventEmitter {
   private config: ReviewConfig;
-  private client: CodeBuddyClient | null = null;
+  private readonly keepClient = createAuxiliaryClientKeeper('code_review');
   private bash: BashTool;
   private issueIdCounter: number = 0;
   private vfs = UnifiedVfsRouter.Instance;
@@ -135,10 +137,6 @@ export class CodeReviewTool extends EventEmitter {
   constructor(config: Partial<ReviewConfig> = {}) {
     super();
     this.config = { ...DEFAULT_CONFIG, ...config };
-    if (config.model === undefined) {
-      const envModel = process.env.GROK_MODEL?.trim();
-      if (envModel) this.config.model = envModel;
-    }
     this.bash = new BashTool();
   }
 
@@ -146,11 +144,9 @@ export class CodeReviewTool extends EventEmitter {
    * Initialize the AI client
    */
   private ensureClient(): CodeBuddyClient {
-    if (!this.client) {
-      const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-      this.client = new CodeBuddyClient(apiKey, this.config.model);
-    }
-    return this.client;
+    return this.keepClient({
+      purpose: 'the code review', ownRoleOnly: true, ...(this.config.model ? { model: this.config.model } : {}),
+    });
   }
 
   /**
@@ -175,7 +171,7 @@ export class CodeReviewTool extends EventEmitter {
       diffArgs = ['diff', `${sanitizedBranch}...HEAD`];
     }
 
-    const diffResult = await this.bash.execute(`git ${diffArgs.join(' ')}`);
+    const diffResult = await this.bash.execute(safeGitCommand(`git ${diffArgs.join(' ')}`));
     if (!diffResult.success || !diffResult.output) {
       return this.createEmptyResult([], startTime);
     }

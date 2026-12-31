@@ -128,6 +128,9 @@ describe('ContextCompressor', () => {
       { role: 'tool', content: hugeToolOutput, tool_call_id: 'call_123' }
     ];
 
+    // A resumed fragment is active until the next request.
+    expect(compressor.compress(messages, 500, { preserveRecentMessages: 0 }).messages).toEqual(messages);
+    messages.push({ role: 'user', content: 'Next task' });
     // 100 reps * ~10 tokens = ~1000 tokens
     // Truncated to 500 chars ~ 100-150 tokens
     // Limit 500 should trigger compression but fit tool truncation

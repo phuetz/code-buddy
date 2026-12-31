@@ -24,7 +24,6 @@ basculement effectif du mode de l'agent vers ask.
 
 Attendu : Changement du mode de l'agent vers ask
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/mode/terminal.txt)
 
 ## Invocation prévue
 

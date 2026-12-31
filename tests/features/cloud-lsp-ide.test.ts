@@ -823,11 +823,8 @@ describe('VSCodeBridge', () => {
     expect((pkg.contributes as any).configuration).toBeDefined();
   });
 
-  it('should get usage info', () => {
-    const usage = bridge.getUsageInfo();
-    expect(usage.tokensUsed).toBe(0);
-    expect(usage.costEstimate).toBe(0);
-    expect(usage.plan).toBe('free');
+  it('does not advertise usage without metering', () => {
+    expect(bridge).not.toHaveProperty('getUsageInfo');
   });
 });
 

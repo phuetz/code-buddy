@@ -160,21 +160,35 @@ export function registerQuickAskAppshot(runtime: QuickAskAppshotRuntime): QuickA
     return lastTasks;
   });
 
-  runtime.ipcMain.handle('appshot.capture', async () => {
+  let captureRequest = 0;
+  const capture = async () => {
+    const request = ++captureRequest;
+    staging.cancel();
     const sessionId = (await runtime.getActiveSessionId?.()) ?? 'unattached';
+    if (request !== captureRequest) return { ok: false };
     const pending = await staging.capture(sessionId);
     await quickAsk.show();
+    if (pending !== staging.getPending()) return { ok: false };
     sendToQuickAsk('appshot:preview', {
       dataUrl: pending.dataUrl,
       windowName: pending.windowName,
       filePath: pending.filePath,
     });
     return { ok: true, windowName: pending.windowName };
-  });
-  runtime.ipcMain.handle('appshot.confirm', async () => {
+  };
+  runtime.ipcMain.handle('appshot.capture', capture);
+  runtime.ipcMain.handle('appshot.confirm', async (_event, filePath: string) => {
+    const preview = staging.getPending();
     const sessionId = await runtime.getActiveSessionId?.();
     if (!sessionId) {
       return { ok: false, error: 'no_active_session' };
+    }
+    if (
+      preview !== staging.getPending() ||
+      (preview && preview.filePath !== filePath) ||
+      (preview && preview.sessionId !== 'unattached' && preview.sessionId !== sessionId)
+    ) {
+      return { ok: false, error: 'capture_changed' };
     }
     const sent = staging.confirm();
     sendToMain('appshot:attach', {
@@ -188,6 +202,7 @@ export function registerQuickAskAppshot(runtime: QuickAskAppshotRuntime): QuickA
     return { ok: true, filePath: sent.filePath };
   });
   runtime.ipcMain.handle('appshot.cancel', () => {
+    captureRequest++;
     staging.cancel();
     sendToQuickAsk('appshot:preview', null);
     return { ok: true };
@@ -225,22 +240,11 @@ export function registerQuickAskAppshot(runtime: QuickAskAppshotRuntime): QuickA
     void quickAsk.toggle();
   });
   const appshotRegistered = tryRegister(appshotPlan, 'Appshot', () => {
-    void (async () => {
-      try {
-        const sessionId = (await runtime.getActiveSessionId?.()) ?? 'unattached';
-        const pending = await staging.capture(sessionId);
-        await quickAsk.show();
-        sendToQuickAsk('appshot:preview', {
-          dataUrl: pending.dataUrl,
-          windowName: pending.windowName,
-          filePath: pending.filePath,
-        });
-      } catch (error) {
-        runtime.logWarn(
-          `[App] Appshot capture failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    })();
+    void capture().catch((error) => {
+      runtime.logWarn(
+        `[App] Appshot capture failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   });
 
   return {
@@ -253,18 +257,17 @@ export function registerQuickAskAppshot(runtime: QuickAskAppshotRuntime): QuickA
       for (const channel of ipcChannels) {
         runtime.ipcMain.removeHandler(channel);
       }
+      captureRequest++;
       staging.cancel();
       quickAsk.destroy();
     },
   };
 }
 
-export function activeSessionIdFromMainWindow(win: BrowserWindow | null): Promise<string | null> {
-  if (!win || win.isDestroyed()) return Promise.resolve(null);
-  return win.webContents
-    .executeJavaScript(
-      `(() => { try { return window.useAppStore?.getState?.()?.activeSessionId ?? null; } catch { return null; } })()`,
-    )
-    .then((id) => (typeof id === 'string' && id ? id : null))
-    .catch(() => null);
+export async function activeSessionIdFromMainWindow(win: BrowserWindow | null): Promise<string | null> {
+  if (!win || win.isDestroyed()) throw new Error('Main window unavailable');
+  const id: unknown = await win.webContents.executeJavaScript('window.useAppStore.getState().activeSessionId');
+  if (id === null) return null;
+  if (typeof id !== 'string' || !id.trim()) throw new Error('Active session unavailable');
+  return id;
 }

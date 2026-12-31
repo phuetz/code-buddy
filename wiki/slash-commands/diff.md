@@ -25,7 +25,6 @@ affichage des modifications git locales non indexées.
 
 Attendu : Affichage des modifications git non validees
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/diff/terminal.txt)
 
 ## Invocation prévue
 

@@ -56,105 +56,10 @@ The left nav is grouped to mirror Code Buddy's areas: **Work · Agents & Fleet �
 <a id="demo"></a>
 ## 🎬 Demo
 
-<p align="center">
-  <a href="../docs/qa/code-buddy-studio/cowork-demo-hero.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-hero.gif" alt="Code Buddy Cowork — 20-second overview" width="760" /></a>
-  <br/>
-  <sub>▶ a 20-second overview · <a href="../docs/qa/code-buddy-studio/cowork-demo-hero.mp4">MP4</a> · recorded from this build</sub>
-</p>
-
-### ▶ Real local AI — on your machine, ~$0, reasoning shown
-
-Cowork runs the embedded Code Buddy engine on **local Ollama** models. These are real, unedited captures on `qwen3.6:35b-a3b` — the **reasoning zone is open** as the agent thinks, and it actually uses tools:
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-chat.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-chat.gif" alt="Local reasoning chat" width="440" /></a><br/>
-      <sub><b>Reasoning chat</b> — the model thinks through a haiku step by step (counts syllables, drafts), then answers · local · <code>~$0.0001</code></sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-task.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-task.gif" alt="Agent creates a file" width="440" /></a><br/>
-      <sub><b>Real task</b> — “create <code>robot-haiku.md</code>” → the agent reasons, <b>uses the file tool</b>, and confirms the artifact · local · <code>~$0.0001</code></sub>
-    </td>
-  </tr>
-</table>
-
-Short tours of Cowork **by use case** — recorded from **this** build (click any for the sharper MP4):
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-fleet.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-fleet.gif" alt="Multi-AI Fleet" width="440" /></a><br/>
-      <sub><b>Multi-AI Fleet</b> — Fleet Command Center, peer events, Agent Team, devices</sub>
-    </td>
-    <td width="50%" align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-orchestrator.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-orchestrator.gif" alt="Orchestrator" width="440" /></a><br/>
-      <sub><b>Orchestrator</b> — decompose a goal into a team of specialized sub-agents</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-intelligence.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-intelligence.gif" alt="Intelligence" width="440" /></a><br/>
-      <sub><b>Intelligence</b> — the live <b>Autonomy</b> queue, persistent <b>Memory</b>, <b>Reasoning</b> traces</sub>
-    </td>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-extensibility.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-extensibility.gif" alt="Extensibility" width="440" /></a><br/>
-      <sub><b>Extensibility</b> — visual <b>Workflows</b> DAG editor, MCP connectors &amp; marketplace, Skills, Plugins</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-automation.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-automation.gif" alt="Automation" width="440" /></a><br/>
-      <sub><b>Automation</b> — Mission Board and Desktop Snapshot</sub>
-    </td>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-companion.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-companion.gif" alt="Companion" width="440" /></a><br/>
-      <sub><b>Companion</b> — voice / vision / presence, delivery channels, mobile supervision</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-insights.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-insights.gif" alt="Insights & Learning" width="440" /></a><br/>
-      <sub><b>Insights &amp; Learning</b> — activity, session insights, test runner, lessons, user model, spec</sub>
-    </td>
-    <td align="center">
-      <a href="../docs/qa/code-buddy-studio/cowork-demo-settings.mp4"><img src="../docs/qa/code-buddy-studio/cowork-demo-settings.gif" alt="Settings" width="440" /></a><br/>
-      <sub><b>Settings</b> — the regrouped 7-section sidebar (Essentials · Models · Tools · Skills · Automation · Security · Server)</sub>
-    </td>
-  </tr>
-</table>
-
-<sub>GIFs are compressed previews; the linked MP4s are sharper. Regenerate from <code>cowork/</code> with <code>RECORD_DEMO=1 npx playwright test e2e/demo-tour.spec.ts</code>.</sub>
-
-<details>
-<summary>📸 Static panel screenshots</summary>
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="../docs/qa/code-buddy-studio/screenshots/01-home-work-surface.jpg" alt="Work surface" /><br/>
-      <sub><b>Work surface</b> — chat + tools on the embedded Code Buddy core engine</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="../docs/qa/code-buddy-studio/screenshots/07-fleet-command-center.jpg" alt="Fleet Command Center" /><br/>
-      <sub><b>Fleet Command Center</b> — multi-AI peers (<code>peer.chat</code> / <code>peer.tool.invoke</code>)</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center">
-      <img src="../docs/qa/code-buddy-studio/screenshots/21-buddy-companion.jpg" alt="Buddy Companion" /><br/>
-      <sub><b>Buddy Companion</b> — voice, vision, presence</sub>
-    </td>
-    <td align="center">
-      <img src="../docs/qa/code-buddy-studio/screenshots/22-settings.jpg" alt="Settings" /><br/>
-      <sub><b>Settings</b> — providers, sandbox, MCP, skills, permissions</sub>
-    </td>
-  </tr>
-</table>
-</details>
+Cowork runs the embedded Code Buddy engine with local or cloud models. Its work surface supports reasoning and tool use, multi-AI Fleet, agent orchestration, visual workflows, companion features, activity insights and settings.
 
 > [!NOTE]
-> Demos are recorded from a synthetic e2e workspace (no real account data). When adding your own captures, review every frame for account IDs, tokens, OAuth callback URLs, and private paths (see the [media privacy rules](../docs/cowork.md)).
+> When creating captures, use a synthetic workspace and review every frame for account IDs, tokens, OAuth callback URLs, and private paths (see the [media privacy rules](../docs/cowork.md)).
 
 ---
 
@@ -164,7 +69,7 @@ Short tours of Cowork **by use case** — recorded from **this** build (click an
 Cowork ships **inside the Code Buddy monorepo** — there is no separate download or app store listing. Install Code Buddy, then launch the GUI.
 
 ```bash
-# 1. Get Code Buddy (Cowork needs Node.js >= 22; the root CLI supports >= 18)
+# 1. Get Code Buddy (Cowork and the root CLI both need Node.js >= 22.23.4)
 git clone https://github.com/phuetz/code-buddy.git
 cd code-buddy && npm install && npm run build && npm link   # exposes `buddy`
 
@@ -176,7 +81,7 @@ buddy gui                # launch (alias: buddy desktop)
 npm run dev:gui          # Vite + Electron from source
 ```
 
-- **Linux** (the primary dev target): see [`DEV-LINUX.md`](./DEV-LINUX.md) — build the renderer with `npx vite build` (~30 s). Skip `npm run build` / `npm run build:gui` (that is the macOS/Windows packager). `buddy gui` passes `--no-sandbox --disable-gpu` on Linux; headless: `xvfb-run -a buddy gui`.
+- **Linux** (the primary dev target): see [`DEV-LINUX.md`](./DEV-LINUX.md) — build the renderer with `npm run build:vite` (~30 s; raises Node's heap limit to 8 GiB, plan for about 6 GB of free RAM). Skip `npm run build` / `npm run build:gui` (that is the macOS/Windows packager). `buddy gui` passes `--no-sandbox --disable-gpu` on Linux; headless: `xvfb-run -a buddy gui`.
 - **macOS / Windows**: supported via Electron. `better-sqlite3` is a native module, rebuilt against Electron headers on `postinstall` (`npm run rebuild`).
 
 ---
@@ -243,7 +148,7 @@ Code Buddy itself also ships a marketplace (`buddy hub`) and a project skill for
 
 ## 🏗️ Architecture
 
-Electron app (Node ≥ 22, Vite + React + better-sqlite3) wrapping the Code Buddy core engine. Main process bridges (IPC), a preload context bridge, and a React renderer (`src/renderer/`) with the nav rail (`ShellNavigation.tsx`), settings (`SettingsPanel.tsx`), and the Fleet / Companion / Memory / Reasoning / Autonomy panels. Full details — Electron contexts, bridges, embedded engine, persistence, runner model — in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
+Electron app (Node ≥ 22.23.4, Vite + React + better-sqlite3) wrapping the Code Buddy core engine. Main process bridges (IPC), a preload context bridge, and a React renderer (`src/renderer/`) with the nav rail (`ShellNavigation.tsx`), settings (`SettingsPanel.tsx`), and the Fleet / Companion / Memory / Reasoning / Autonomy panels. Full details — Electron contexts, bridges, embedded engine, persistence, runner model — in [`ARCHITECTURE.md`](./ARCHITECTURE.md).
 
 ---
 
@@ -257,3 +162,48 @@ Electron app (Node ≥ 22, Vite + React + better-sqlite3) wrapping the Code Budd
 - [x] Workspace sandbox (path guard; WSL2 / Lima VM isolation)
 - [ ] Packaged installers (Linux AppImage · macOS `.dmg` · Windows `.exe`)
 - [ ] Screen/window recording for real-time machine context (see Code Buddy roadmap)
+
+## Local navigation status
+
+Run the following command from `cowork/` with Node 24. Pass the absolute path of
+the running instance's Electron `userData` profile. The optional second argument
+selects a specific port when several instances share a profile.
+
+```sh
+node scripts/nav-status.mjs "$PROFILE"
+node scripts/nav-status.mjs "$PROFILE" 19889
+```
+
+The client tries ports 19888 through 19897 in order and prints the first
+authenticated state. Exit 1 means no usable instance was found. Check the
+profile path, file permissions and running instance. Leave NODE_DEBUG unset.
+Never paste the token into a URL, shell argument, log, error or renderer.
+
+Each server writes `nav-status-<port>.json` in the profile after binding.
+It contains the numeric port and a fresh 256-bit hex token. The file is
+published by atomic rename with mode 0600 on Linux and macOS or a private
+Windows ACL. Use a real directory owned by the user, without group or public
+write access on Unix. A group-writable profile (0775, for example under
+umask 0002) allows other group members to replace directory entries even
+when they cannot read the 0600 file. Use a private profile such as 0700.
+
+On Windows the server verifies the ACL asynchronously before writing the
+token. While publication is pending or if it fails, status returns 401
+without a proof. The log identifies the failed step. Failed staging files
+are truncated and moved aside under a unique temporary directory.
+Shutdown invalidates the token. An expired file may remain after exit or a
+crash and is replaced when the port is reused.
+
+Native tools can follow the client implementation. Send a random 64-character
+lowercase hex nonce in X-Nav-Challenge on GET /status at 127.0.0.1. Check the
+401 response's X-Nav-Proof against hex HMAC-SHA256 of `cowork/status/v1:` followed by the nonce using the
+token string as the UTF-8 key. Only then send GET /status with the
+Authorization header using the Bearer scheme. Never follow redirects.
+The 200 body retains ok, page, activeSessionId and sessionCount.
+Missing, duplicate or invalid credentials yield 401 before window access.
+While the renderer bridge is starting, authenticated requests return 503.
+The smoke check retries until the response contains a valid session count.
+
+Other processes running under the same account can read the file. The
+unauthenticated /navigate endpoint still allows local programs to change
+the displayed page. Host and origin checks continue to apply to both routes.

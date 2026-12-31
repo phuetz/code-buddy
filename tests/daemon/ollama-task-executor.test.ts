@@ -96,4 +96,16 @@ describe('createLocalModelTaskExecutor', () => {
     expect(result.error).toMatch(/agent executor/i);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('aborts the in-flight model call on a service stop and reports an interruption', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    const exec = createLocalModelTaskExecutor({ outputDir: dir, fetchImpl: fetchImpl as unknown as typeof fetch, signal: controller.signal });
+    const running = exec(TASK, LOCAL);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalled());
+    controller.abort();
+    expect(await running).toMatchObject({ ok: false, aborted: true, error: 'interrupted: service stopping' });
+  });
 });

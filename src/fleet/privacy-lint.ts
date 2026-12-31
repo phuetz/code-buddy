@@ -66,9 +66,9 @@ const PATTERNS: Array<{
   {
     kind: 'env-key',
     // OpenAI sk-, Anthropic sk-ant-, Google AIza, GitHub ghp_, Slack xoxb,
-    // Stripe sk_live_, Vercel vc_, Anthropic AUTH_TOKEN sk-ant-…
+    // xAI xai-, npm npm_, Stripe sk_live_, Vercel vc_, Anthropic AUTH_TOKEN sk-ant-…
     regex:
-      /(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|ghp_[A-Za-z0-9]{36}|xox[bp]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{24,}|vc_[A-Za-z0-9]{32,})/g,
+      /(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|xai-[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{36}|xox[abprs]-[A-Za-z0-9-]{10,}|sk_live_[A-Za-z0-9]{24,}|vc_[A-Za-z0-9]{32,})/g,
     highConfidence: true,
   },
   // JWTs — three base64-url segments dot-separated.
@@ -222,6 +222,15 @@ function findIbanRanges(text: string): Array<{ start: number; end: number }> {
  * Scan a prompt for secrets. Returns matches with previews.
  */
 export function scanForSecrets(prompt: string): PrivacyLintResult {
+  return collectSecretMatches(prompt, false);
+}
+
+/**
+ * Shared scanner. With `keepOverlapping`, a lower-priority match that
+ * overlaps an earlier one is kept too, so redaction can cover the union
+ * (a `.env` block holding an `sk-…` key must still be masked whole).
+ */
+function collectSecretMatches(prompt: string, keepOverlapping: boolean): PrivacyLintResult {
   const matches: PrivacyMatch[] = [];
   const seen: Array<[number, number]> = [];
   let highConfidence = false;
@@ -245,7 +254,7 @@ export function scanForSecrets(prompt: string): PrivacyLintResult {
       const end = start + m[0].length;
       const matched = m[0];
       // Skip if this range overlaps with an earlier (higher priority) match.
-      if (seen.some(([s, e]) => start < e && end > s)) continue;
+      if (!keepOverlapping && seen.some(([s, e]) => start < e && end > s)) continue;
       // Credit-card pattern: filter through Luhn to drop arbitrary
       // digit runs that just happened to start with 4 or 5.
       if (kind === 'pii-credit-card' && !luhnValid(matched.replace(/\D/g, ''))) {
@@ -292,15 +301,55 @@ function redactPreview(text: string, start: number, end: number): string {
  * Used by every memory-persistence path (WS3 guard-rail).
  */
 export function redactSecrets(text: string): string {
-  const lint = scanForSecrets(text);
+  const lint = collectSecretMatches(text, true);
   if (!lint.hasSecrets) return text;
   let out = '';
   let cursor = 0;
   for (const match of [...lint.matches].sort((a, b) => a.start - b.start)) {
-    if (match.start < cursor) continue; // overlapping match already covered
+    if (match.start < cursor) {
+      // Overlapping match: already marked, but extend the masked range so
+      // no tail of the wider match leaks in clear.
+      cursor = Math.max(cursor, match.end);
+      continue;
+    }
     out += text.slice(cursor, match.start) + `[REDACTED:${match.kind}]`;
     cursor = match.end;
   }
   out += text.slice(cursor);
   return out;
+}
+
+/** Unambiguous credentials only: no path, phone number or 40-character hash. */
+const CREDENTIAL_KINDS: ReadonlySet<PrivacyMatchKind> = new Set(['env-key', 'jwt', 'private-key-pem']);
+
+function credentialMatches(text: string): PrivacyMatch[] {
+  return scanForSecrets(text).matches.filter((match) => CREDENTIAL_KINDS.has(match.kind)
+    // `task-management-…` holds `sk-` too: inside a word it is not a key prefix.
+    && !(/^(?:sk-(?!ant-|proj-)|xai-)/.test(text.slice(match.start, match.end))
+      && /[A-Za-z0-9]/.test(text[match.start - 1] ?? '')));
+}
+
+export function containsCredential(text: string): boolean {
+  return credentialMatches(text).length > 0;
+}
+
+/** Mask credentials and leave the rest of the text usable (paths, commit ids, names). */
+export function redactCredentials(text: string): string {
+  let out = '';
+  let cursor = 0;
+  for (const match of credentialMatches(text).sort((a, b) => a.start - b.start)) {
+    if (match.start >= cursor) out += `${text.slice(cursor, match.start)}[REDACTED:${match.kind}]`;
+    cursor = Math.max(cursor, match.end);
+  }
+  return out + text.slice(cursor);
+}
+
+/** `redactCredentials` on every string of a plain value; other objects (dates…) are kept as they are. */
+export function redactCredentialsDeep<T>(value: T): T {
+  if (typeof value === 'string') return redactCredentials(value) as T;
+  if (Array.isArray(value)) return value.map(redactCredentialsDeep) as T;
+  if (value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactCredentialsDeep(item)])) as T;
+  }
+  return value;
 }

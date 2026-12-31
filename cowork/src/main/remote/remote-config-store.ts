@@ -5,10 +5,8 @@
 
 import Store from 'electron-store';
 import { log, logWarn } from '../utils/logger';
-import {
-  createEncryptedStoreWithKeyRotation,
-  getLegacyDerivedKeyHexes,
-} from '../utils/store-encryption';
+import { createEncryptedStoreWithKeyRotation } from '../utils/store-encryption';
+import { openEncryptedStoreKeys } from '../utils/store-key-material';
 import type {
   RemoteConfig,
   GatewayConfig,
@@ -23,23 +21,25 @@ import type {
 import { DEFAULT_REMOTE_CONFIG } from './types';
 
 class RemoteConfigStore {
-  private store: Store<RemoteConfig & { pairedUsers: PairedUser[] }>;
+  private encryptedStore: Store<RemoteConfig & { pairedUsers: PairedUser[] }> | null = null;
 
-  constructor() {
+  /** Ouverture au premier accès, après que l'application est prête. */
+  private get store(): Store<RemoteConfig & { pairedUsers: PairedUser[] }> {
+    if (!this.encryptedStore) {
+      this.encryptedStore = this.openEncryptedStore();
+      this.migrateAuthMode();
+    }
+    return this.encryptedStore;
+  }
+
+  private openEncryptedStore(): Store<RemoteConfig & { pairedUsers: PairedUser[] }> {
     // Cast to satisfy the Record<string, unknown> constraint of the encrypted store utility;
     // RemoteConfig & { pairedUsers: PairedUser[] } is structurally compatible at runtime.
     type RemoteConfigRecord = RemoteConfig & { pairedUsers: PairedUser[] } & Record<string, unknown>;
-    this.store = createEncryptedStoreWithKeyRotation<RemoteConfigRecord>({
-      stableKey: 'open-cowork-remote-stable-v1',
-      legacyKeys: [
-        'open-cowork-remote-v1',
-        ...getLegacyDerivedKeyHexes({
-          moduleDirname: __dirname,
-          stableSeed: 'open-cowork-remote-stable-v1',
-          legacySeed: 'open-cowork-remote-v1',
-          salt: 'open-cowork-remote-salt',
-        }),
-      ],
+    const storeKeys = openEncryptedStoreKeys({ scope: 'remote', moduleDirname: __dirname });
+    return createEncryptedStoreWithKeyRotation<RemoteConfigRecord>({
+      stableKey: storeKeys.stableKey,
+      legacyKeys: storeKeys.legacyKeys,
       storeOptions: {
         name: 'remote-config',
         projectName: 'open-cowork',
@@ -52,9 +52,6 @@ class RemoteConfigStore {
       log,
       warn: logWarn,
     }) as unknown as Store<RemoteConfig & { pairedUsers: PairedUser[] }>;
-    
-    // Migrate: change pairing mode to allowlist (allow everyone by default)
-    this.migrateAuthMode();
   }
   
   /**

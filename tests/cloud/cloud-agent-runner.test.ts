@@ -16,6 +16,14 @@ import {
 } from '../../src/cloud/cloud-agent-runner.js';
 import { removeTestDir } from '../helpers/tmp.js';
 
+const { chat } = vi.hoisted(() => ({ chat: vi.fn() }));
+
+vi.mock('../../src/commands/llm-provider-resolution.js', () => ({
+  resolveCommandProvider: ({ explicitModel }: { explicitModel?: string }) => ({
+    apiKey: 'fixture-only', model: explicitModel || 'fixture-model', baseURL: 'http://127.0.0.1:1234/v1',
+  }),
+}));
+
 // ──────────────────────────────────────────────────────────────────
 // Mocks
 // ──────────────────────────────────────────────────────────────────
@@ -58,23 +66,17 @@ vi.mock('../../src/cloud/headless-tool-executor.js', () => ({
 
 // Mock the LLM client — returns a response with no tool calls (single turn)
 vi.mock('../../src/codebuddy/client.js', () => ({
-  CodeBuddyClient: vi.fn().mockImplementation(() => ({
-    chat: vi.fn().mockResolvedValue({
-      choices: [{
-        message: {
-          role: 'assistant',
-          content: 'Task completed successfully. I have analyzed the code.',
-          tool_calls: undefined,
-        },
-      }],
-      usage: { prompt_tokens: 100, completion_tokens: 50 },
-    }),
-  })),
+  CodeBuddyClient: class { chat = chat; },
 }));
+
+const completedResponse = {
+  choices: [{ message: { role: 'assistant', content: 'Task completed successfully. I have analyzed the code.' } }],
+  usage: { prompt_tokens: 100, completion_tokens: 50 },
+};
 
 // Mock the tool definitions
 vi.mock('../../src/codebuddy/tools.js', () => ({
-  getToolDefinitions: vi.fn().mockReturnValue([
+  getAllCodeBuddyTools: vi.fn().mockReturnValue([
     { type: 'function', function: { name: 'read_file', description: 'Read a file' } },
   ]),
 }));
@@ -97,6 +99,7 @@ describe('CloudAgentRunner', () => {
     fs.mkdirSync(testDir, { recursive: true });
     runner = new CloudAgentRunner(testDir);
     vi.clearAllMocks();
+    chat.mockReset().mockResolvedValue(completedResponse);
   });
 
   afterEach(() => {
@@ -113,6 +116,45 @@ describe('CloudAgentRunner', () => {
   // ────────────────────────────────────────────────────────────────
 
   describe('submitTask', () => {
+    it('persists no-response failure and clears its error after a successful child replay', async () => {
+      const taskId = 'ctask_replay';
+      const config = { goal: 'Execute the fixture', model: 'fixture-model' };
+      chat.mockResolvedValueOnce({ choices: [] });
+      await runner.runTaskInProcess(taskId, config);
+      expect(await runner.getTaskStatus(taskId)).toMatchObject({ status: 'failed', error: 'No response from LLM' });
+      const replay = new CloudAgentRunner(testDir);
+      await replay.runTaskInProcess(taskId, config);
+      const result = await replay.getTaskStatus(taskId);
+      expect(result).toMatchObject({ status: 'completed', result: expect.stringContaining('Task completed') });
+      expect(result.error).toBeUndefined();
+    });
+
+    it('returns a failed child result with the original provider error', async () => {
+      chat.mockRejectedValueOnce(new Error('fixture relay refused'));
+      const result = await runner.runTaskInProcess('ctask_failure', { goal: 'Fail' });
+      expect(result).toMatchObject({ status: 'failed', error: 'fixture relay refused' });
+      expect(await runner.getTaskStatus('ctask_failure')).toEqual(result);
+    });
+
+    it('replays the persisted submission and refuses a second worker while it is running', async () => {
+      chat.mockRejectedValueOnce(new Error('fixture relay refused'));
+      const taskId = await runner.submitTask({ goal: 'Retry the same task', model: 'fixture-model' });
+      expect(await runner.waitForTask(taskId)).toMatchObject({ status: 'failed', error: 'fixture relay refused' });
+
+      let finish!: (value: typeof completedResponse) => void;
+      chat.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+      const firstReplay = new CloudAgentRunner(testDir).resumeTask(taskId);
+      await vi.waitFor(() => expect(finish).toBeDefined());
+      try {
+        await expect(new CloudAgentRunner(testDir).resumeTask(taskId)).rejects.toThrow('not in a resumable state');
+      } finally {
+        finish(completedResponse);
+      }
+      const replayed = await firstReplay;
+      expect(replayed.status).toBe('completed');
+      expect(replayed.error).toBeUndefined();
+      expect(new CloudAgentRunner(testDir).loadTaskConfig(taskId)).toBeNull();
+    });
     it('should return a task ID starting with ctask_', async () => {
       const taskId = await runner.submitTask({ goal: 'Write a test' });
       expect(taskId).toMatch(/^ctask_[a-z0-9]+_[a-f0-9]+$/);
@@ -216,6 +258,25 @@ describe('CloudAgentRunner', () => {
   // ────────────────────────────────────────────────────────────────
 
   describe('cancelTask', () => {
+    it('keeps a second runner’s cancellation when the provider rejects the in-flight request', async () => {
+      let rejectRequest!: (error: Error) => void;
+      chat.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectRequest = reject; }));
+      const taskId = await runner.submitTask({ goal: 'Wait for the provider' });
+      await vi.waitFor(() => expect(rejectRequest).toBeDefined());
+
+      const other = new CloudAgentRunner(testDir);
+      expect(await other.cancelTask(taskId)).toBe(true);
+      const cancellation = await other.getTaskStatus(taskId);
+      expect(cancellation.status).toBe('cancelled');
+      rejectRequest(new Error('fixture relay disconnected'));
+
+      const result = await runner.waitForTask(taskId);
+      expect(result).toMatchObject({ status: 'cancelled', completedAt: cancellation.completedAt });
+      expect(result.error).toBeUndefined();
+      expect(await new CloudAgentRunner(testDir).getTaskStatus(taskId)).toEqual(result);
+      expect(mockRunStore.endRun).toHaveBeenCalledWith('run_test123', 'cancelled');
+    });
+
     it('should cancel a running task', async () => {
       const taskId = await runner.submitTask({ goal: 'Cancel me' });
       // Give it a moment to start

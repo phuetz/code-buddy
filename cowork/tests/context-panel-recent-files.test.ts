@@ -1,3 +1,4 @@
+import { fileTreeDirectory } from '../src/renderer/utils/file-tree-directory';
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -92,4 +93,13 @@ describe('ContextPanel recent workspace files integration', () => {
     expect(source).toContain('context.documentWorkshop.progress');
     expect(source).toContain('context.documentWorkshop.step.');
   });
+});
+
+it('roots the file tree at the IPC workspace even when the session has another cwd', () => {
+  const source = fs.readFileSync(contextPanelPath, 'utf8');
+  expect(fileTreeDirectory('/workspace', '/session')).toBe('/workspace');
+  expect(fileTreeDirectory('', '/session')).toBe('/session');
+  expect(fileTreeDirectory(undefined, '/session')).toBe('/session');
+  expect(source).toContain('fileTreeDirectory(useActiveProject()?.workspacePath, workingDir)');
+  expect(source).toContain('<FileTree rootPath={fileTreeRoot}');
 });

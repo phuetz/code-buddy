@@ -141,7 +141,7 @@ function parseEnv(value: unknown): Record<string, string> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('env must be an object of string values');
   }
-  const env: Record<string, string> = {};
+  const env: Record<string, string> = Object.create(null);
   for (const [key, entry] of Object.entries(value)) {
     if (typeof entry !== 'string') {
       throw new Error(`env.${key} must be a string`);

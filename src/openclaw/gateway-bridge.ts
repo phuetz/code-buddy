@@ -1,3 +1,4 @@
+import { modelFetch, checkRequestAddress } from '../providers/model-egress.js';
 import { constants as fsConstants } from 'fs';
 import { access, appendFile, mkdir, readFile } from 'fs/promises';
 import { rotateIfLarge } from '../utils/disk-guard.js';
@@ -906,7 +907,7 @@ async function defaultAttachTransport(
     signal?: AbortSignal;
   },
 ): Promise<OpenClawHttpTransportResponse> {
-  const res = await fetch(url, init);
+  const res = await modelFetch(url, init);
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
     return {
@@ -2000,6 +2001,7 @@ export async function probeOpenClawGatewayWebSocket(
     const timeout = setTimeout(() => {
       finish(false, 'OpenClaw WebSocket probe timed out');
     }, input.timeoutMs ?? 5_000);
+    checkRequestAddress(wsUrl!);
     const socket = new WebSocket(wsUrl!, {
       handshakeTimeout: input.timeoutMs ?? 5_000,
     });
@@ -2227,6 +2229,7 @@ export async function callOpenClawGatewayWebSocket(
     const timeout = setTimeout(() => {
       finish(false, 'OpenClaw WebSocket call timed out');
     }, input.timeoutMs ?? 5_000);
+    checkRequestAddress(wsUrl!);
     const socket = new WebSocket(wsUrl!, {
       handshakeTimeout: input.timeoutMs ?? 5_000,
     });

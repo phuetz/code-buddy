@@ -137,6 +137,8 @@ function populateSqliteBinding(root: string): void {
   );
 }
 
+const MENU_BAR_ICONS = ['tray-iconTemplate.png', 'tray-iconTemplate@2x.png'];
+
 /**
  * Creates all artifacts that are required for a successful darwin/arm64 check.
  */
@@ -153,6 +155,7 @@ function populateDarwinArtifacts(root: string, arch: string = 'arm64'): void {
   // macOS FATAL resources
   makeFile(path.join(root, `resources/node/darwin-${arch}/bin/node`));
   makeFile(path.join(root, 'dist-lima-agent/index.js'));
+  for (const name of MENU_BAR_ICONS) makeFile(path.join(root, 'resources', name));
 }
 
 /**
@@ -201,8 +204,19 @@ describe('pre-build-check: runChecks', () => {
 
     expect(result.failed).toBe(0);
     expect(result.hasFatal).toBe(false);
-    // 6 common (incl. engine adapter) + 2 darwin FATAL = 8 FATAL checks should pass
-    expect(result.passed).toBeGreaterThanOrEqual(8);
+    // 6 common (incl. engine adapter) + 4 darwin FATAL = 10 FATAL checks should pass
+    expect(result.passed).toBeGreaterThanOrEqual(10);
+  });
+
+  it.each(MENU_BAR_ICONS)('stops the macOS build without %s', (name) => {
+    populateDarwinArtifacts(tmpDir, 'arm64');
+    fs.rmSync(path.join(tmpDir, 'resources', name));
+
+    const result = runChecks(tmpDir, 'darwin', 'arm64');
+
+    expect(result.hasFatal).toBe(true);
+    expect(result.results.filter((r: { passed: boolean; severity: string }) => !r.passed && r.severity === 'fatal'))
+      .toEqual([expect.objectContaining({ relPath: `resources/${name}` })]);
   });
 
   it('passes all FATAL checks on win32 when required artifacts exist', () => {

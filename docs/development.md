@@ -10,10 +10,12 @@ npm run build        # Build with TypeScript
 npm start            # Run built CLI
 npm run typecheck    # TypeScript type checking only
 npm run lint         # ESLint only
-npm run validate     # Run lint + typecheck + test (use before committing)
+npm run validate     # Lint, typecheck, build, package checks, tests, secrets and personal data
 ```
 
 ## Testing
+
+Les garde-fous configurés dans `.codebuddy/hooks.json` sont décrits dans le [guide des hooks utilisateur](hooks.md), avec les décisions JSON et le comportement de `ask`.
 
 ```bash
 npm test                           # Run all tests
@@ -23,6 +25,34 @@ npm run test:coverage              # Coverage report
 ```
 
 Tests use **Vitest** with happy-dom. The `vitest.setup.ts` shims `globalThis.jest` to `vi`, so legacy `jest.fn()` / `jest.spyOn()` calls work in tests.
+
+### Produit construit et sources
+
+`npm run validate` construit le produit, vérifie que `dist` vient du commit courant et n'a pas
+changé depuis, puis donne le chemin absolu de `dist/cli-boot.js` à l'essai
+`tests/cli/interactive-first-hour.test.ts`. Lancé seul, cet essai utilise les sources :
+
+```bash
+npm test -- tests/cli/interactive-first-hour.test.ts
+```
+
+Avec les sources, le premier démarrage compile d'abord les fichiers. Sur une machine chargée, il peut
+dépasser les 20 secondes permises.
+
+### Validation d'une archive source
+
+Lancer `npm run validate -- tests/chemin.test.ts` avec
+un HOME et un TMPDIR temporaires hors de l'archive. Sans `.git` à sa racine,
+les gardes secrets et données personnelles contrôlent tous les fichiers de
+l'export, sans exclusions, sans hériter d'un dépôt parent et sans suivre les
+liens symboliques. Pour contrôler seulement le produit, préparer les dépendances
+hors de l'export et y relier `node_modules` par un lien relatif ; des dépendances
+copiées dans l'export sont également contrôlées. Le contenu compilé reste inclus.
+Un `.git` présent mais invalide provoque un échec. Dans un dépôt, le contrôle
+des secrets conserve ses trois surfaces Linux : HEAD, fichiers de travail et index.
+Les régressions de ces gardes se lancent aussi avec
+`python3 -m unittest discover -s tests/scripts -p 'test_*scan*.py'` et
+`python3 -m unittest discover -s tests/scripts -p test_validate_export.py`.
 
 **27,334 tests** across 600+ suites covering all subsystems.
 

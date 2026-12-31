@@ -7,10 +7,12 @@ import type { StudioFileChange, ChangeKind } from '../studio-iterate/iterate-mod
 export interface TraceLike {
   toolName?: string;
   toolInput?: Record<string, unknown> | undefined;
+  status?: string;
+  isError?: boolean;
 }
 
-const ADD_TOOLS = new Set(['create_file', 'write_file', 'create', 'new_file']);
-const EDIT_TOOLS = new Set(['str_replace', 'multi_edit', 'apply_patch', 'edit_file', 'edit', 'morph_edit']);
+const ADD_TOOLS = new Set(['create_file', 'write_file', 'create', 'new_file', 'file_write']);
+const EDIT_TOOLS = new Set(['str_replace', 'str_replace_editor', 'patch', 'file_edit', 'multi_edit', 'apply_patch', 'edit_file', 'edit', 'morph_edit']);
 const DELETE_TOOLS = new Set(['delete_file', 'remove_file', 'rm']);
 const PATH_KEYS = ['file_path', 'path', 'filename', 'target_file', 'file'];
 
@@ -39,20 +41,32 @@ export function changedFilesFromTrace(steps: ReadonlyArray<TraceLike>): StudioFi
   const state = new Map<string, { added: boolean; deleted: boolean; touched: boolean }>();
 
   for (const step of steps) {
+    if (step.status !== 'completed' || step.isError) continue;
     const name = (step.toolName ?? '').toLowerCase();
     const kind = toolKind(name);
     if (!kind) continue;
-    const path = pathOf(step.toolInput);
-    if (!path) continue;
-    if (!state.has(path)) {
-      state.set(path, { added: false, deleted: false, touched: false });
-      order.push(path);
+    const directPath = pathOf(step.toolInput);
+    const changes: StudioFileChange[] = directPath ? [{ path: directPath, kind }] : [];
+    if (!directPath && name === 'apply_patch') {
+      const raw = step.toolInput?.patch ?? step.toolInput?.input;
+      if (typeof raw === 'string') {
+        for (const match of raw.matchAll(/^\*\*\* (Add File|Delete File|Update File|Move to):\s*(.+)$/gm)) {
+          const patchPath = match[2]?.trim();
+          if (patchPath) changes.push({ path: patchPath, kind: match[1] === 'Add File' ? 'added'
+            : match[1] === 'Delete File' ? 'deleted' : 'modified' });
+        }
+      }
     }
-    const s = state.get(path)!;
-    if (kind === 'added') s.added = true;
-    if (kind === 'deleted') s.deleted = true;
-    else s.deleted = false; // a write after a delete un-deletes it
-    s.touched = true;
+    for (const { path, kind: changeKind } of changes) {
+      if (!state.has(path)) {
+        state.set(path, { added: false, deleted: false, touched: false });
+        order.push(path);
+      }
+      const s = state.get(path)!;
+      if (changeKind === 'added') s.added = true;
+      s.deleted = changeKind === 'deleted';
+      s.touched = true;
+    }
   }
 
   return order.map((path) => {

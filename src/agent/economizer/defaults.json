@@ -1,0 +1,52 @@
+{
+  "prunePrompts": 10,
+  "pruneMinSessions": 2,
+  "pruneSessions": 5,
+  "confirmations": 3,
+  "analysisEverySessions": 3,
+  "maxSessions": 100,
+  "maxTools": 1000,
+  "maxFacts": 20,
+  "maxFactChars": 240,
+  "maxContextChars": 2000,
+  "maxStateBytes": 262144,
+  "maxDigestChars": 3000,
+  "judgeConfidence": 0.7,
+  "auxiliaryTimeoutMs": 10000,
+  "auxiliaryMaxTokens": 256,
+  "auxiliaryModel": "",
+  "coreTools": [
+    "view_file",
+    "read_file",
+    "file_read",
+    "create_file",
+    "write_file",
+    "file_write",
+    "str_replace",
+    "edit_file",
+    "apply_patch",
+    "search",
+    "list_directory",
+    "bash",
+    "shell_exec",
+    "tool_search",
+    "str_replace_editor",
+    "restore_context"
+  ],
+  "commandAlternatives": [
+    {
+      "failed": "pytest",
+      "working": "python -m pytest"
+    },
+    {
+      "failed": "pytest",
+      "working": "python3 -m pytest"
+    },
+    {
+      "failed": "tsc",
+      "working": "npx tsc"
+    }
+  ],
+  "cacheWrite5mMultiplier": 1.25,
+  "cacheWrite1hMultiplier": 2
+}

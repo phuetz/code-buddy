@@ -30,6 +30,7 @@ import { redactSecrets } from '../fleet/privacy-lint.js';
 import { logger } from '../utils/logger.js';
 import { writeFileAtomicSync } from '../utils/atomic-write.js';
 import type { ChatEntry } from './types.js';
+import { maybeGenerateFromSessionEnd } from '../skills/session-skill-generator.js';
 
 // ============================================================================
 // Types
@@ -75,7 +76,7 @@ function meaningfulTurns(history: ChatEntry[]): { assistant: number; tools: numb
   let assistant = 0;
   let tools = 0;
   for (const e of history) {
-    if (e.type === 'assistant' && e.content.trim()) assistant++;
+    if (e.type === 'assistant' && (e.content.trim() || e.toolCalls?.length || e.toolCall)) assistant++;
     else if (e.type === 'tool_result') tools++;
   }
   return { assistant, tools };
@@ -108,10 +109,12 @@ export function extractTouchedFiles(history: ChatEntry[]): string[] {
     'apply_patch', 'edit_file', 'text_editor',
   ]);
   const files = new Set<string>();
+  const successful = new Set(history.filter(e => e.type === 'tool_result' && e.toolResult?.success === true).map(e => e.toolCall?.id).filter((id): id is string => Boolean(id)));
   for (const e of history) {
+    if (e.type === 'tool_result') continue;
     const calls = e.toolCalls ?? (e.toolCall ? [e.toolCall] : []);
     for (const call of calls) {
-      if (!call?.function?.name || !WRITE_TOOLS.has(call.function.name)) continue;
+      if (!call?.function?.name || !WRITE_TOOLS.has(call.function.name) || !successful.has(call.id)) continue;
       try {
         const args = JSON.parse(call.function.arguments || '{}') as Record<string, unknown>;
         const p = args.path ?? args.file_path ?? args.filePath;
@@ -298,4 +301,35 @@ export async function runSessionEndFlush(
 /** Test hook: reset the per-history idempotence latch. */
 export function resetSessionEndFlushState(): void {
   handoffWrittenFor = null;
+}
+
+const proposedSessionHistories = new WeakMap<ChatEntry[], number>();
+
+/** Synchronous so `exit`, Ctrl+C and headless completion share the same safe path. */
+export function proposeSessionSkillAtEnd(history: ChatEntry[], workDir = process.cwd()): string | undefined {
+  if (process.env.CODEBUDDY_SESSION_SKILLS !== 'true' || proposedSessionHistories.get(history) === history.length) return;
+  proposedSessionHistories.set(history, history.length);
+  const toolCalls = new Set<string>();
+  const failedTools = new Set<string>();
+  let errorsRecovered = 0;
+  for (const entry of history) {
+    for (const call of entry.toolCalls ?? (entry.toolCall ? [entry.toolCall] : [])) toolCalls.add(call.id);
+    if (entry.type !== 'tool_result') continue;
+    const tool = entry.toolCall?.function.name ?? 'tool';
+    if (RISK_PATTERN.test(entry.content)) failedTools.add(tool);
+    else if (failedTools.delete(tool)) errorsRecovered++;
+  }
+  const topic = redactSecrets(history.find(entry => entry.type === 'user')?.content ?? 'session').slice(0, 80);
+  const summary = redactSecrets(history.filter(entry => entry.type === 'assistant').map(entry => entry.content).join('\n')).slice(-2400);
+  try {
+    const proposal = maybeGenerateFromSessionEnd({
+      toolCalls: toolCalls.size, errorsRecovered,
+      filesTouched: extractTouchedFiles(history).map(file => redactSecrets(file)), summary,
+    }, topic, workDir);
+    if (!proposal) return;
+    return `Skill proposé : ${proposal.name}, l'accepter ?\nRelire : buddy skills proposals\nAccepter : buddy skills accept ${proposal.name} --yes`;
+  } catch (error) {
+    logger.debug('Session skill proposal skipped', { error: String(error) });
+    return;
+  }
 }

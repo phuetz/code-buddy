@@ -1,3 +1,4 @@
+import { safeGitCommand, withGitSafety } from '../utils/git-safety.js';
 /**
  * Code Buddy Bindings for Unified Scripting
  *
@@ -433,7 +434,7 @@ Think through the problem and execute the necessary steps.`;
       content = read(filePath);
     } else {
       try {
-        content = execSync('git diff', { cwd: config.workdir, encoding: 'utf-8' });
+        content = execSync(safeGitCommand('git diff'), { cwd: config.workdir, encoding: 'utf-8' });
       } catch {
         content = 'No git diff available';
       }
@@ -505,7 +506,7 @@ Think through the problem and execute the necessary steps.`;
 
   git.status = (): string => {
     try {
-      return execSync('git status --short', { cwd: config.workdir, encoding: 'utf-8' });
+      return execSync(safeGitCommand('git status --short'), { cwd: config.workdir, encoding: 'utf-8' });
     } catch {
       return '';
     }
@@ -515,7 +516,7 @@ Think through the problem and execute the necessary steps.`;
     try {
       const args = ['diff'];
       if (file) args.push('--', file);
-      return execFileSync('git', args, { cwd: config.workdir, encoding: 'utf-8' });
+      return execFileSync('git', withGitSafety(args, config.workdir), { cwd: config.workdir, encoding: 'utf-8' });
     } catch {
       return '';
     }
@@ -528,7 +529,7 @@ Think through the problem and execute the necessary steps.`;
     }
 
     try {
-      execFileSync('git', ['add', '--', pattern], { cwd: config.workdir });
+      execFileSync('git', withGitSafety(['add', '--', pattern], config.workdir), { cwd: config.workdir });
       return true;
     } catch {
       return false;
@@ -542,7 +543,7 @@ Think through the problem and execute the necessary steps.`;
     }
 
     try {
-      execFileSync('git', ['commit', '-m', message], { cwd: config.workdir });
+      execFileSync('git', withGitSafety(['commit', '-m', message], config.workdir), { cwd: config.workdir });
       return true;
     } catch {
       return false;
@@ -552,7 +553,7 @@ Think through the problem and execute the necessary steps.`;
   git.log = (count = 10): string => {
     try {
       const safeCount = Math.max(1, Math.min(Math.floor(count) || 10, 1000));
-      return execFileSync('git', ['log', '--oneline', `-${safeCount}`], { cwd: config.workdir, encoding: 'utf-8' });
+      return execFileSync('git', withGitSafety(['log', '--oneline', `-${safeCount}`], config.workdir), { cwd: config.workdir, encoding: 'utf-8' });
     } catch {
       return '';
     }
@@ -560,7 +561,7 @@ Think through the problem and execute the necessary steps.`;
 
   git.branch = (): string => {
     try {
-      return execSync('git branch --show-current', { cwd: config.workdir, encoding: 'utf-8' }).trim();
+      return execSync(safeGitCommand('git branch --show-current'), { cwd: config.workdir, encoding: 'utf-8' }).trim();
     } catch {
       return '';
     }

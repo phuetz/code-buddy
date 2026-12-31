@@ -54,7 +54,7 @@ export class CostPredictor {
   ): CostPrediction {
     const estimatedInputTokens = this.estimateInputTokens(messages);
     const estimatedOutputTokens = this.estimateOutputTokens();
-    const pricing: ModelPricing = getPricingPer1k(model);
+    const pricing: ModelPricing = getPricingPer1k(model, estimatedInputTokens);
 
     const estimatedCost =
       (estimatedInputTokens / 1000) * pricing.inputPer1k +

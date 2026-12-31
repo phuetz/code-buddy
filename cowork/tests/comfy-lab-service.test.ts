@@ -112,8 +112,18 @@ describe('ComfyLabService', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     for (const [url, options] of (fetcher as ReturnType<typeof vi.fn>).mock.calls) {
       expect(String(url)).toMatch(/^http:\/\/127\.0\.0\.1:8188\/(system_stats|object_info)$/u);
-      expect(options).toMatchObject({ method: 'GET', redirect: 'error' });
+      expect(options).toMatchObject({ method: 'GET', redirect: 'manual' });
     }
+  });
+
+  it('reports the refused HTTP status without exposing the redirect target', async () => {
+    const fetcher = vi.fn(async () => Response.redirect('https://outside.invalid/private', 302));
+    const service = new ComfyLabService({ environment: {}, homeDirectory: '/definitely-missing', fetcher });
+    const { probe } = await service.inspect();
+    expect(probe.state).toBe('unreachable');
+    expect(probe.reason).toContain('HTTP 302');
+    expect(probe.reason).not.toContain('outside.invalid');
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('reports missing capabilities without silently accepting an invalid COMFYUI_ROOT', async () => {

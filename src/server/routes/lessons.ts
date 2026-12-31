@@ -10,15 +10,34 @@
  * (`memory` read / `memory:write` mutate) — lessons ARE learned memory.
  */
 
+import path from 'node:path';
 import { Router, Request, Response } from 'express';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
-import type { LessonCategory, LessonItem, LessonLocation } from '../../agent/lessons-tracker.js';
+import { boundEntries, privateStoreId } from '../middleware/resource-access.js';
+import { getCodeBuddyPath } from '../../utils/codebuddy-home.js';
+import type { LessonCategory, LessonItem, LessonLocation, LessonsTracker } from '../../agent/lessons-tracker.js';
 
 const VALID_CATEGORIES: LessonCategory[] = ['PATTERN', 'RULE', 'CONTEXT', 'INSIGHT'];
 
-async function getTracker() {
-  const { getLessonsTracker } = await import('../../agent/lessons-tracker.js');
-  return getLessonsTracker(process.cwd());
+const MAX_PRIVATE_TRACKERS = 200;
+const privateTrackers = new Map<string, LessonsTracker>();
+
+/** The lessons injected into the host's turns, or the caller's own (see privateStoreId). */
+async function getTracker(req: Request): Promise<LessonsTracker> {
+  const { getLessonsTracker, LessonsTracker } = await import('../../agent/lessons-tracker.js');
+  const id = privateStoreId(req);
+  if (!id) return getLessonsTracker(process.cwd());
+  let tracker = privateTrackers.get(id);
+  if (!tracker) {
+    const dir = getCodeBuddyPath('bots', id);
+    tracker = new LessonsTracker(dir, {
+      projectPath: path.join(dir, 'lessons.md'),
+      globalPath: path.join(dir, 'global-lessons.md'),
+    });
+    privateTrackers.set(id, tracker);
+    boundEntries(privateTrackers, MAX_PRIVATE_TRACKERS);
+  }
+  return tracker;
 }
 
 function parseCategory(raw: unknown): LessonCategory | undefined {
@@ -30,7 +49,12 @@ function parseCategory(raw: unknown): LessonCategory | undefined {
   return upper;
 }
 
-function toRestLesson(item: LessonItem & { locations?: LessonLocation[] }): Record<string, unknown> {
+/** The folders of the host are the owner's to know: another user gets the file name. */
+function shownLocations(req: Request, locations: LessonLocation[]): LessonLocation[] {
+  return privateStoreId(req) ? locations.map((entry) => ({ ...entry, path: path.basename(entry.path) })) : locations;
+}
+
+function toRestLesson(req: Request, item: LessonItem & { locations?: LessonLocation[] }): Record<string, unknown> {
   return {
     id: item.id,
     category: item.category,
@@ -38,7 +62,7 @@ function toRestLesson(item: LessonItem & { locations?: LessonLocation[] }): Reco
     ...(item.context ? { context: item.context } : {}),
     createdAt: new Date(item.createdAt).toISOString(),
     source: item.source,
-    ...(item.locations ? { locations: item.locations } : {}),
+    ...(item.locations ? { locations: shownLocations(req, item.locations) } : {}),
   };
 }
 
@@ -53,15 +77,15 @@ router.get(
   requireScope('memory'),
   asyncHandler(async (req: Request, res: Response) => {
     const category = parseCategory(req.query.category);
-    const tracker = await getTracker();
+    const tracker = await getTracker(req);
     const items = tracker.list(category);
-    res.json({ lessons: items.map(toRestLesson), total: items.length });
+    res.json({ lessons: items.map((item) => toRestLesson(req, item)), total: items.length });
   })
 );
 
 /**
  * POST /api/lessons
- * Add a lesson.
+ * Add a lesson. Format-corrupting content/context is rejected with 400 by the tracker.
  */
 router.post(
   '/',
@@ -69,14 +93,20 @@ router.post(
   asyncHandler(async (req: Request, res: Response) => {
     validateRequired(req.body, ['content']);
     const { content, category, context } = req.body as Record<string, unknown>;
-    const tracker = await getTracker();
-    const item = tracker.add(
-      parseCategory(category) ?? 'INSIGHT',
-      String(content),
-      'manual',
-      typeof context === 'string' && context.trim() ? context.trim() : undefined
-    );
-    res.status(201).json(toRestLesson(tracker.get(item.id) ?? item));
+    const lessonCategory = parseCategory(category) ?? 'INSIGHT';
+    const tracker = await getTracker(req);
+    let item: LessonItem;
+    try {
+      item = tracker.add(
+        lessonCategory,
+        String(content),
+        'manual',
+        typeof context === 'string' && context.trim() ? context.trim() : undefined
+      );
+    } catch (err) {
+      throw ApiServerError.badRequest(err instanceof Error ? err.message : String(err));
+    }
+    res.status(201).json(toRestLesson(req, tracker.get(item.id) ?? item));
   })
 );
 
@@ -88,10 +118,10 @@ router.get(
   '/:id',
   requireScope('memory'),
   asyncHandler(async (req: Request, res: Response) => {
-    const tracker = await getTracker();
+    const tracker = await getTracker(req);
     const item = tracker.get(req.params.id as string);
     if (!item) throw ApiServerError.notFound(`Lesson '${req.params.id}'`);
-    res.json(toRestLesson(item));
+    res.json(toRestLesson(req, item));
   })
 );
 
@@ -108,7 +138,7 @@ router.put(
     if (content === undefined && category === undefined && context === undefined) {
       throw ApiServerError.badRequest('Nothing to change — pass at least one of content, category, context');
     }
-    const tracker = await getTracker();
+    const tracker = await getTracker(req);
     try {
       const updated = await tracker.update(req.params.id as string, {
         ...(content !== undefined ? { content: String(content) } : {}),
@@ -116,7 +146,7 @@ router.put(
         ...(context !== undefined ? { context: context === null ? null : String(context) } : {}),
       });
       if (!updated) throw ApiServerError.notFound(`Lesson '${req.params.id}'`);
-      res.json(toRestLesson(updated));
+      res.json(toRestLesson(req, updated));
     } catch (err) {
       if (err instanceof ApiServerError) throw err;
       throw ApiServerError.badRequest(err instanceof Error ? err.message : String(err));
@@ -132,10 +162,10 @@ router.delete(
   '/:id',
   requireScope('memory:write'),
   asyncHandler(async (req: Request, res: Response) => {
-    const tracker = await getTracker();
+    const tracker = await getTracker(req);
     const result = await tracker.removeWithReport(req.params.id as string);
     if (!result.removed) throw ApiServerError.notFound(`Lesson '${req.params.id}'`);
-    res.json({ id: req.params.id, removed: true, removedFrom: result.removedFrom });
+    res.json({ id: req.params.id, removed: true, removedFrom: shownLocations(req, result.removedFrom) });
   })
 );
 

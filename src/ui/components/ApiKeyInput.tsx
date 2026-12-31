@@ -22,9 +22,9 @@ function ApiKeyInputInner({ onApiKeySet }: ApiKeyInputProps) {
     setIsSubmitting(true);
     try {
       const apiKey = input.trim();
-      const [{ CodeBuddyAgent }, { getSettingsManager }, { logger }] = await Promise.all([
+      const [{ CodeBuddyAgent }, { saveProvider }, { logger }] = await Promise.all([
         import("../../agent/codebuddy-agent.js"),
-        import("../../utils/settings-manager.js"),
+        import("../../config/saved-key.js"),
         import("../../utils/logger.js"),
       ]);
       const agent = new CodeBuddyAgent(apiKey);
@@ -34,9 +34,8 @@ function ApiKeyInputInner({ onApiKeySet }: ApiKeyInputProps) {
 
       // Save to user settings
       try {
-        const manager = getSettingsManager();
-        manager.updateUserSetting('apiKey', apiKey);
-        logger.info('API key saved to ~/.codebuddy/user-settings.json');
+        saveProvider({ baseURL: agent.getClient().getBaseURL() }, apiKey);
+        logger.info('API key saved to ~/.codebuddy/credentials.enc');
       } catch (_error) {
         logger.warn('Could not save API key to settings file. API key set for current session only.');
       }

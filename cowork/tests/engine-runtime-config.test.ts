@@ -4,6 +4,9 @@ import { resolveEngineRuntimeConfig } from '../src/main/config/engine-runtime-co
 
 function createConfig(overrides: Partial<AppConfig>): AppConfig {
   return {
+    thinkingLevel: 'off',
+    contextOptimizationMode: 'auto',
+    memoryStrategy: 'auto',
     provider: 'openai',
     apiKey: 'sk-test',
     baseUrl: 'https://api.openai.com/v1',

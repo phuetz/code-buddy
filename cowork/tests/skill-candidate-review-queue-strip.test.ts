@@ -318,12 +318,12 @@ describe('SkillCandidateReviewQueueStrip', () => {
     root = createRoot(target);
 
     await act(async () => {
-      root?.render(React.createElement(SkillCandidateReviewQueueStrip, { cwd: 'D:/CascadeProjects/grok-cli-weekend' }));
+      root?.render(React.createElement(SkillCandidateReviewQueueStrip, { cwd: 'D:/ExampleProjects/grok-cli-weekend' }));
       await Promise.resolve();
     });
 
     expect(list).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       eligibleOnly: false,
       limit: 3,
     });
@@ -366,7 +366,7 @@ describe('SkillCandidateReviewQueueStrip', () => {
     const target = container();
     const install = vi.fn().mockResolvedValue({
       installed: {
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/research-loaded-candidate/SKILL.md',
         skillName: 'research-loaded-candidate',
       },
@@ -405,7 +405,7 @@ describe('SkillCandidateReviewQueueStrip', () => {
               successfulRunCount: 2,
             },
           ],
-          cwd: 'D:/CascadeProjects/grok-cli-weekend',
+          cwd: 'D:/ExampleProjects/grok-cli-weekend',
           onInstalled,
         }),
       );
@@ -417,7 +417,7 @@ describe('SkillCandidateReviewQueueStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-candidate-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -430,12 +430,12 @@ describe('SkillCandidateReviewQueueStrip', () => {
     });
 
     expect(install).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       candidatePath: '.codebuddy/skill-candidates/research-loaded-candidate/SKILL.md',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       overwrite: false,
     });
     expect(onInstalled).toHaveBeenCalledTimes(1);
-    expect(target.textContent).toContain('Installed research-loaded-candidate by Patrice.');
+    expect(target.textContent).toContain('Installed research-loaded-candidate by Auteur.');
   });
 });

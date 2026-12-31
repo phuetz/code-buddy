@@ -1,6 +1,6 @@
 import readline from 'node:readline';
 import { Command, InvalidArgumentError } from 'commander';
-import { getCheckpointManager, type CheckpointManager } from '../checkpoints/checkpoint-manager.js';
+import { getCheckpointManager, type CheckpointManager, type RewindMode } from '../checkpoints/checkpoint-manager.js';
 import { SessionFacade } from '../agent/facades/session-facade.js';
 import { SessionStore } from '../persistence/session-store.js';
 import { SessionTimeline, type TimelineEntry } from '../sessions/timeline.js';
@@ -9,6 +9,7 @@ interface ReplayOptions {
   at?: number;
   fork?: string;
   yes?: boolean;
+  restoreMode?: RewindMode;
 }
 
 export interface ReplayCommandDependencies {
@@ -24,6 +25,17 @@ function positiveInteger(value: string): number {
     throw new InvalidArgumentError('turn must be a positive integer');
   }
   return parsed;
+}
+
+const RESTORE_MODE_LABELS: Record<RewindMode, string> = {
+  files: 'files: rewrite only the captured files, remove nothing, keep later history',
+  instant: 'instant: put the tree back as it was at that moment (files created later are removed), then drop later history',
+};
+const RESTORE_MODES = Object.keys(RESTORE_MODE_LABELS);
+
+function restoreMode(value: string): RewindMode {
+  if (RESTORE_MODES.includes(value)) return value as RewindMode;
+  throw new InvalidArgumentError(`restore mode must be one of: ${RESTORE_MODES.join(', ')}`);
 }
 
 function defaultConfirm(prompt: string): Promise<boolean> {
@@ -92,6 +104,7 @@ export function createReplayCommand(deps: ReplayCommandDependencies = {}): Comma
     .argument('<sessionId>', 'Session id to replay')
     .option('--at <turn>', 'Inspect a specific turn', positiveInteger)
     .option('--fork <newSessionId>', 'Fork the session through --at into this exact id')
+    .option('--restore-mode <mode>', `How to restore (${Object.values(RESTORE_MODE_LABELS).join('; ')}); omitted: historical behaviour`, restoreMode)
     .option('-y, --yes', 'Restore without an interactive confirmation', false)
     .action(async (sessionId: string, options: ReplayOptions) => {
       const timeline = deps.timeline ?? new SessionTimeline();
@@ -129,7 +142,9 @@ export function createReplayCommand(deps: ReplayCommandDependencies = {}): Comma
       if (!entry.checkpointId) return;
       const confirm = deps.confirm ?? defaultConfirm;
       const approved = options.yes === true || await confirm(
-        `Restore files from checkpoint ${entry.checkpointId}? This changes the working tree. (y/N): `,
+        options.restoreMode === 'instant'
+          ? `Return to the instant of checkpoint ${entry.checkpointId}? Every tracked file goes back to its state then and later history is dropped. This changes the working tree. (y/N): `
+          : `Restore files from checkpoint ${entry.checkpointId}? This changes the working tree. (y/N): `,
       );
       if (!approved) {
         console.log('Restore cancelled.');
@@ -138,10 +153,21 @@ export function createReplayCommand(deps: ReplayCommandDependencies = {}): Comma
 
       if (!deps.checkpointManager) {
         const { restoreTimelineSnapshot } = await import('../sessions/timeline-snapshot.js');
-        const snapshot = restoreTimelineSnapshot(entry.checkpointId);
+        const timelineTruncation = options.restoreMode === 'instant'
+          ? await timeline.prepareTruncateAfter(sessionId, options.at)
+          : undefined;
+        const snapshot = restoreTimelineSnapshot(
+          entry.checkpointId,
+          undefined,
+          options.restoreMode ? { mode: options.restoreMode, timelineTruncation } : {},
+        );
         if (snapshot.found) {
           if (!snapshot.success) {
             throw new Error(snapshot.errors.join('\n') || `Failed to restore snapshot ${entry.checkpointId}`);
+          }
+          if (timelineTruncation && timelineTruncation.dropped > 0) {
+            const { dropped } = timelineTruncation;
+            console.log(`Dropped ${dropped} later timeline entr${dropped === 1 ? 'y' : 'ies'}.`);
           }
           console.log(`Restored checkpoint ${entry.checkpointId}: ${snapshot.restored.join(', ') || 'no file changes'}.`);
           return;
@@ -149,7 +175,9 @@ export function createReplayCommand(deps: ReplayCommandDependencies = {}): Comma
       }
 
       const checkpointManager = deps.checkpointManager ?? getCheckpointManager();
-      const result = checkpointManager.rewindTo(entry.checkpointId);
+      const result = options.restoreMode === 'instant'
+        ? checkpointManager.rewindTo(entry.checkpointId, { mode: 'instant' })
+        : checkpointManager.rewindTo(entry.checkpointId);
       if (!result.success) {
         throw new Error(result.errors.join('\n') || `Failed to restore checkpoint ${entry.checkpointId}`);
       }

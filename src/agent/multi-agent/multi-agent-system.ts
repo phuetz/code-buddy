@@ -1,3 +1,5 @@
+import { hasImportedSkills } from '../../security/imported-skill-host.js';
+import { sessionResource } from '../../providers/session-llm-route.js';
 /**
  * Multi-Agent System
  *
@@ -10,6 +12,7 @@
  * - AgentCoder (Huang et al., 2023)
  */
 
+import { sessionDirectory } from '../../workspace/workspace-isolation.js';
 import { EventEmitter } from "events";
 import { CodeBuddyTool, CodeBuddyToolCall } from "../../codebuddy/client.js";
 import { ToolResult, getErrorMessage } from "../../types/index.js";
@@ -31,6 +34,7 @@ import {
   ToolExecutor,
 } from "./types.js";
 import { BaseAgent, createId } from "./base-agent.js";
+import { endpointIdentity, resolveModelForEndpoint } from "../../providers/auxiliary-llm.js";
 import { OrchestratorAgent, createOrchestratorAgent } from "./agents/orchestrator-agent.js";
 import { CoderAgent, createCoderAgent } from "./agents/coder-agent.js";
 import { ReviewerAgent, createReviewerAgent } from "./agents/reviewer-agent.js";
@@ -66,6 +70,7 @@ export class MultiAgentSystem extends EventEmitter {
   private tools: CodeBuddyTool[] = [];
   private toolExecutor: ToolExecutor;
   private defaultRegistryInitialized = false;
+  private sessionToolExecutor?: ToolExecutor;
   private activeThreadRunner: ThreadTaskRunner<AgentTask, AgentExecutionResult> | null = null;
   private threadEventDrain: Promise<void> | null = null;
   private readonly delegatedCostByRole = new Map<AgentRole, number>();
@@ -182,6 +187,11 @@ export class MultiAgentSystem extends EventEmitter {
     }
   }
 
+  /** True while a workflow runs. */
+  isBusy(): boolean {
+    return this.isRunning;
+  }
+
   /**
    * Handle messages between agents
    */
@@ -223,12 +233,19 @@ export class MultiAgentSystem extends EventEmitter {
       };
     }
 
+    // The bare registry cannot enforce a session's policy or workspace.
+    // Re-evaluate on every call, including systems created before the import.
+    if (hasImportedSkills()) {
+      return this.sessionToolExecutor
+        ? this.sessionToolExecutor(toolCall, executionExtra)
+        : { success: false, error: 'Imported skills require a session tool handler.' };
+    }
     const registry = await this.getOrInitializeDefaultRegistry();
     const result = await registry.execute(
       toolCall.function.name,
       args,
       {
-        cwd: process.cwd(),
+        cwd: sessionDirectory(),
         extra: {
           ...(executionExtra ?? {}),
           source: "multi-agent-system",
@@ -267,6 +284,11 @@ export class MultiAgentSystem extends EventEmitter {
    */
   setToolExecutor(executor: ToolExecutor): void {
     this.toolExecutor = executor;
+  }
+
+  /** Supply the session policy for the built-in executor without replacing custom executors. */
+  setSessionToolExecutor(executor: ToolExecutor): void {
+    this.sessionToolExecutor = executor;
   }
 
   /**
@@ -1259,23 +1281,33 @@ export function createMultiAgentSystem(
   return new MultiAgentSystem(apiKey, baseURL, toolExecutor);
 }
 
-// Singleton instance
-let multiAgentSystemInstance: MultiAgentSystem | null = null;
+const systems = sessionResource<{ current?: { target: string; system: MultiAgentSystem } }>(
+  () => ({}), state => state.current?.system.dispose(),
+);
 
+/** One system per session. A running workflow owns its original route to completion. */
 export function getMultiAgentSystem(
   apiKey: string,
   baseURL?: string,
-  toolExecutor?: ToolExecutor
+  toolExecutor?: ToolExecutor,
+  chosenModel?: string,
 ): MultiAgentSystem {
-  if (!multiAgentSystemInstance) {
-    multiAgentSystemInstance = createMultiAgentSystem(apiKey, baseURL, toolExecutor);
-  }
-  return multiAgentSystemInstance;
+  const model = chosenModel ?? resolveModelForEndpoint(baseURL);
+  const target = endpointIdentity({ apiKey, baseURL, model });
+  const state = systems();
+  const previous = state.current;
+  if (previous?.target === target) return previous.system;
+  if (previous && !previous.system.isBusy()) previous.system.dispose();
+  const agent = model ? { model } : {};
+  const system = new MultiAgentSystem(apiKey, baseURL, toolExecutor, {
+    orchestrator: agent, coder: agent, reviewer: agent, tester: agent,
+  });
+  state.current = { target, system };
+  return system;
 }
 
 export function resetMultiAgentSystem(): void {
-  if (multiAgentSystemInstance) {
-    multiAgentSystemInstance.dispose();
-  }
-  multiAgentSystemInstance = null;
+  const state = systems();
+  state.current?.system.dispose();
+  delete state.current;
 }

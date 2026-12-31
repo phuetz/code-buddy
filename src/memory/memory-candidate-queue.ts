@@ -11,7 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { scanForSecrets, redactSecrets } from '../fleet/privacy-lint.js';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import {
   getMemoryManager,
   PersistentMemoryManager,
@@ -132,6 +132,7 @@ export class MemoryCandidateQueue {
   private filePath: string;
   private candidates: MemoryCandidate[] = [];
   private loaded = false;
+  private unread = false;
 
   constructor(
     private workDir: string = process.cwd(),
@@ -205,13 +206,13 @@ export class MemoryCandidateQueue {
   }
 
   async accept(id: string, input: AcceptMemoryCandidateInput): Promise<AcceptMemoryCandidateResult> {
-    this.load();
+    this.loadForChange();
     const reviewedBy = input.reviewedBy?.trim();
     if (!reviewedBy) {
       throw new Error('Human approval (reviewedBy) is required before a memory candidate can be written.');
     }
 
-    const candidate = this.candidates.find((item) => item.id === id);
+    let candidate = this.candidates.find((item) => item.id === id);
     if (!candidate) throw new Error(`Memory candidate not found: ${id}`);
     if (candidate.status !== 'pending') {
       throw new Error(`Memory candidate ${id} is already ${candidate.status}; only pending candidates can be accepted.`);
@@ -232,6 +233,12 @@ export class MemoryCandidateQueue {
       tags: ['memory-candidate', candidate.id],
     });
 
+    // Another save may have failed meanwhile and emptied the queue: read it again.
+    this.load();
+    const current = this.candidates.find((item) => item.id === id);
+    if (!current) throw new Error(`Memory written, but candidate ${id} could not be marked as accepted.`);
+    candidate = current;
+
     candidate.key = key;
     candidate.value = value;
     candidate.scope = scope;
@@ -249,7 +256,7 @@ export class MemoryCandidateQueue {
   }
 
   reject(id: string, input: RejectMemoryCandidateInput = {}): MemoryCandidate {
-    this.load();
+    this.loadForChange();
     const candidate = this.candidates.find((item) => item.id === id);
     if (!candidate) throw new Error(`Memory candidate not found: ${id}`);
     if (candidate.status === 'accepted') {
@@ -281,15 +288,25 @@ export class MemoryCandidateQueue {
     return { total: this.candidates.length, byStatus };
   }
 
+  private loadForChange(): void {
+    this.load();
+    if (this.unread) throw new Error(`Memory candidates cannot be read: ${this.filePath}`);
+  }
+
   private load(): void {
     if (this.loaded) return;
-    this.loaded = true;
+    this.unread = false;
     try {
       const parsed = readJsonAtomicSync<MemoryCandidateFile>(this.filePath, {
         schemaVersion: MEMORY_CANDIDATE_SCHEMA_VERSION,
         candidates: [],
       }, {
         mode: 0o600,
+        // A file that is there but cannot be read is not an empty store.
+        strictRead: true,
+        onCorrupt: (contents) => {
+          if (contents.length > 0) writeFileAtomicSync(`${this.filePath}.corrupt-${Date.now()}`, contents, { mode: 0o600 });
+        },
         isValid: (value): value is MemoryCandidateFile => Boolean(
           value && typeof value === 'object' && Array.isArray((value as { candidates?: unknown }).candidates),
         ),
@@ -297,7 +314,9 @@ export class MemoryCandidateQueue {
       if (Array.isArray(parsed.candidates)) {
         this.candidates = parsed.candidates.filter(isValidCandidate);
       }
+      this.loaded = true;
     } catch (err) {
+      this.unread = true;
       logger.warn('[memory-candidates] failed to load queue', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -306,6 +325,7 @@ export class MemoryCandidateQueue {
 
   private save(): void {
     try {
+      if (this.unread) throw new Error(`Refusing to replace a file that could not be read: ${this.filePath}`);
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const file: MemoryCandidateFile = {
         schemaVersion: MEMORY_CANDIDATE_SCHEMA_VERSION,
@@ -316,6 +336,10 @@ export class MemoryCandidateQueue {
       logger.warn('[memory-candidates] failed to save queue', {
         error: err instanceof Error ? err.message : String(err),
       });
+      // Forget the unwritten change: the next read comes from disk again.
+      this.loaded = false;
+      this.candidates = [];
+      throw err;
     }
   }
 }

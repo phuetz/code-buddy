@@ -57,7 +57,7 @@
             "contains": "new ResourceCatalogTool()"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createResearchTools()"
           }
         ]
@@ -1040,7 +1040,7 @@
           },
           {
             "file": "src/index.ts",
-            "contains": "registerCronCommands(program)"
+            "contains": "registerCronCommands(program,"
           },
           {
             "file": "src/commands/cron-cli/index.ts",
@@ -1633,7 +1633,7 @@
             "contains": "createWebTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createWebTools()"
           }
         ]
@@ -1665,7 +1665,7 @@
             "contains": "createMiscTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createMiscTools()"
           }
         ]
@@ -1697,7 +1697,7 @@
             "contains": "createResearchTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createResearchTools()"
           }
         ]
@@ -1729,7 +1729,7 @@
             "contains": "createVerifyTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createVerifyTools()"
           }
         ]
@@ -1761,7 +1761,7 @@
             "contains": "createMultimodalTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createMultimodalTools()"
           }
         ]
@@ -1793,7 +1793,7 @@
             "contains": "createMultimodalTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createMultimodalTools()"
           }
         ]
@@ -1825,7 +1825,7 @@
             "contains": "createMultimodalTools"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createMultimodalTools()"
           }
         ]
@@ -1953,11 +1953,11 @@
         "checks": [
           {
             "file": "cowork/src/renderer/components/NewShell.tsx",
-            "contains": "primaryView === 'studio'"
+            "contains": "view === 'studio' && <StudioView"
           },
           {
             "file": "cowork/src/main/index.ts",
-            "contains": "registerStudioFilesIpc(ipcMain)"
+            "contains": "registerStudioFilesIpc(ipcMain, {"
           }
         ]
       },
@@ -1979,7 +1979,7 @@
         "checks": [
           {
             "file": "cowork/src/renderer/components/NewShell.tsx",
-            "contains": "primaryView === 'videostudio'"
+            "contains": "view === 'atelier' && section === 'videostudio' && <VideoStudioView"
           },
           {
             "file": "cowork/src/main/index.ts",
@@ -2291,7 +2291,7 @@
         "checks": [
           {
             "file": "src/skills/skill-importer.ts",
-            "contains": "scanSkillFirewall(skillDir)"
+            "contains": "scanSkillFirewall(skillDir, { ignoreRoot: gate.sourceRoot })"
           }
         ]
       },
@@ -2313,7 +2313,7 @@
         "checks": [
           {
             "file": "src/sensory/speech-reaction.ts",
-            "contains": "import('./voice-loop.js')"
+            "contains": "import('./voice-say-port.js')"
           },
           {
             "file": "src/sensory/voice-loop.ts",
@@ -2378,7 +2378,7 @@
             "contains": "new ViewFileTool()"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createTextEditorTools()"
           }
         ]
@@ -2536,7 +2536,7 @@
         "checks": [
           {
             "file": "cowork/src/renderer/components/NewShell.tsx",
-            "contains": "primaryView === 'chat'"
+            "contains": "const threadsChat = view === 'threads' && section === 'chat'"
           },
           {
             "file": "cowork/src/renderer/components/NewShell.tsx",
@@ -2561,8 +2561,12 @@
         "kind": "cli",
         "checks": [
           {
-            "file": "cowork/src/renderer/components/NewShell.tsx",
-            "contains": "primaryView === 'assistant'"
+            "file": "cowork/src/renderer/components/SettingsPanel.tsx",
+            "contains": "activeTab === 'assistant'"
+          },
+          {
+            "file": "cowork/src/renderer/components/SettingsPanel.tsx",
+            "contains": "<AssistantView />"
           },
           {
             "file": "cowork/src/main/index.ts",
@@ -2643,7 +2647,7 @@
             "contains": "new VideoStitchTool()"
           },
           {
-            "file": "src/tools/registry/interactive-adapters.ts",
+            "file": "src/tools/registry/index.ts",
             "contains": "...createMultimodalTools()"
           }
         ]

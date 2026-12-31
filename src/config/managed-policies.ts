@@ -87,7 +87,7 @@ export class ManagedPoliciesManager {
 
   private tryLoadFrom(filePath: string): boolean {
     try {
-      if (!fs.existsSync(filePath)) {
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
         return false;
       }
 

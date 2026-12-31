@@ -80,7 +80,13 @@ import type {
   Session,
   Message,
 } from '../renderer/types';
-import type { DiagnosticInput, DiagnosticResult } from '../renderer/types';
+import type {
+  CheckpointListResult,
+  CheckpointOpResult,
+  CheckpointRestoreResult,
+  DiagnosticInput,
+  DiagnosticResult,
+} from '../renderer/types';
 import type {
   MissionCreateInput,
   MissionFilter,
@@ -554,7 +560,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sessionPrune: {
     preview: (filter: { olderThanDays?: number; titleMatch?: string; excludeId?: string }) =>
       ipcRenderer.invoke('session.prunePreview', filter),
-    apply: (ids: string[]) => ipcRenderer.invoke('session.pruneApply', { ids }),
+    apply: (revision: number) => ipcRenderer.invoke('session.pruneApply', revision),
   },
 
   // Select files using native dialog
@@ -1293,7 +1299,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   studio: {
     exportZip: (
       root: string
-    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }> =>
+    ): Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }> =>
       ipcRenderer.invoke('studio.exportZip', { root }),
     exportSite: (root: string): Promise<SiteExportOutcome> => ipcRenderer.invoke('studio.exportSite', { root }),
     preview: {
@@ -1447,10 +1453,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Checkpoint operations
   checkpoint: {
-    list: () => ipcRenderer.invoke('checkpoint.list'),
-    undo: () => ipcRenderer.invoke('checkpoint.undo'),
-    redo: () => ipcRenderer.invoke('checkpoint.redo'),
-    restore: (snapshotId: string) => ipcRenderer.invoke('checkpoint.restore', snapshotId),
+    // E8: every timeline call names its session; the main process refuses a missing/unknown id.
+    list: (sessionId: string): Promise<CheckpointListResult> =>
+      ipcRenderer.invoke('checkpoint.list', sessionId),
+    undo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.undo', sessionId),
+    redo: (sessionId: string): Promise<CheckpointOpResult> =>
+      ipcRenderer.invoke('checkpoint.redo', sessionId),
+    restore: (sessionId: string, turnId: string): Promise<CheckpointRestoreResult> =>
+      ipcRenderer.invoke('checkpoint.restore', sessionId, turnId),
     compare: (
       cwd: string,
       fromCommit: string,
@@ -2189,8 +2200,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   appshot: {
     capture: () => ipcRenderer.invoke('appshot.capture') as Promise<{ ok: boolean; windowName?: string }>,
-    confirm: () =>
-      ipcRenderer.invoke('appshot.confirm') as Promise<{ ok: boolean; filePath?: string; error?: string }>,
+    confirm: (filePath: string) =>
+      ipcRenderer.invoke('appshot.confirm', filePath) as Promise<{ ok: boolean; filePath?: string; error?: string }>,
     cancel: () => ipcRenderer.invoke('appshot.cancel') as Promise<{ ok: boolean }>,
     onPreview: (
       callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
@@ -3921,7 +3932,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /**
    * Code Buddy HTTP server (core `src/server/index.ts`) lifecycle —
    * exposes start/stop/status so the Cowork UI can boot the server
-   * (default port 3000, WS gateway 3001) from a button in the titlebar.
+   * (default port 3000, WebSocket /ws) from a button in the titlebar.
    */
   server: {
     status: (): Promise<{
@@ -4912,7 +4923,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       messageId: string;
       preview: string;
       role?: string;
-    }): Promise<{ bookmarked: boolean }> => ipcRenderer.invoke('bookmarks.toggle', entry),
+    }): Promise<{ bookmarked: boolean; error?: string }> => ipcRenderer.invoke('bookmarks.toggle', entry),
     list: (
       projectId?: string | null,
       limit?: number
@@ -5684,10 +5695,11 @@ declare global {
           titleMatch?: string;
           excludeId?: string;
         }) => Promise<{
+          revision: number;
           matches: Array<{ id: string; title: string; updatedAt: number }>;
           ageSpan: { oldest: number; newest: number } | null;
         }>;
-        apply: (ids: string[]) => Promise<{ ok: boolean; archived: number }>;
+        apply: (revision: number) => Promise<{ ok: boolean; archived: number; archivedIds: string[] }>;
       };
       media: {
         generateImage: (request: {
@@ -6249,12 +6261,12 @@ declare global {
       studio: {
         exportZip: (
           root: string
-        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string }>;
+        ) => Promise<{ ok: boolean; savedTo?: string; canceled?: boolean; error?: string; code?: 'secretLeak'; files?: string[] }>;
         exportSite?: (root: string) => Promise<SiteExportOutcome>;
         preview?: {
           probe: (request: { cwd: string; url: string; build?: boolean; settleMs?: number }) => Promise<unknown>;
           watch?: (request: { url: string; root: string }) => Promise<{ ok: boolean; error?: string }>;
-          inspect?: (request: { url: string; enable: boolean }) => Promise<{ ok: boolean; error?: string }>;
+          inspect?: (request: { url: string; enable: boolean }) => Promise<{ ok: boolean; error?: string; code?: 'not-loopback' | 'frame-missing' | 'script-failed' }>;
           locate?: (root: string, element: unknown) => Promise<StudioResult<StudioElementLocation | null>>;
           onConsole?: (listener: (entry: StudioPreviewConsoleEntry) => void) => () => void;
         };
@@ -6359,10 +6371,10 @@ declare global {
         }) => Promise<OneClickReport>;
       };
       checkpoint: {
-        list: () => Promise<unknown>;
-        undo: () => Promise<unknown>;
-        redo: () => Promise<unknown>;
-        restore: (snapshotId: string) => Promise<unknown>;
+        list: (sessionId: string) => Promise<CheckpointListResult>;
+        undo: (sessionId: string) => Promise<CheckpointOpResult>;
+        redo: (sessionId: string) => Promise<CheckpointOpResult>;
+        restore: (sessionId: string, turnId: string) => Promise<CheckpointRestoreResult>;
         compare: (
           cwd: string,
           fromCommit: string,
@@ -6966,7 +6978,7 @@ declare global {
       };
       appshot: {
         capture: () => Promise<{ ok: boolean; windowName?: string }>;
-        confirm: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+        confirm: (filePath: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
         cancel: () => Promise<{ ok: boolean }>;
         onPreview: (
           callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
@@ -9361,7 +9373,7 @@ declare global {
           messageId: string;
           preview: string;
           role?: string;
-        }) => Promise<{ bookmarked: boolean }>;
+        }) => Promise<{ bookmarked: boolean; error?: string }>;
         list: (
           projectId?: string | null,
           limit?: number

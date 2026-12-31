@@ -6,6 +6,9 @@
 
 import { Router, Request, Response } from 'express';
 import { requireScope, asyncHandler, ApiServerError, validateRequired } from '../middleware/index.js';
+import type { Session } from '../../persistence/session-store.js';
+import { canAccessResumeSession, guestView, ownsResumeSession } from '../mobile/resume-sessions.js';
+import { resolveServerAgentConfig } from '../agent-adapter.js';
 import type { SessionInfo, SessionListResponse } from '../types.js';
 
 // Session interface for server routes
@@ -37,8 +40,9 @@ interface SessionStoreAPI {
   updateSession?(id: string, data: Record<string, unknown>): Promise<SessionData>;
   deleteSession(id: string): Promise<void>;
   addMessage?(id: string, message: Record<string, unknown>): Promise<void>;
-  cloneSession?(id: string, newName?: string): Promise<SessionData | null>;
-  branchSession?(id: string, atMessageIndex: number, newName?: string): Promise<SessionData | null>;
+  cloneSession?(id: string, newName?: string, metadata?: Record<string, unknown>): Promise<SessionData | null>;
+  saveCopy(session: SessionData & { workingDirectory: string }, parentSessionId: string): Promise<SessionData>;
+  branchSession?(id: string, atMessageIndex: number, newName?: string, metadata?: Record<string, unknown>): Promise<SessionData | null>;
 }
 
 // Lazy load the session store
@@ -52,6 +56,31 @@ async function getSessionStore(): Promise<SessionStoreAPI> {
 }
 
 const router = Router();
+
+// Scope checks authorize an operation; ownership separately authorizes its data.
+router.use((req, _res, next) => {
+  if (typeof req.auth?.userId !== 'string' || !req.auth.userId.trim()) {
+    next(ApiServerError.unauthorized('Session access requires an authenticated subject'));
+    return;
+  }
+  next();
+});
+
+function canAccessSession(req: Request, session: SessionData): boolean {
+  return canAccessResumeSession(session, req.auth?.userId);
+}
+
+/** The session as this user may read it: whole for its owner, its redacted turns for a guest. */
+function readableBy(req: Request, session: SessionData): SessionData {
+  return ownsResumeSession(session, req.auth?.userId) ? session : guestView(session as unknown as Session);
+}
+
+/** A session shared with someone is theirs to read, not to change: their own copy is (`/:id/fork`). */
+function requireSessionOwner(req: Request, session: SessionData): void {
+  if (!ownsResumeSession(session, req.auth?.userId)) {
+    throw ApiServerError.forbidden('Only the owner of this session can change it. Fork it to work on a copy.');
+  }
+}
 
 // Helper to extract string param (Express params can be string | string[])
 function getStringParam(param: string | string[] | undefined): string {
@@ -102,15 +131,24 @@ router.get(
       throw ApiServerError.badRequest('Search query must not exceed 500 characters');
     }
 
-    const allSessions = search && typeof search === 'string' && store.searchSessions
-      ? await store.searchSessions(search)
-      : await store.listSessions();
-    let sessions = allSessions;
+    const listed = (await store.listSessions()).filter((session) => canAccessSession(req, session));
+    let sessions = listed;
+    if (search && typeof search === 'string' && store.searchSessions) {
+      // The content search reads everything, so it only answers an owner. A guest searches what they can read.
+      const wanted = search.trim().toLowerCase();
+      const isOwn = (session: SessionData) => ownsResumeSession(session, req.auth?.userId);
+      sessions = [
+        ...(await store.searchSessions(search)).filter(isOwn),
+        ...listed.filter((session) => !isOwn(session)).map((session) => readableBy(req, session))
+          .filter((view) => [view.id, view.name, ...(view.messages ?? []).map(({ content }) => content)]
+            .some((text) => text.toLowerCase().includes(wanted))),
+      ];
+    }
 
     // Apply search filter if provided and the store has no content search.
     if (search && typeof search === 'string' && !store.searchSessions) {
       const searchLower = search.toLowerCase();
-      sessions = sessions.filter((s: SessionData) =>
+      sessions = sessions.map((s) => readableBy(req, s)).filter((s) =>
         s.name?.toLowerCase().includes(searchLower) ||
         s.description?.toLowerCase().includes(searchLower) ||
         s.id?.toLowerCase().includes(searchLower)
@@ -124,7 +162,7 @@ router.get(
       parsedOffset + parsedLimit
     );
 
-    const sessionInfos: SessionInfo[] = paginatedSessions.map((s: SessionData) => {
+    const sessionInfos: SessionInfo[] = paginatedSessions.map((session) => readableBy(req, session)).map((s: SessionData) => {
       const metadata = s.metadata || {};
       const origin =
         metadata.handoffSource === 'cowork' || metadata.origin === 'cowork' || s.id.startsWith('cowork-')
@@ -167,7 +205,7 @@ router.get(
   requireScope('sessions'),
   asyncHandler(async (req: Request, res: Response) => {
     const store = await getSessionStore();
-    const sessions = await store.listSessions();
+    const sessions = (await store.listSessions()).filter((session) => canAccessSession(req, session));
 
     if (sessions.length === 0) {
       throw ApiServerError.notFound('No sessions found');
@@ -180,10 +218,10 @@ router.get(
       return dateB - dateA;
     });
 
-    const latest = sorted[0];
-    if (!latest) {
+    if (!sorted[0]) {
       throw ApiServerError.notFound('No sessions found');
     }
+    const latest = readableBy(req, sorted[0]);
 
     res.json({
       id: latest.id,
@@ -208,11 +246,12 @@ router.get(
     const id = getStringParam(req.params.id);
     const store = await getSessionStore();
 
-    const session = await store.loadSession(id);
-    if (!session) {
+    const stored = await store.loadSession(id);
+    if (!stored || !canAccessSession(req, stored)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
+    const session = readableBy(req, stored);
     res.json({
       id: session.id,
       name: session.name,
@@ -270,10 +309,10 @@ router.post(
 
     const session = await store.createSession(
       name || `Session ${Date.now()}`,
-      model || process.env.GROK_MODEL || 'grok-3-latest',
+      model || resolveServerAgentConfig().model,
     );
     session.description = description;
-    session.metadata = metadata;
+    session.metadata = { ...metadata, ownerUserId: req.auth!.userId };
     await store.saveSession(session);
 
     res.status(201).json({
@@ -298,17 +337,24 @@ router.put(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
+    requireSessionOwner(req, session);
+
     const { name, description, metadata } = req.body;
+    const updatedMetadata = metadata ? {
+      ...metadata,
+      ownerUserId: session.metadata?.ownerUserId,
+      authorizedUserIds: session.metadata?.authorizedUserIds,
+    } : session.metadata;
 
     if (store.updateSession) {
       const updated = await store.updateSession(id, {
         name: name ?? session.name,
         description: description ?? session.description,
-        metadata: metadata ?? session.metadata,
+        metadata: updatedMetadata,
       });
 
       res.json({
@@ -322,7 +368,7 @@ router.put(
 
     session.name = name ?? session.name;
     session.description = description ?? session.description;
-    session.metadata = metadata ?? session.metadata;
+    session.metadata = updatedMetadata;
     await store.saveSession(session);
 
     res.json({
@@ -346,10 +392,11 @@ router.delete(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
+    requireSessionOwner(req, session);
     await store.deleteSession(id);
 
     res.status(204).send();
@@ -370,11 +417,11 @@ router.get(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
-    const messages = session.messages || [];
+    const messages = readableBy(req, session).messages || [];
     const total = messages.length;
     const paginatedMessages = messages.slice(offsetNum, offsetNum + limitNum);
 
@@ -399,10 +446,11 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
+    requireSessionOwner(req, session);
     validateRequired(req.body, ['role', 'content']);
     const { role, content, metadata } = req.body;
 
@@ -443,18 +491,34 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
     const { name, description, fromMessage } = req.body;
 
-    const forkName = name || `${session.name} (fork)`;
-    const forked = typeof fromMessage === 'number' && fromMessage >= 0 && store.branchSession
-      ? await store.branchSession(id, fromMessage, forkName)
-      : store.cloneSession
-        ? await store.cloneSession(id, forkName)
+    const readable = readableBy(req, session);
+    const forkName = name || `${readable.name} (fork)`;
+    // The copy belongs to whoever makes it, and is shared with nobody.
+    const own = { ownerUserId: req.auth!.userId, authorizedUserIds: undefined };
+    const isPartial = typeof fromMessage === 'number' && fromMessage >= 0;
+    let forked: SessionData | null;
+    if (readable !== session) {
+      const messages = readable.messages ?? [];
+      forked = await store.saveCopy({
+        ...readable,
+        name: forkName,
+        workingDirectory: '',
+        messages: isPartial ? messages.slice(0, fromMessage + 1) : messages,
+        metadata: { ...readable.metadata, ...own, parentSessionId: id },
+      }, id);
+    } else if (isPartial && store.branchSession) {
+      forked = await store.branchSession(id, fromMessage, forkName, own);
+    } else {
+      forked = store.cloneSession
+        ? await store.cloneSession(id, forkName, own)
         : await store.createSession(forkName, session.model);
+    }
 
     if (!forked) {
       throw ApiServerError.internal('Failed to fork session');
@@ -463,6 +527,7 @@ router.post(
     forked.description = description || `Forked from ${session.id}`;
     forked.metadata = {
       ...forked.metadata,
+      ...own,
       forkedFrom: session.id,
       forkedAt: new Date().toISOString(),
     };
@@ -493,19 +558,21 @@ router.post(
     const store = await getSessionStore();
 
     const session = await store.loadSession(id);
-    if (!session) {
+    if (!session || !canAccessSession(req, session)) {
       throw ApiServerError.notFound(`Session '${id}'`);
     }
 
+    const readable = readableBy(req, session);
     if (format === 'markdown') {
       // Export as markdown
-      let markdown = `# ${session.name || 'Session'}\n\n`;
-      markdown += `**Created:** ${session.createdAt}\n`;
-      markdown += `**Model:** ${session.model}\n\n`;
+      let markdown = `# ${readable.name || 'Session'}\n\n`;
+      markdown += `**Created:** ${readable.createdAt}\n`;
+      markdown += `**Model:** ${readable.model}\n\n`;
       markdown += `---\n\n`;
 
-      for (const msg of session.messages || []) {
-        const role = msg.role === 'user' ? '**User**' : msg.role === 'assistant' ? '**Assistant**' : '**System**';
+      for (const msg of readable.messages || []) {
+        const speaker = msg.role ?? msg.type;
+        const role = speaker === 'user' ? '**User**' : speaker === 'assistant' ? '**Assistant**' : '**System**';
         markdown += `${role}:\n\n${msg.content}\n\n---\n\n`;
       }
 
@@ -515,7 +582,7 @@ router.post(
     } else {
       // Export as JSON
       res.setHeader('Content-Disposition', `attachment; filename="${id}.json"`);
-      res.json(session);
+      res.json(readable);
     }
   })
 );

@@ -12,6 +12,8 @@ import * as path from 'path';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  realpathSync: jest.fn((value: string) => value),
+  lstatSync: jest.fn((value: string) => ({ ...impl.statSync(value), isSymbolicLink: () => false, isFile: () => true, nlink: 1 })),
   readFileSync: jest.fn(),
   writeFileSync: jest.fn(),
   mkdirSync: jest.fn(),
@@ -58,8 +60,8 @@ jest.mock('tar', () => ({
 
 describe('ArchiveAgent', () => {
   let agent: ArchiveAgent;
-  const mockZipPath = '/test/archive.zip';
-  const mockTarPath = '/test/archive.tar.gz';
+  const mockZipPath = './archive.zip';
+  const mockTarPath = './archive.tar.gz';
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -160,11 +162,11 @@ describe('ArchiveAgent', () => {
       });
 
       it('should return error if file not found', async () => {
-        (fs.existsSync as jest.Mock).mockReturnValue(false);
+        (fs.existsSync as jest.Mock).mockImplementation((file: string) => file === process.cwd());
 
         const result = await agent.execute({
           action: 'list',
-          inputFiles: ['/nonexistent.zip'],
+          inputFiles: ['./nonexistent.zip'],
         });
 
         expect(result.success).toBe(false);
@@ -182,15 +184,15 @@ describe('ArchiveAgent', () => {
         mockZip.files = { 'file1.txt': mockFile };
         mockZipLoad.mockResolvedValue(mockZip);
         (fs.existsSync as jest.Mock).mockImplementation((p) => {
-          if (p === mockZipPath) return true;
-          if (p === '/output') return true;
+          if (p === process.cwd() || p === mockZipPath) return true;
+          if (p === './output') return true;
           return false;
         });
 
         const result = await agent.execute({
           action: 'extract',
           inputFiles: [mockZipPath],
-          params: { outputDir: '/output' },
+          params: { outputDir: './output' },
         });
 
         expect(result.success).toBe(true);
@@ -201,7 +203,7 @@ describe('ArchiveAgent', () => {
         const result = await agent.execute({
           action: 'extract',
           inputFiles: [mockTarPath],
-          params: { outputDir: '/output' },
+          params: { outputDir: './output' },
         });
 
         expect(result.success).toBe(true);
@@ -215,8 +217,8 @@ describe('ArchiveAgent', () => {
 
         const result = await agent.execute({
           action: 'create',
-          inputFiles: ['/file1.txt', '/file2.txt'],
-          outputFile: '/new.zip',
+          inputFiles: ['./file1.txt', './file2.txt'],
+          outputFile: './new.zip',
         });
 
         expect(result.success).toBe(true);
@@ -229,8 +231,8 @@ describe('ArchiveAgent', () => {
 
         const result = await agent.execute({
           action: 'create',
-          inputFiles: ['/file1.txt'],
-          outputFile: '/new.tar.gz',
+          inputFiles: ['./file1.txt'],
+          outputFile: './new.tar.gz',
         });
 
         expect(result.success).toBe(true);
@@ -240,7 +242,7 @@ describe('ArchiveAgent', () => {
       it('should return error if no output file specified', async () => {
         const result = await agent.execute({
           action: 'create',
-          inputFiles: ['/file1.txt'],
+          inputFiles: ['./file1.txt'],
         });
 
         expect(result.success).toBe(false);
@@ -272,7 +274,7 @@ describe('ArchiveAgent', () => {
 
         const result = await agent.execute({
           action: 'add',
-          inputFiles: [mockZipPath, '/newfile.txt'],
+          inputFiles: [mockZipPath, './newfile.txt'],
         });
 
         expect(result.success).toBe(true);
@@ -283,7 +285,7 @@ describe('ArchiveAgent', () => {
       it('should return error for non-ZIP formats', async () => {
         const result = await agent.execute({
           action: 'add',
-          inputFiles: [mockTarPath, '/newfile.txt'],
+          inputFiles: [mockTarPath, './newfile.txt'],
         });
 
         expect(result.success).toBe(false);

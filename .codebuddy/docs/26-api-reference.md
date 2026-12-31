@@ -63,8 +63,6 @@
 | `GET` | `/search` |
 | `GET` | `/stats` |
 | `POST` | `/clear` |
-| `GET` | `/context` |
-| `POST` | `/context/compress` |
 | `POST` | `/import` |
 
 

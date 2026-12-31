@@ -113,10 +113,22 @@ export interface ChannelSlashSpec {
   channelOnly?: boolean;
 }
 
+/** Added only on explicitly opted-in messaging surfaces. */
+export function inboundControlSlashSpecs(env: NodeJS.ProcessEnv = typeof process === 'undefined' ? {} : process.env): ChannelSlashSpec[] {
+  return env.CODEBUDDY_INBOUND_AUTONOMY === 'true' ? [
+    { name: 'stop', description: 'Stop the current conversation turn', channelOnly: true },
+    { name: 'new', description: 'Start a new conversation', channelOnly: true },
+  ] : [];
+}
+
 export const CHANNEL_SLASH_SURFACES: Readonly<Record<string, readonly ChannelSlashSpec[]>> = Object.freeze({
   discord: [
+    ...inboundControlSlashSpecs(),
     { name: 'ask', description: 'Ask Code Buddy a question', channelOnly: true },
     { name: 'status', description: 'Show bot and channel status' },
+    { name: 'new', description: 'Open a new conversation' },
+    { name: 'stop', description: 'Stop the current turn', channelOnly: true },
+    { name: 'goal', description: 'Set or manage this conversation goal', options: [{ name: 'text', description: 'Goal or status/pause/resume/clear', required: false }] },
     { name: 'clear', description: 'Clear conversation history' },
     { name: 'help', description: 'Show available commands' },
     { name: 'model', description: 'Switch or show current model' },
@@ -125,8 +137,12 @@ export const CHANNEL_SLASH_SURFACES: Readonly<Record<string, readonly ChannelSla
     { name: 'repo', description: 'Show repository info', required: false, channelOnly: true },
   ],
   telegram: [
+    ...inboundControlSlashSpecs(),
     { name: 'ask', description: 'Ask Code Buddy a question', channelOnly: true },
     { name: 'status', description: 'Show bot and channel status' },
+    { name: 'new', description: 'Open a new conversation' },
+    { name: 'stop', description: 'Stop the current turn', channelOnly: true },
+    { name: 'goal', description: 'Set or manage this conversation goal', options: [{ name: 'text', description: 'Goal or status/pause/resume/clear', required: false }] },
     { name: 'clear', description: 'Clear conversation history' },
     { name: 'help', description: 'Show available commands' },
     { name: 'model', description: 'Switch or show current model' },
@@ -135,8 +151,12 @@ export const CHANNEL_SLASH_SURFACES: Readonly<Record<string, readonly ChannelSla
     { name: 'branch', description: 'Show branch info', required: false },
   ],
   slack: [
+    ...inboundControlSlashSpecs(),
     { name: 'ask', description: 'Ask Code Buddy a question', channelOnly: true },
     { name: 'status', description: 'Show bot and channel status' },
+    { name: 'new', description: 'Open a new conversation' },
+    { name: 'stop', description: 'Stop the current turn', channelOnly: true },
+    { name: 'goal', description: 'Set or manage this conversation goal', options: [{ name: 'text', description: 'Goal or status/pause/resume/clear', required: false }] },
     { name: 'clear', description: 'Clear conversation history' },
     { name: 'help', description: 'Show available commands' },
     { name: 'model', description: 'Switch or show current model' },
@@ -146,6 +166,9 @@ export const CHANNEL_SLASH_SURFACES: Readonly<Record<string, readonly ChannelSla
   matrix: [
     { name: 'ask', description: 'Ask Code Buddy a question', channelOnly: true },
     { name: 'status', description: 'Show bot and channel status' },
+    { name: 'new', description: 'Open a new conversation' },
+    { name: 'stop', description: 'Stop the current turn', channelOnly: true },
+    { name: 'goal', description: 'Set or manage this conversation goal', options: [{ name: 'text', description: 'Goal or status/pause/resume/clear', required: false }] },
     { name: 'clear', description: 'Clear conversation history' },
     { name: 'help', description: 'Show available commands' },
     { name: 'model', description: 'Switch or show current model', required: false },

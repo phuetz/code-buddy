@@ -10,7 +10,7 @@ vi.mock('electron', () => ({
 
 import { MCPManager } from '../src/main/mcp/mcp-manager';
 
-type PrivateMCPManager = MCPManager & {
+type PrivateMCPManager = {
   clients: Map<string, unknown>;
   tools: Map<string, unknown>;
   reconnectServer: ReturnType<typeof vi.fn>;

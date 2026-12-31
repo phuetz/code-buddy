@@ -11,12 +11,7 @@ import {
   reviewProject,
 } from '../src/modes/code-review.js';
 
-// On Windows, path.relative produces backslash paths which the glob-to-regex
-// converter in code-review.ts doesn't handle (uses [^/]* which won't match \).
-// Skip the entire suite on Windows until the source globToRegex is fixed.
-const describeOrSkip = process.platform === 'win32' ? describe.skip : describe;
-
-describeOrSkip('CodeReviewEngine', () => {
+describe('CodeReviewEngine', () => {
   let engine: CodeReviewEngine;
   let testDir: string;
 
@@ -258,6 +253,7 @@ describeOrSkip('CodeReviewEngine', () => {
     it('should respect include patterns', async () => {
       await fs.writeFile(path.join(testDir, 'src', 'included.ts'), 'console.log("test");');
       await fs.writeFile(path.join(testDir, 'src', 'excluded.py'), 'print("test")');
+      await fs.writeFile(path.join(testDir, 'src', 'excluded.test.ts'), 'console.log("excluded");');
 
       const customEngine = new CodeReviewEngine(testDir, {
         includePatterns: ['**/*.ts'],
@@ -266,7 +262,7 @@ describeOrSkip('CodeReviewEngine', () => {
       const result = await customEngine.review();
       const files = result.files.map(f => f.path);
 
-      expect(files.some(f => f.endsWith('.ts'))).toBe(true);
+      expect(files).toEqual(['src/included.ts']);
       customEngine.dispose();
     });
 

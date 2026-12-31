@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { runWatchdog } from '../../src/scheduler/watchdog-handlers.js';
+import { withoutParentGit } from '../helpers/git-fixture.js';
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-test-'));
@@ -85,7 +86,7 @@ describe('runWatchdog', () => {
 
   describe('repo', () => {
     it('errors on a non-git directory', async () => {
-      const result = await runWatchdog({ checks: [{ type: 'repo', repoDir: tmpDir }] });
+      const result = await withoutParentGit(tmpDir, () => runWatchdog({ checks: [{ type: 'repo', repoDir: tmpDir }] }));
       expect(result.checks[0]?.status).toBe('error');
     });
 

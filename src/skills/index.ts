@@ -155,6 +155,7 @@ export async function initializeAllSkills(projectRoot?: string): Promise<{
     if (!registry.get(skillName)) {
       const legacySkill = manager.getSkill(skillName);
       if (legacySkill) {
+        registry.assertLoaded();
         registry.registerLegacySkill(legacySkill, 'workspace');
       }
     }
@@ -162,6 +163,7 @@ export async function initializeAllSkills(projectRoot?: string): Promise<{
 
   // Return unified view
   const unified = registry.getAllUnified();
+  registry.assertLoaded();
 
   return { registry, manager, unified };
 }

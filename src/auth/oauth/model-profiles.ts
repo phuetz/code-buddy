@@ -1,3 +1,4 @@
+import { fallbackData } from '../../config/model-fallbacks.js';
 /**
  * Model Profile Manager
  *
@@ -5,6 +6,7 @@
  * Automatically switches to backup providers when failures occur.
  */
 
+import { ANTHROPIC_MODEL_CATALOG, getAnthropicModel } from '../../config/model-defaults.js';
 import { getOllamaV1BaseUrl } from '../../utils/ollama-url.js';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
@@ -383,8 +385,8 @@ export class ModelProfileManager extends EventEmitter {
       apiKey: process.env.GROK_API_KEY,
       baseUrl: process.env.GROK_BASE_URL || 'https://api.x.ai/v1',
       priority: 100,
-      models: ['grok-4-latest', 'grok-3', 'grok-code-fast-1', 'grok-*'],
-      defaultModel: 'grok-code-fast-1',
+      models: [...fallbackData.oauthProfileModels.grok],
+      defaultModel: fallbackData.defaults.xai,
       enabled: !!process.env.GROK_API_KEY,
     });
 
@@ -397,8 +399,8 @@ export class ModelProfileManager extends EventEmitter {
       apiKey: process.env.OPENAI_API_KEY,
       baseUrl: 'https://api.openai.com/v1',
       priority: 80,
-      models: ['gpt-4o', 'gpt-4-turbo', 'gpt-4', 'gpt-3.5-turbo', 'gpt-*'],
-      defaultModel: 'gpt-4o',
+      models: [...fallbackData.oauthProfileModels.openai],
+      defaultModel: fallbackData.defaults.openai,
       enabled: !!process.env.OPENAI_API_KEY,
     });
 
@@ -411,8 +413,8 @@ export class ModelProfileManager extends EventEmitter {
       apiKey: process.env.ANTHROPIC_API_KEY,
       baseUrl: 'https://api.anthropic.com',
       priority: 90,
-      models: ['claude-sonnet-4', 'claude-opus-4', 'claude-3-opus', 'claude-3-sonnet', 'claude-*'],
-      defaultModel: 'claude-sonnet-4',
+      models: [...ANTHROPIC_MODEL_CATALOG, 'claude-*'],
+      defaultModel: getAnthropicModel(),
       enabled: !!process.env.ANTHROPIC_API_KEY,
     });
 
@@ -425,8 +427,8 @@ export class ModelProfileManager extends EventEmitter {
       apiKey: process.env.GOOGLE_API_KEY,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
       priority: 70,
-      models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-*'],
-      defaultModel: 'gemini-2.5-flash',
+      models: [...fallbackData.oauthProfileModels.google],
+      defaultModel: fallbackData.defaults.google,
       enabled: !!process.env.GOOGLE_API_KEY,
     });
 
@@ -439,7 +441,7 @@ export class ModelProfileManager extends EventEmitter {
       apiKey: 'ollama',
       baseUrl: getOllamaV1BaseUrl(),
       priority: 50,
-      models: ['llama3.2', 'codellama', 'mistral', 'mixtral', '*'],
+      models: [...fallbackData.oauthProfileModels.ollama],
       enabled: false, // Enable manually if Ollama is running
     });
   }

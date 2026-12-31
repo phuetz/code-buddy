@@ -1,3 +1,4 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Structural gate — the zero-LLM verification layer of the dev-loop
  * (jarvis-OS Verifier layer 1, clean-room concept).
@@ -35,7 +36,7 @@ export interface StructuralIssue {
 /** `git status --porcelain` as a map path → status line (fail-open: null). */
 export async function gitStatusSnapshot(cwd: string): Promise<Map<string, string> | null> {
   try {
-    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], {
+    const { stdout } = await execFileAsync('git', withGitSafety(['status', '--porcelain'], cwd), {
       cwd,
       maxBuffer: 8 * 1024 * 1024,
     });

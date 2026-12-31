@@ -13,6 +13,7 @@
 
 import { useAppStore } from '../store';
 import type { Message, TextContent } from '../types';
+import { describeCheckpointResult, runCheckpointOp, type CheckpointOp } from './checkpoint-actions';
 
 /** Mirror of the SlashCommandBridge execute result (see preload `command.execute`). */
 export interface SlashExecuteResult {
@@ -175,19 +176,25 @@ function applyUiEffect(result: SlashExecuteResult, ctx: SlashActionContext): voi
     case 'engine_action': {
       const op = action.args?.[0];
       const fn = op ? ENGINE_ACTIONS[op] : undefined;
-      if (fn) {
-        void fn();
-        notice('success', `Action: ${op}`);
-      }
+      // E8: the thread where the command was typed, and a notice built from the actual result.
+      if (fn) void fn(ctx.activeSessionId);
       break;
     }
   }
 }
 
-/** Real side-effecting engine ops triggered from the slash palette via IPC. */
-const ENGINE_ACTIONS: Record<string, () => void> = {
-  undo: () => void window.electronAPI?.checkpoint?.undo(),
-  redo: () => void window.electronAPI?.checkpoint?.redo(),
+/**
+ * Real side-effecting engine ops triggered from the slash palette via IPC. `/undo` and `/redo` act on
+ * the identified last turn of THE thread they were typed in (E8), and say what really happened.
+ */
+async function slashCheckpoint(op: CheckpointOp, sessionId: string | null): Promise<void> {
+  const outcome = describeCheckpointResult(await runCheckpointOp(op, sessionId));
+  notice(outcome.tone, outcome.text);
+}
+
+const ENGINE_ACTIONS: Record<string, (sessionId: string | null) => Promise<void>> = {
+  undo: (sessionId) => slashCheckpoint('undo', sessionId),
+  redo: (sessionId) => slashCheckpoint('redo', sessionId),
 };
 
 /**

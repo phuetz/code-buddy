@@ -319,7 +319,7 @@ export function cat114ToolAliases(): TestDef[] {
       name: '114.1-tool-aliases-defined',
       timeout: 5000,
       fn: async () => {
-        const { TOOL_ALIASES } = await import('../../src/security/tool-policy/groups.js');
+        const { TOOL_ALIASES } = await import('../../src/tools/registry/tool-alias-map.js');
         const count = Object.keys(TOOL_ALIASES).length;
         return { pass: count >= 10, metadata: { count } };
       },
@@ -328,10 +328,10 @@ export function cat114ToolAliases(): TestDef[] {
       name: '114.2-read-alias',
       timeout: 5000,
       fn: async () => {
-        const { TOOL_ALIASES } = await import('../../src/security/tool-policy/groups.js');
+        const { TOOL_ALIASES } = await import('../../src/tools/registry/tool-alias-map.js');
         return {
-          pass: TOOL_ALIASES['Read'] === 'read_file' &&
-                TOOL_ALIASES['read'] === 'read_file',
+          pass: TOOL_ALIASES['read_file'] === 'view_file' &&
+                TOOL_ALIASES['file_read'] === 'view_file',
         };
       },
     },
@@ -339,11 +339,13 @@ export function cat114ToolAliases(): TestDef[] {
       name: '114.3-bash-alias',
       timeout: 5000,
       fn: async () => {
-        const { TOOL_ALIASES } = await import('../../src/security/tool-policy/groups.js');
+        const { TOOL_ALIASES, CANONICAL_NAME } = await import('../../src/tools/registry/tool-alias-map.js');
         return {
-          pass: TOOL_ALIASES['Bash'] === 'bash' &&
-                TOOL_ALIASES['exec'] === 'bash' &&
-                TOOL_ALIASES['shell'] === 'bash',
+          pass: TOOL_ALIASES['terminal'] === 'bash' &&
+                TOOL_ALIASES['shell_exec'] === 'bash' &&
+                Array.isArray(CANONICAL_NAME['bash']) &&
+                CANONICAL_NAME['bash'].includes('terminal') &&
+                CANONICAL_NAME['bash'].includes('shell_exec'),
         };
       },
     },
@@ -351,10 +353,13 @@ export function cat114ToolAliases(): TestDef[] {
       name: '114.4-normalize-tool-list',
       timeout: 5000,
       fn: async () => {
-        const { normalizeToolList } = await import('../../src/security/tool-policy/groups.js');
-        const result = normalizeToolList(['Read', 'read', 'Bash', 'exec']);
+        const { toLegacyName, toCanonicalNames } = await import('../../src/tools/registry/tool-aliases.js');
+        const result = [...new Set(['read_file', 'file_read', 'terminal', 'shell_exec'].map(toLegacyName))];
         return {
-          pass: result.includes('read_file') && result.includes('bash') && result.length === 2,
+          pass: result.includes('view_file') &&
+                result.includes('bash') &&
+                result.length === 2 &&
+                toCanonicalNames('view_file').length === 2,
           metadata: { result },
         };
       },
@@ -363,17 +368,17 @@ export function cat114ToolAliases(): TestDef[] {
       name: '114.5-normalize-unknown-tool',
       timeout: 5000,
       fn: async () => {
-        const { normalizeToolName } = await import('../../src/security/tool-policy/groups.js');
-        const result = normalizeToolName('my_custom_tool');
+        const { toLegacyName } = await import('../../src/tools/registry/tool-aliases.js');
+        const result = toLegacyName('my_custom_tool');
         return { pass: result === 'my_custom_tool' };
       },
     },
     {
-      name: '114.6-task-alias',
+      name: '114.6-context-restore-alias',
       timeout: 5000,
       fn: async () => {
-        const { TOOL_ALIASES } = await import('../../src/security/tool-policy/groups.js');
-        return { pass: TOOL_ALIASES['Task'] === 'spawn_agent' };
+        const { TOOL_ALIASES } = await import('../../src/tools/registry/tool-alias-map.js');
+        return { pass: TOOL_ALIASES['context_restore'] === 'restore_context' };
       },
     },
   ];

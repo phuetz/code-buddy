@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * buddy-memory client — a long-running sidecar bridge to the Rust CKG engine
  * (github.com/phuetz/buddy-memory). Spawns `buddy-memory serve --ledger <path>` once and talks
@@ -14,40 +15,44 @@
 import { spawn, type ChildProcessByStdio } from 'child_process';
 import type { Readable, Writable } from 'stream';
 import { existsSync } from 'fs';
-import { homedir } from 'os';
+import { isExecutableFile } from '../utils/command-exists.js';
 import { createInterface, type Interface } from 'readline';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { logger } from '../utils/logger.js';
 import { redactSecrets } from '../fleet/privacy-lint.js';
 import { redactRememberInput } from './ckg-redaction.js';
+import { buddyMemoryEmbedModelPath } from './ckg-engine-policy.js';
 
 /** Methods whose persisted remember fields must be secret-redacted before reaching the engine. */
 const WRITE_METHODS = new Set(['remember', 'ingest', 'ingestPublication']);
 
 /** Repo root derived from this module (<root>/src/memory or <root>/dist/memory → <root>). */
 function repoRoot(): string {
-  try {
-    return join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  } catch {
-    return process.cwd();
-  }
+  return join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+}
+
+/**
+ * Cargo's output name on this platform. A binary built for the other platform
+ * cannot be spawned here, so it is never selected: on Windows only the .exe,
+ * elsewhere only the unsuffixed name, in every location.
+ */
+function nativeBinaryName(): string {
+  return process.platform === 'win32' ? 'buddy-memory.exe' : 'buddy-memory';
 }
 
 /** On-disk binary only (no PATH fallback). Used by the Phase-4 auto-default. */
-export function resolveBuddyMemoryBin(): string | null {
+export function resolveBuddyMemoryBin(targetRoots: readonly string[] = [
+  join(repoRoot(), 'buddy-memory', 'target'),
+]): string | null {
   const env = process.env.CODEBUDDY_BUDDY_MEMORY_BIN;
   if (env && existsSync(env)) return env;
-  // Prefer the in-tree sidecar (like buddy-sense); fall back to a standalone ~/DEV checkout.
-  const roots = [
-    join(repoRoot(), 'buddy-memory', 'target'),
-    join(process.cwd(), 'buddy-memory', 'target'),
-    join(homedir(), 'DEV', 'buddy-memory', 'target'),
-  ];
-  for (const root of roots) {
+  // Prefer the bundled in-tree sidecar (like buddy-sense). External installs use CODEBUDDY_BUDDY_MEMORY_BIN or PATH.
+  const name = nativeBinaryName();
+  for (const root of targetRoots) {
     for (const sub of ['release', 'debug']) {
-      const p = join(root, sub, 'buddy-memory');
-      if (existsSync(p)) return p;
+      const p = join(root, sub, name);
+      if (isExecutableFile(p)) return p;
     }
   }
   return null;
@@ -81,13 +86,13 @@ export class BuddyMemoryClient {
 
   /** True once the engine process is spawned and alive. Lazily spawns on first check. */
   available(): boolean {
-    if (this.dead) return false;
+    if (this.dead || importedHostRefusal()) return false;
     if (!this.child) this.ensureSpawned();
     return !this.dead && this.child !== null;
   }
 
   private ensureSpawned(): void {
-    if (this.child || this.dead) return;
+    if (this.child || this.dead || importedHostRefusal()) return;
     const bin = resolveBin();
     if (!bin) {
       this.dead = true;
@@ -96,7 +101,11 @@ export class BuddyMemoryClient {
     const args = ['serve', '--ledger', this.ledgerPath];
     if (this.agentId) args.push('--agent', this.agentId);
     try {
-      this.child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'ignore'] });
+      // The engine only reads HOME: give it the model path this side resolved.
+      this.child = spawn(bin, args, {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        env: { ...process.env, BUDDY_MEMORY_EMBED_MODEL: buddyMemoryEmbedModelPath() },
+      });
     } catch (err) {
       logger.debug(`[buddy-memory] spawn failed: ${msg(err)}`);
       this.dead = true;
@@ -109,6 +118,12 @@ export class BuddyMemoryClient {
     this.child.stdin.on('error', () => this.fail());
     this.child.stdout.on('error', () => this.fail());
     this.child.on('exit', () => this.fail());
+    // Le sidecar ne doit JAMAIS retenir le processus hôte : enfant et pipes sont « unref ».
+    // Une requête en cours reste protégée par son minuteur d'expiration (non unref, voir
+    // call()), qui garde la boucle d'événements vivante jusqu'à la réponse ou l'expiration.
+    this.child.unref();
+    (this.child.stdin as unknown as { unref?: () => void }).unref?.();
+    (this.child.stdout as unknown as { unref?: () => void }).unref?.();
     this.rl = createInterface({ input: this.child.stdout });
     this.rl.on('line', (line) => this.onLine(line));
   }

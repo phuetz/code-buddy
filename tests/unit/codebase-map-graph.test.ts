@@ -1,7 +1,13 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { KnowledgeGraph } from '@/knowledge/knowledge-graph.js';
 import { populateCodeGraph } from '@/knowledge/code-graph-populator.js';
 import { buildCodeGraphContext } from '@/knowledge/code-graph-context-provider.js';
+import { codeGraphExists, loadCodeGraph, saveCodeGraph } from '@/knowledge/code-graph-persistence.js';
+import { CodebaseMapExecuteTool } from '@/tools/registry/advanced-tools.js';
+import { CodeGraphTool } from '@/tools/registry/code-graph-tools.js';
 import type { CartographyResult } from '@/agent/repo-profiling/cartography.js';
 
 function makeCartography(): CartographyResult {
@@ -216,11 +222,38 @@ describe('Code Graph Context Provider', () => {
 });
 
 describe('Code Graph Persistence', () => {
-  // Use vi.mock to avoid actual file I/O in unit tests
-  it('saveCodeGraph and loadCodeGraph are importable', async () => {
-    const { saveCodeGraph, loadCodeGraph, codeGraphExists } = await import('@/knowledge/code-graph-persistence.js');
-    expect(typeof saveCodeGraph).toBe('function');
-    expect(typeof loadCodeGraph).toBe('function');
-    expect(typeof codeGraphExists).toBe('function');
+  it('loads project triples at the first graph query and keeps each root scoped', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'code-graph-project-'));
+    const project = path.join(root, 'project');
+    const empty = path.join(root, 'empty');
+    try {
+      await fs.mkdir(project);
+      await fs.mkdir(empty);
+      const diskGraph = new KnowledgeGraph();
+      diskGraph.add('fn:caller', 'calls', 'fn:callee');
+      saveCodeGraph(diskGraph, project);
+      expect(codeGraphExists(project)).toBe(true);
+      expect(codeGraphExists(empty)).toBe(false);
+      KnowledgeGraph.resetInstance();
+
+      const tool = new CodeGraphTool();
+      const input = { operation: 'who_calls', query: 'fn:callee' };
+      const cold = await tool.execute(input, { cwd: project });
+      expect(cold.output).toContain(`loaded from ${path.join(project, '.codebuddy', 'code-graph.json')}`);
+      expect(cold.output).toContain('fn:caller');
+
+      expect(loadCodeGraph(KnowledgeGraph.getInstance(), project)).toBe(true);
+      const other = await tool.execute(input, { cwd: empty });
+      expect(other.output).toContain('Code graph is empty');
+      expect(other.output).not.toContain('fn:caller');
+
+      const map = await new CodebaseMapExecuteTool().execute(
+        { root: 'project', operation: 'graph_query', query: 'fn:callee' }, { cwd: root },
+      );
+      expect(map.output).toContain('fn:caller --calls--> fn:callee');
+    } finally {
+      KnowledgeGraph.resetInstance();
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { TemplateKind } from './template-kinds.js';
 
 export interface TemplateThumbnailProps {
@@ -9,10 +10,11 @@ export interface TemplateThumbnailProps {
 const DEFAULT_ACCENT = 'var(--color-accent, hsl(var(--primary)))';
 
 function SvgShell({ kind, accent, children }: { kind: TemplateKind; accent: string; children: ReactNode }) {
+  const { t } = useTranslation();
   return (
     <svg
       role="img"
-      aria-label={`Mini-maquette ${kind}`}
+      aria-label={t('studio.templateGallery.thumbnail', { kind, defaultValue: 'Schematic preview: {{kind}}' })}
       viewBox="0 0 320 200"
       className="h-full w-full rounded-xl bg-background"
       style={{ '--template-accent': accent } as CSSProperties}

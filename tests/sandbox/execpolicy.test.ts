@@ -123,13 +123,13 @@ describe("ExecPolicy", () => {
     it.each([
       ["cat README.md", "allow"],
       ["cat README.md > out", "sandbox"],
-      ["find . -delete", "sandbox"],
-      ["rg --pre helper pattern", "sandbox"],
+      ["find . -delete", "ask"],
+      ["rg --pre helper pattern", "ask"],
       ["git status", "allow"],
       ["git branch -D main", "ask"],
       ["git push origin main", "ask"],
       ["git status && rm -rf dist", "sandbox"],
-      ["git status | bash", "sandbox"],
+      ["git status | bash", "ask"],
       ["npm test", "sandbox"],
       ["npm install", "ask"],
       ["rm -rf dist", "sandbox"],
@@ -148,7 +148,7 @@ describe("ExecPolicy", () => {
 
     it("does not trust an executable merely because its basename is git", () => {
       expect(policy.evaluateShellCommand("/usr/bin/git status").action).toBe("allow");
-      expect(policy.evaluateShellCommand("/tmp/git status").action).toBe("sandbox");
+      expect(policy.evaluateShellCommand("/tmp/git status")).toMatchObject({ action: "ask", reviewOnly: true });
     });
 
     it("lets a strict prefix denial beat a broader allow", () => {

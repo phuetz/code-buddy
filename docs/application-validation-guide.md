@@ -42,7 +42,7 @@ Full validation remains:
 npm run validate
 ```
 
-That runs lint, typecheck and the full Vitest suite. Prefer targeted tests while
+That runs lint, typecheck, a fresh build, the package checks, the full Vitest suite and the final guards. Prefer targeted tests while
 developing because the full suite is large.
 
 ## CLI And Session Flow
@@ -344,7 +344,7 @@ docs/qa/code-buddy-studio/overnight-qa-campaign.md
 
 Current autonomous progress screenshot:
 
-![Autonomous progress in Cowork](qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png)
+Internal validation record (not included in the public tree)
 
 Useful documentation entry points:
 

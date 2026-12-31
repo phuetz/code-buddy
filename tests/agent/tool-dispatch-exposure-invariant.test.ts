@@ -27,6 +27,11 @@ import {
   FormalToolRegistry,
   getFormalToolRegistry,
 } from '../../src/tools/registry/tool-registry.js';
+import {
+  createAllToolsAsync,
+  registerBuiltinTools,
+} from '../../src/tools/registry/index.js';
+import { getMcpManager } from '../../src/tools/mcp/mcp-manager.js';
 import { initializeToolRegistry } from '../../src/codebuddy/tools.js';
 import { getToolRegistry } from '../../src/tools/registry.js';
 
@@ -115,6 +120,63 @@ describe('interactive dispatch ⊇ LLM exposition (anti-drift invariant)', () =>
       'delegate_agent',
     ]) {
       expect(dispatchable.has(name), `${name} must be dispatchable in interactive chat`).toBe(true);
+    }
+  });
+
+  it('every exposed tool resolves through registerBuiltinTools (cloud / Cowork / companion dispatch)', () => {
+    initializeToolRegistry();
+    const exposed = getToolRegistry()
+      .getEnabledTools()
+      .map((t) => t.function.name);
+    expect(exposed.length).toBeGreaterThan(50);
+
+    const builtinRegistry = new FormalToolRegistry();
+    registerBuiltinTools(builtinRegistry);
+    const dispatchable = new Set(builtinRegistry.getNames());
+
+    const isBuiltinDispatchable = (name: string): boolean =>
+      dispatchable.has(name) ||
+      name === 'edit_file' ||
+      name.startsWith('mcp__') ||
+      name.startsWith('plugin__') ||
+      name.startsWith('authored__');
+
+    const orphans = exposed.filter((name) => !isBuiltinDispatchable(name)).sort();
+    expect(
+      orphans,
+      `Exposed tools missing from registerBuiltinTools (would fail with 'Tool "<name>" not found' in cloud/Cowork): ${JSON.stringify(orphans)}`,
+    ).toEqual([]);
+  });
+
+  it('every exposed tool resolves through createAllToolsAsync factories without initializing MCP', async () => {
+    initializeToolRegistry();
+    const exposed = getToolRegistry()
+      .getEnabledTools()
+      .map((t) => t.function.name);
+    expect(exposed.length).toBeGreaterThan(50);
+
+    const mcpInitSpy = vi.spyOn(getMcpManager(), 'initialize').mockResolvedValue(undefined);
+    const mcpToolsSpy = vi.spyOn(getMcpManager(), 'getTools').mockReturnValue([]);
+    try {
+      const asyncTools = await createAllToolsAsync();
+      expect(mcpInitSpy).toHaveBeenCalledTimes(1);
+      const dispatchable = new Set(asyncTools.map((t) => t.name));
+
+      const isAsyncDispatchable = (name: string): boolean =>
+        dispatchable.has(name) ||
+        name === 'edit_file' ||
+        name.startsWith('mcp__') ||
+        name.startsWith('plugin__') ||
+        name.startsWith('authored__');
+
+      const orphans = exposed.filter((name) => !isAsyncDispatchable(name)).sort();
+      expect(
+        orphans,
+        `Exposed tools missing from createAllToolsAsync factories (would fail in multi-agent dispatch): ${JSON.stringify(orphans)}`,
+      ).toEqual([]);
+    } finally {
+      mcpInitSpy.mockRestore();
+      mcpToolsSpy.mockRestore();
     }
   });
 });

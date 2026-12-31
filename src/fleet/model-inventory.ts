@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
  * Fleet model inventory.
  *
@@ -8,19 +9,26 @@
  * benchmark score.
  */
 
+import type { ModelFacts } from '../config/model-facts.js';
+import { SMALL_MODEL_LIMITS } from '../config/model-limits.js';
 import os from 'node:os';
 import { getLocalCapabilities } from './capability-registry.js';
 import { loadBenchmarkScoreMap } from '../agent/model-benchmark.js';
 import type { FleetModelDescriptor, FleetProvider, ModelStrength } from './types.js';
 import { TailscaleManager } from '../integrations/tailscale.js';
+import { rememberModelFacts } from '../config/model-facts.js';
 import { getModelStrengths, getModelToolConfig } from '../config/model-tools.js';
 import { normalizeBaseURL } from '../utils/base-url.js';
 import { findRuntimeProvider } from '../providers/provider-catalog.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
+import { discoverProviderModelDetails, type ModelDiscoveryTarget } from '../providers/model-discovery.js';
 
 export type ModelExecutionLocation = 'local' | 'lan' | 'cloud';
 
 export interface ModelInventoryEntry {
+  /** Limits and price announced by the provider. */
+  facts?: ModelFacts;
+  capabilities?: string[];
   provider: FleetProvider;
   runtimeProvider: string;
   model: string;
@@ -54,6 +62,8 @@ export interface BuildModelInventoryOptions {
   env?: NodeJS.ProcessEnv;
   includeTailnetPeers?: boolean;
   forceCapabilityRefresh?: boolean;
+  /** Targeted GET only: no credential discovery, other runtimes or Tailnet scans. */
+  discoveryTarget?: ModelDiscoveryTarget;
 }
 
 const DEFAULT_OLLAMA_BASE_URL = getOllamaV1BaseUrl();
@@ -62,14 +72,47 @@ const DEFAULT_LMSTUDIO_BASE_URL = 'http://localhost:1234/v1';
 export async function buildModelInventory(
   options: BuildModelInventoryOptions = {},
 ): Promise<ModelInventorySnapshot> {
+  if (options.discoveryTarget) {
+    const target = options.discoveryTarget;
+    const models = await discoverProviderModelDetails(target);
+    rememberModelFacts(target.provider, target.baseURL, models);
+    return {
+      updatedAt: new Date().toISOString(),
+      machineLabel: os.hostname(),
+      entries: models.map(discovered => {
+        const model = discovered.id;
+        const cfg = getModelToolConfig(model, undefined, target.baseURL);
+        const facts = discovered.facts;
+        return {
+          ...(facts ? { facts } : {}),
+          provider: target.provider as FleetProvider,
+          runtimeProvider: target.provider,
+          model,
+          ...(discovered.capabilities ? { capabilities: discovered.capabilities } : {}),
+          baseURL: target.baseURL,
+          machineLabel: os.hostname(),
+          executionLocation: providerExecutionLocation(target.provider as FleetProvider),
+          launchHint: '',
+          contextWindow: cfg.contextWindow ?? SMALL_MODEL_LIMITS.contextWindow,
+          maxOutputTokens: cfg.maxOutputTokens ?? SMALL_MODEL_LIMITS.maxOutputTokens,
+          supportsReasoning: discovered.capabilities?.includes('thinking') ?? facts?.supportsReasoning ?? cfg.supportsReasoning ?? false,
+          supportsToolCalls: discovered.capabilities?.includes('tools') ?? facts?.supportsToolCalls ?? cfg.supportsToolCalls ?? false,
+          supportsVision: discovered.capabilities?.includes('vision') ?? facts?.supportsVision ?? cfg.supportsVision ?? false,
+          strengths: getModelStrengths(model),
+          bestFor: [],
+          source: 'local-capability' as const,
+        };
+      }),
+    };
+  }
   const env = options.env ?? process.env;
   const local = await getLocalCapabilities({ force: options.forceCapabilityRefresh });
   const benchmarkScores = await loadBenchmarkScoreMap();
   const entries: ModelInventoryEntry[] = [];
 
   for (const model of local.models) {
-    const cfg = getModelToolConfig(model.id);
     const baseURL = resolveBaseUrlForProvider(model.provider, env);
+    const cfg = getModelToolConfig(model.id, undefined, baseURL);
     entries.push(enrichEntry({
       provider: model.provider,
       runtimeProvider: runtimeProviderKey(model.provider),
@@ -84,8 +127,8 @@ export async function buildModelInventory(
         baseURL,
         machineLabel: local.machineLabel,
       }),
-      contextWindow: model.contextWindow || cfg.contextWindow || 8192,
-      maxOutputTokens: cfg.maxOutputTokens ?? 8192,
+      contextWindow: model.contextWindow || cfg.contextWindow || SMALL_MODEL_LIMITS.contextWindow,
+      maxOutputTokens: cfg.maxOutputTokens ?? SMALL_MODEL_LIMITS.maxOutputTokens,
       supportsReasoning: cfg.supportsReasoning ?? false,
       supportsToolCalls: cfg.supportsToolCalls ?? true,
       supportsVision: cfg.supportsVision ?? false,
@@ -96,12 +139,12 @@ export async function buildModelInventory(
     }));
   }
 
-  if (options.includeTailnetPeers !== false) {
+  if (options.includeTailnetPeers !== false && !isLocalOnly(options.env) && !isLocalOnly()) {
     try {
       const peers = await TailscaleManager.getInstance().discoverOllamaPeers();
       for (const peer of peers) {
         for (const model of peer.models) {
-          const cfg = getModelToolConfig(model);
+          const cfg = getModelToolConfig(model, undefined, peer.baseURL);
           entries.push(enrichEntry({
             provider: 'ollama',
             runtimeProvider: 'ollama',
@@ -110,14 +153,14 @@ export async function buildModelInventory(
             machineLabel: peer.hostname,
             executionLocation: 'lan',
             launchHint: `On ${peer.hostname}: ollama serve && ollama run ${model}`,
-            contextWindow: cfg.contextWindow || 8192,
-            maxOutputTokens: cfg.maxOutputTokens ?? 8192,
+            contextWindow: cfg.contextWindow || SMALL_MODEL_LIMITS.contextWindow,
+            maxOutputTokens: cfg.maxOutputTokens ?? SMALL_MODEL_LIMITS.maxOutputTokens,
             supportsReasoning: cfg.supportsReasoning ?? false,
             supportsToolCalls: cfg.supportsToolCalls ?? true,
             supportsVision: cfg.supportsVision ?? false,
             strengths: cfgToStrengths(cfg, model),
             benchmarkScore: benchmarkScores.get(buildBenchmarkKey(peer.baseURL, model)),
-            bestFor: deriveBestFor({ id: model, provider: 'ollama', contextWindow: cfg.contextWindow ?? 8192, strengths: cfgToStrengths(cfg, model) }, cfg),
+            bestFor: deriveBestFor({ id: model, provider: 'ollama', contextWindow: cfg.contextWindow ?? SMALL_MODEL_LIMITS.contextWindow, strengths: cfgToStrengths(cfg, model) }, cfg),
             source: 'tailnet-peer',
           }));
         }
@@ -207,13 +250,15 @@ function resolveBaseUrlForProvider(provider: FleetProvider, env: NodeJS.ProcessE
     return 'https://chatgpt.com/backend-api/codex';
   }
   const runtime = findRuntimeProvider(provider);
-  return runtime?.defaultBaseURL;
+  // Native CLIs advertise opaque transport URIs (e.g. agy-cli://local).
+  // They are not HTTP endpoints and cannot be keys in the HTTP benchmark map.
+  return /^https?:\/\//i.test(runtime?.defaultBaseURL ?? '') ? runtime?.defaultBaseURL : undefined;
 }
 
 function normalizeOpenAICompatibleLocalBaseURL(raw: string | undefined): string | undefined {
   if (!raw?.trim()) return undefined;
   try {
-    const parsed = new URL(raw.trim());
+    const parsed = new URL(/^https?:\/\//i.test(raw.trim()) ? raw.trim() : `http://${raw.trim()}`);
     let pathname = parsed.pathname.replace(/\/+$/, '');
     pathname = pathname
       .replace(/\/chat\/completions$/i, '')

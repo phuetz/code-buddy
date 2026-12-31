@@ -25,6 +25,7 @@ describe('ApprovalModeManager', () => {
     jest.clearAllMocks();
     resetApprovalModeManager();
     mockFs.existsSync.mockReturnValue(false);
+    mockFs.lstatSync.mockImplementation(file => mockFs.existsSync(file) ? {} as fs.Stats : undefined);
     manager = new ApprovalModeManager('/tmp/test-approval.json');
   });
 

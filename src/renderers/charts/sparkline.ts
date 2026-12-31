@@ -4,7 +4,7 @@
  * Generates compact SVG sparkline charts.
  */
 
-import D3Node from 'd3-node';
+import { D3Node } from 'd3-node';
 import type { ChartOptions } from './types.js';
 import { DEFAULT_CHART_OPTIONS } from './types.js';
 

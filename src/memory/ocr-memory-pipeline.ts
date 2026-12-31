@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * OCR -> Memory Pipeline
  *
@@ -102,11 +103,15 @@ export class OCRMemoryPipeline {
     let ocrConfidence: number | undefined;
     try {
       const { createWorker } = await import('tesseract.js');
+      assertHostLaunch();
       const worker = await createWorker('eng');
-      const { data } = await worker.recognize(absPath);
-      extractedText = data.text.trim().slice(0, MAX_TEXT_LENGTH);
-      ocrConfidence = data.confidence;
-      await worker.terminate();
+      try {
+        const { data } = await worker.recognize(absPath);
+        extractedText = data.text.trim().slice(0, MAX_TEXT_LENGTH);
+        ocrConfidence = data.confidence;
+      } finally {
+        await worker.terminate();
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn('OCR extraction failed, storing entry with empty text', {

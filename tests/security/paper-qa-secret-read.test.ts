@@ -1,9 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-const qa = vi.hoisted(() => {
+const qa = await vi.hoisted(async () => {
+  const { mkdtempSync, realpathSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
-  const root = `${process.cwd()}/_qa/socle/paper-qa`;
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cb-paper-qa-')));
   const home = `${root}/home`;
   process.env.HOME = home;
   process.env.USERPROFILE = home;

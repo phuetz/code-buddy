@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /** Explicit resources; health is not proof that a model/capability works. */
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -163,7 +164,7 @@ export class ResourceCatalog {
       let state: Observation['state'] = 'offline';
       let reason = 'PROBE_FAILED';
       try {
-        const response = await fetch(target.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(r.timeoutMs) });
+        const response = await modelFetch(target.url, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(r.timeoutMs) });
         state = response.ok ? 'online' : 'offline';
         reason = response.ok ? 'HTTP_HEALTH_OK_NOT_USAGE_PROOF' : `HTTP_${response.status}`;
         // Never parse service content, model lists, database contents or device frames.

@@ -6,11 +6,12 @@ import { buildResearchScriptJobArtifact } from '../../src/agent/research-script-
 import { materializeResearchScriptJobArtifact } from '../../src/agent/research-script-job-materializer.js';
 import { runMaterializedResearchScriptJob } from '../../src/agent/research-script-job-runner.js';
 
-vi.mock('child_process', async (importOriginal) => {
-  const original = await importOriginal<typeof import('child_process')>();
+// Intercept remote providers before OS program resolution. Keep local jobs real.
+vi.mock('../../src/utils/child-timeout.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../src/utils/child-timeout.js')>();
   return {
     ...original,
-    spawn: vi.fn((...args: any[]) => {
+    spawnTimed: vi.fn((...args: [string, string[], import('child_process').SpawnOptions]) => {
       const command = args[0];
       if (command === 'docker' || command === 'wsl' || command === 'daytona') {
         (globalThis as any).__lastSpawnArgs = args;
@@ -26,7 +27,7 @@ vi.mock('child_process', async (importOriginal) => {
         };
         return mockChild;
       }
-      return original.spawn(args[0], args[1], args[2]);
+      return original.spawnTimed(args[0], args[1], args[2]);
     }),
   };
 });
@@ -36,6 +37,9 @@ describe('research script job runner', () => {
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'research-script-runner-'));
+    // These fixture scripts use require; do not inherit the checkout's ESM
+    // package type when TEMP is deliberately kept below the repository.
+    fs.writeFileSync(path.join(tempDir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
   });
 
   afterEach(() => {
@@ -48,6 +52,7 @@ describe('research script job runner', () => {
       goal: 'Transform a local input fixture',
       title: 'Local fixture transform',
       language: 'javascript',
+      scriptFileName: 'script.cjs',
       inputContract: { INPUT_JSON: 'Input fixture.' },
       outputContract: { OUTPUT_JSON: 'Output fixture.' },
       sandboxPolicy: {

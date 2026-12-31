@@ -464,7 +464,7 @@ export class ModelScoreboard {
     );
     const byRoleModel = new Map<string, OutcomeRecord[]>();
     for (const r of scoped) {
-      const key = `${normalizeRole(r.role!)} ${r.model}`;
+      const key = `${normalizeRole(r.role!)}\u0000${r.model}`;
       const arr = byRoleModel.get(key) ?? [];
       arr.push(r);
       byRoleModel.set(key, arr);

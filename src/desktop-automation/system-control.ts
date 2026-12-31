@@ -14,6 +14,7 @@
  */
 
 import { execSync, exec, execFileSync } from 'child_process';
+import { powershellArgs } from '../utils/windows-powershell.js';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
@@ -635,24 +636,21 @@ export class SystemControl extends EventEmitter {
   }
 
   private async notifyLinux(options: NotificationOptions): Promise<void> {
-    const args = [
-      `"${options.title}"`,
-      `"${options.body}"`,
-    ];
+    const args: string[] = [];
 
     if (options.icon) {
-      args.push(`-i "${options.icon}"`);
+      args.push('-i', options.icon);
     }
 
     if (options.timeout) {
-      args.push(`-t ${options.timeout}`);
+      args.push('-t', String(options.timeout));
     }
 
     if (options.urgency) {
-      args.push(`-u ${options.urgency}`);
+      args.push('-u', options.urgency);
     }
 
-    execSync(`notify-send ${args.join(' ')}`);
+    execFileSync('notify-send', [...args, '--', options.title, options.body]);
   }
 
   private async powerLinux(action: PowerAction): Promise<void> {
@@ -830,13 +828,15 @@ export class SystemControl extends EventEmitter {
       [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
       $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
       $textNodes = $template.GetElementsByTagName("text")
-      $textNodes.Item(0).AppendChild($template.CreateTextNode("${options.title.replace(/"/g, '""')}")) > $null
-      $textNodes.Item(1).AppendChild($template.CreateTextNode("${options.body.replace(/"/g, '""')}")) > $null
+      $textNodes.Item(0).AppendChild($template.CreateTextNode($env:TOAST_TITLE)) > $null
+      $textNodes.Item(1).AppendChild($template.CreateTextNode($env:TOAST_BODY)) > $null
       $toast = [Windows.UI.Notifications.ToastNotification]::new($template)
       [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("CodeBuddy").Show($toast)
     `;
 
-    execSync(`powershell -Command "${ps.replace(/\n/g, '; ')}"`, { windowsHide: true });
+    execFileSync('powershell', powershellArgs(ps), {
+      windowsHide: true, env: { ...process.env, TOAST_TITLE: options.title, TOAST_BODY: options.body },
+    });
   }
 
   private async powerWindows(action: PowerAction): Promise<void> {

@@ -41,6 +41,8 @@ jest.mock('../../../src/security/write-policy.js', () => ({
   },
 }));
 
+import readline from 'readline';
+import { EventEmitter } from 'node:events';
 import { runWorkflow } from '../../../src/commands/dev/workflows.js';
 
 function createMockAgent() {
@@ -118,4 +120,22 @@ describe('runWorkflow test gate (V1)', () => {
     // plan + implement + summary = 3 turns (no fix round needed)
     expect((agent as unknown as { processUserMessageStream: jest.Mock }).processUserMessageStream).toHaveBeenCalledTimes(3);
   });
+
+  it.each([false, true])('cancels without input (TTY %s) before implementation', async (isTTY) => {
+    const original = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
+    Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: isTTY });
+    const input = Object.assign(new EventEmitter(), { question: () => input.emit('close') });
+    const create = jest.spyOn(readline, 'createInterface').mockReturnValue(input as unknown as readline.Interface);
+    try {
+      const agent = createMockAgent();
+      const result = await runWorkflow('fix-tests', 'x', agent);
+      expect(result.status).toBe('cancelled');
+      expect(create).toHaveBeenCalledTimes(isTTY ? 1 : 0);
+      expect(agent.processUserMessageStream).toHaveBeenCalledTimes(1);
+      expect(endRunCalls).toEqual([{ runId: 'run-1', status: 'cancelled' }]);
+    } finally {
+      if (original) Object.defineProperty(process.stdin, 'isTTY', original);
+      else Reflect.deleteProperty(process.stdin, 'isTTY');
+    }
+  }, 2000);
 });

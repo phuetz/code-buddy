@@ -275,14 +275,23 @@ describe('AdvancedCommandCenter launcher', () => {
 });
 
 describe('AdvancedCommandCenter administration', () => {
-  it('opens the GPU GPU node administration surface', async () => {
+  it('labels and opens the GPU node administration surface', async () => {
     const harness = makeHarness();
     await renderCenter(harness.api);
 
+    expect(query('advanced-tab-gpu')?.textContent?.trim()).toBe('GPU node');
     await click('advanced-tab-gpu');
 
     expect(query('gpu-media-admin')).not.toBeNull();
     expect(harness.api.gpuMedia.capabilities).toHaveBeenCalledOnce();
+  });
+
+  it('labels the GPU worker panel without repeating GPU', async () => {
+    const harness = makeHarness();
+    await renderCenter(harness.api);
+    await click('advanced-tab-gpu');
+
+    expect(query('gpu-media-admin')?.textContent).toContain('Worker GPU node');
   });
 
   it('keeps at most 20 renderer runs when status events accumulate', async () => {

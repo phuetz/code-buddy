@@ -8,6 +8,7 @@ import {
 } from '../../src/config/local-runtime-context.js';
 import {
   cacheRuntimeModelContextWindow,
+  installModelCatalogueOverlays,
   getModelToolConfig,
   resetRuntimeModelContextCache,
 } from '../../src/config/model-tools.js';
@@ -262,7 +263,7 @@ describe('hosted OpenAI-compatible catalogue discovery', () => {
     expect(getModelToolConfig('magistral-small-latest').contextWindow).toBe(262_144);
   });
 
-  it('does not let a valid hosted catalogue lower a nominative declaration', async () => {
+  it('honors the smaller served limit until the user specifies a limit', async () => {
     const fetchImpl = routedFetch((url) => url.endsWith('/v1/models')
       ? response({ data: [{
         id: 'mistral-medium-latest',
@@ -276,7 +277,11 @@ describe('hosted OpenAI-compatible catalogue discovery', () => {
       baseURL: 'https://api.mistral.ai/v1',
       fetchImpl,
     });
-    expect(getModelToolConfig('mistral-medium-latest').contextWindow).toBe(128_000);
+    expect(getModelToolConfig('mistral-medium-latest').contextWindow).toBe(32_768);
+    installModelCatalogueOverlays({ 'mistral-medium-latest': { contextWindow: 128_000 } });
+    try {
+      expect(getModelToolConfig('mistral-medium-latest').contextWindow).toBe(128_000);
+    } finally { installModelCatalogueOverlays(null); }
   });
 
   it('reads OpenRouter and keeps the serving provider\'s smaller limit', async () => {

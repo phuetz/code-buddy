@@ -7,6 +7,49 @@
 import type { Command } from 'commander';
 import { logger } from '../../utils/logger.js';
 
+interface SpeechPlayerCommand {
+  command: string;
+  args: string[];
+}
+
+function speechPlayerCommands(
+  platform: NodeJS.Platform,
+  format: string,
+  filePath: string,
+): SpeechPlayerCommand[] {
+  const fallbacks = [
+    { command: 'mpv', args: [filePath] },
+    { command: 'ffplay', args: ['-nodisp', '-autoexit', filePath] },
+  ];
+  if (platform === 'darwin') {
+    return [{ command: 'afplay', args: [filePath] }, ...(format === 'ogg' ? fallbacks : [])];
+  }
+  if (platform === 'win32') {
+    if (format !== 'wav') return fallbacks;
+    const encodedPath = Buffer.from(filePath, 'utf8').toString('base64');
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      `$path = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedPath}'))`,
+      '$player = New-Object System.Media.SoundPlayer $path',
+      '$player.PlaySync()',
+    ].join('; ');
+    return [
+      {
+        command: 'powershell.exe',
+        args: [
+          '-NoProfile',
+          '-NonInteractive',
+          '-EncodedCommand',
+          Buffer.from(script, 'utf16le').toString('base64'),
+        ],
+      },
+      ...fallbacks,
+    ];
+  }
+  const players = format === 'wav' ? ['aplay', 'paplay', 'play'] : ['play'];
+  return [...players.map(command => ({ command, args: [filePath] })), ...fallbacks];
+}
+
 /**
  * Register speak command on the given program
  */
@@ -24,6 +67,52 @@ export function registerSpeakCommand(program: Command): void {
     .option("--url <url>", "AudioReader API URL", "http://localhost:8000")
     .option("--voicebox-url <url>", "Voicebox API URL (defaults to CODEBUDDY_VOICEBOX_URL)")
     .action(async (textParts: string[], opts: { engine?: string; voice?: string; language?: string; listVoices?: boolean; speed: string; format: string; out?: string; url: string; voiceboxUrl?: string }) => {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        if (opts.listVoices) {
+          // Only what is really present is presented as usable.
+          const { CONTRACT_TTS_ENGINES, ttsEngineInstalled } = await import('../../voice/speech-availability.js');
+          const installed = CONTRACT_TTS_ENGINES.filter(engine => ttsEngineInstalled(engine));
+          const absent = CONTRACT_TTS_ENGINES.filter(engine => !installed.includes(engine));
+          console.log('Local speech engines (CODEBUDDY_VOICE_CONTRACT)');
+          console.log(`  installed: ${installed.join(', ') || 'none'}`);
+          if (absent.length) console.log(`  not installed: ${absent.join(', ')}`);
+          return;
+        }
+        const { renderSpeechFile, SpeechError } = await import('../../voice/speech-service.js');
+        try {
+          const format = opts.format.trim().toLowerCase();
+          if (format !== 'wav' && format !== 'ogg' && format !== 'mp3') {
+            throw new SpeechError('INVALID_REQUEST', 'tts');
+          }
+          const result = await renderSpeechFile(textParts.join(' '), {
+            engine: opts.engine, voice: opts.voice, language: opts.language, outputPath: opts.out, format,
+          });
+          if (opts.out) {
+            console.log(JSON.stringify(result));
+            return;
+          }
+          const { runSpeechCommand } = await import('../../voice/speech-adapters.js');
+          const { unlink } = await import('node:fs/promises');
+          try {
+            const signal = AbortSignal.timeout(120_000);
+            for (const player of speechPlayerCommands(process.platform, format, result.outputPath)) {
+              try {
+                await runSpeechCommand(player.command, player.args, { signal, remainingMs: () => Infinity });
+                return;
+              } catch {
+                if (signal.aborted) break;
+              }
+            }
+            throw new SpeechError('OUTPUT_FAILED', 'tts');
+          } finally {
+            await unlink(result.outputPath).catch(() => {});
+          }
+        } catch (error) {
+          console.error(error instanceof SpeechError ? error.message : 'Speech synthesis or playback failed.');
+          process.exitCode = 1;
+        }
+        return;
+      }
       // Engine selection: explicit --engine wins, else CODEBUDDY_TTS_ENGINE, else audioreader.
       const engine = (opts.engine ?? process.env.CODEBUDDY_TTS_ENGINE ?? 'audioreader').trim().toLowerCase();
 
@@ -116,7 +205,7 @@ export function registerSpeakCommand(program: Command): void {
         format: requestedFormat as 'wav' | 'ogg' | 'mp3',
       });
 
-      const { execSync } = await import("child_process");
+      const { execFileSync } = await import("child_process");
       const { mkdirSync, writeFileSync, unlinkSync } = await import("fs");
       const { tmpdir } = await import("os");
       const { dirname, extname, join } = await import("path");
@@ -134,34 +223,33 @@ export function registerSpeakCommand(program: Command): void {
       const tmpFile = join(tmpdir(), `codebuddy-speak-${Date.now()}.${result.format}`);
       writeFileSync(tmpFile, result.audio);
 
+      let played = false;
       try {
-        const players = process.platform === 'darwin'
-          ? ['afplay']
-          : ['aplay', 'paplay', 'play', 'mpv', 'ffplay'];
-
-        let played = false;
+        const players = speechPlayerCommands(process.platform, result.format, tmpFile);
         for (const player of players) {
           try {
-            const args = player === 'ffplay' ? '-nodisp -autoexit' : '';
-            execSync(`${player} ${args} "${tmpFile}"`, { stdio: 'inherit' });
+            execFileSync(player.command, player.args, { stdio: 'inherit' });
             played = true;
             break;
           } catch (error) {
-            logger.debug('Audio player unavailable', { player, error });
+            logger.debug('Audio player unavailable', { player: player.command, error });
             continue;
           }
         }
 
         if (!played) {
           console.log(`Audio saved to: ${tmpFile}`);
-          console.error("No audio player found. Install aplay, mpv, or ffplay.");
+          console.error("No audio player found. Install a compatible local audio player.");
+          process.exitCode = 1;
           return;
         }
       } finally {
-        try {
-          unlinkSync(tmpFile);
-        } catch (error) {
-          logger.debug('Failed to remove temporary audio file', { tmpFile, error });
+        if (played) {
+          try {
+            unlinkSync(tmpFile);
+          } catch (error) {
+            logger.debug('Failed to remove temporary audio file', { tmpFile, error });
+          }
         }
       }
     });

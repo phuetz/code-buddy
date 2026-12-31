@@ -4,7 +4,7 @@
  * Generates SVG bar charts with customizable colors.
  */
 
-import D3Node from 'd3-node';
+import { D3Node } from 'd3-node';
 import type { ChartOptions, BarChartData } from './types.js';
 import { DEFAULT_CHART_OPTIONS, formatNumber } from './types.js';
 

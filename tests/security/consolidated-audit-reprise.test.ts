@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import {
   chmodSync,
   existsSync,
@@ -16,7 +18,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Command } from 'commander';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatSecurityAuditText,
   registerSecurityCommand,
@@ -291,6 +293,49 @@ describe('security audit critical suppressions and incomplete checks', () => {
     const unparsed = audit(profile, project);
     expect(unparsed.passed).toBe(false);
     expect(unparsed.findings.map((item) => item.checkId)).toContain('config.file.unparseable');
+  });
+
+  it('fails if a measured skill becomes unreadable during the firewall scan', () => {
+    const { profile, project } = workspace();
+    const dir = path.join(realpathSync(profile), 'skills', 'demo', 'references');
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(path.join(dir, '..', 'SKILL.md'), '# note\n', { mode: 0o600 });
+    expect(audit(profile, project).passed).toBe(true);
+    const read = fs.readdirSync;
+    let attempts = 0;
+    const spy = vi.spyOn(fs, 'readdirSync').mockImplementation((p, opts) => {
+      if (p === dir && ++attempts === 2) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return read(p, opts);
+    });
+    syncBuiltinESMExports();
+    try {
+      const report = audit(profile, project);
+      expect(attempts).toBe(2);
+      expect(report.passed).toBe(false);
+      expect(report.findings).toContainEqual(expect.objectContaining({
+        checkId: 'skills.scan.unreadable', severity: 'high',
+      }));
+
+      // A partial scan must still report a known critical finding, even if waived.
+      writeFileSync(path.join(dir, '..', 'SKILL.md'), '# note\neval("pwn")\n', { mode: 0o600 });
+      writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({
+        security: { audit: { suppressions: [
+          { checkId: 'skills.firewall.quarantine', reason: 'test waiver' },
+        ] } },
+      }), { mode: 0o600 });
+      attempts = 0;
+      const combined = audit(profile, project);
+      expect(attempts).toBe(2);
+      expect(combined.passed).toBe(false);
+      expect(combined.findings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ checkId: 'skills.scan.unreadable', severity: 'high' }),
+        expect.objectContaining({ checkId: 'skills.firewall.quarantine', severity: 'critical' }),
+      ]));
+      expect(combined.suppressedFindings.map(item => item.checkId)).not.toContain('skills.firewall.quarantine');
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('fails when a skill directory has more entries than the scan cap', () => {

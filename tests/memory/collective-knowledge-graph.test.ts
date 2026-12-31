@@ -498,7 +498,7 @@ describe('CollectiveKnowledgeGraph — cross-agent corroboration', () => {
   });
 });
 
-// --- Patrice's vision: ingest scientific discoveries, auto-link to nearest neighbours ---
+// --- Auteur's vision: ingest scientific discoveries, auto-link to nearest neighbours ---
 describe('CollectiveKnowledgeGraph — scientific discovery ingestion + auto-linking', () => {
   let dir: string;
   let ledgerPath: string;
@@ -508,6 +508,68 @@ describe('CollectiveKnowledgeGraph — scientific discovery ingestion + auto-lin
   });
   afterEach(() => {
     removeTmpDir(dir);
+  });
+
+  it.skipIf(process.env.CODEBUDDY_TEST_BUDDY_MEMORY_NO_EMBED !== 'true')('real sidecar without embeddings links and recalls semantically', async () => {
+    const previous = process.env.CODEBUDDY_CKG_ENGINE;
+    process.env.CODEBUDDY_CKG_ENGINE = 'rust';
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    try {
+      const first = await ckg.ingest({ name: 'd1', text: 'immunothérapie cancer' });
+      const engine = (ckg as unknown as { engine: { call: (method: string) => Promise<unknown> } | null }).engine;
+      expect(engine).not.toBeNull();
+      expect(await engine!.call('capabilities')).toEqual({ semanticRecall: false });
+      const second = await ckg.ingest({ name: 'd2', text: 'anticorps tumeur', autoLinkThreshold: 0.4 });
+      expect(first).not.toBeNull();
+      expect(second?.relations.map((relation) => relation.target)).toContain('discovery:collective:d1');
+      const hits = await ckg.recallHybrid('pd-1');
+      expect(hits.map((hit) => hit.name)).toContain('d1');
+    } finally {
+      ckg.close();
+      if (previous === undefined) delete process.env.CODEBUDDY_CKG_ENGINE;
+      else process.env.CODEBUDDY_CKG_ENGINE = previous;
+    }
+  });
+
+  it('uses semantic recall when the sidecar lacks an embedding model', async () => {
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    ckg.remember({ type: 'discovery', name: 'first', text: 'immunothérapie cancer' });
+    const fakeEngine = { call: async (method: string) => method === 'capabilities' ? { semanticRecall: false } : [] };
+    (ckg as unknown as { engineClient: () => Promise<unknown> }).engineClient = async () => fakeEngine;
+    const hits = await ckg.recallHybrid('anticorps tumeur');
+    expect(hits.map((hit) => hit.name)).toContain('first');
+  });
+
+  it('uses a capable sidecar and forwards hybrid options', async () => {
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const fakeEngine = { call: async (method: string, params: unknown) => {
+      calls.push({ method, params });
+      return method === 'capabilities' ? { semanticRecall: true } : [];
+    } };
+    (ckg as unknown as { engineClient: () => Promise<unknown> }).engineClient = async () => fakeEngine;
+    await ckg.recallHybrid('anticorps', { semanticWeight: 0.4, mmrLambda: 0.6 });
+    expect(calls[1]).toEqual({ method: 'recallHybrid', params: { query: 'anticorps', limit: 5, semanticWeight: 0.4, mmrLambda: 0.6 } });
+  });
+
+  it('falls back for an older sidecar without capabilities', async () => {
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    ckg.remember({ type: 'discovery', name: 'first', text: 'immunothérapie cancer' });
+    (ckg as unknown as { engineClient: () => Promise<unknown> }).engineClient = async () => ({
+      call: async () => { throw new Error('unknown method: capabilities'); },
+    });
+    expect((await ckg.recallHybrid('anticorps tumeur')).map((hit) => hit.name)).toContain('first');
+  });
+
+  it('auto-links discoveries stored by the Rust engine via the shared ledger', async () => {
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    const writer = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder: deterministicEmbedder });
+    const fakeEngine = { call: async (_method: string, input: CkgRememberInput) => writer.remember(input) };
+    (ckg as unknown as { engineClient: () => Promise<unknown> }).engineClient = async () => fakeEngine;
+    await ckg.ingest({ name: 'd1', text: 'immunothérapie cancer', autoLinkThreshold: 0.4 });
+    const second = await ckg.ingest({ name: 'd2', text: 'anticorps tumeur', autoLinkThreshold: 0.4 });
+    expect(second?.relations.map((relation) => relation.target)).toContain('discovery:collective:d1');
+    expect(writer.recall('anticorps')[0]?.relations.map((relation) => relation.target)).toContain('discovery:collective:d1');
   });
 
   it('auto-links a new discovery to its nearest neighbour, NOT to unrelated ones', async () => {

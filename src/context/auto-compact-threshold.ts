@@ -1,30 +1,14 @@
+import supportedModels from '../config/data/supported-models.json' with { type: 'json' };
 /**
  * Adaptive auto-compact threshold helper.
  *
- * Derived from the comparative audit Claude Code source vs Code Buddy
- * SmartCompactionEngine (le dépôt privé de passation, propositions/AUDIT-COMPACTION-CLAUDE-CODE-2026-05-04.md).
- * Recommended #1 in the audit — adaptive buffer per model, scope M.
- *
- * Problem
- * -------
- * Code Buddy's current `shouldAutoCompact` uses a single percent
- * (`CODEBUDDY_AUTOCOMPACT_PCT`, default ~85%) of `maxContextTokens` —
- * fixed across models. Claude Code source uses a buffer-tokens approach:
- * `effective = contextWindow − bufferTokens` where bufferTokens varies
- * per model (~13K for Claude 3.5 Sonnet, smaller for Haiku, etc.) plus
- * a dynamic output reservation. Result: large models (200K context)
- * leave ~15K of unused slack; small models (100K) miss margin.
- *
- * Solution
- * --------
- * A pure function that computes the threshold given `maxContextTokens`
- * + an optional model name. Looks up a buffer in a default per-model
- * table (overridable via `bufferTokensByModel` config or
- * `CODEBUDDY_AUTOCOMPACT_BUFFER_TOKENS` env). Optionally applies a
- * percent multiplier on top.
- *
- * Standalone module: easily testable, easily wired into
- * `ContextManagerV2.shouldAutoCompact()` when ready (backward compat).
+ * A single percentage of `maxContextTokens` (`CODEBUDDY_AUTOCOMPACT_PCT`) does
+ * not fit every model: it wastes room on large windows and leaves too little
+ * margin on small ones. This pure function reserves a number of tokens per
+ * model family instead: `threshold = maxContextTokens - bufferTokens`, the
+ * buffer coming from the bundled table, the `bufferTokensByModel` option or
+ * `CODEBUDDY_AUTOCOMPACT_BUFFER_TOKENS`, then an optional percentage.
+ * Idea from a comparison with other agents.
  */
 
 /**
@@ -33,31 +17,7 @@
  * Lookup is by case-insensitive substring (so `claude-sonnet-4-6`
  * matches `claude-sonnet`).
  */
-const DEFAULT_BUFFER_TABLE: Record<string, number> = {
-  // Claude family
-  'claude-opus': 16_000,
-  'claude-sonnet': 13_000,
-  'claude-haiku': 8_000,
-  // Gemini family
-  'gemini-2.5-pro': 13_000,
-  'gemini-2.5-flash': 10_000,
-  'gemini-2.0-flash': 8_000,
-  'gemini-1.5-pro': 13_000,
-  // Grok family
-  'grok-4': 14_000,
-  'grok-3': 12_000,
-  'grok-2': 10_000,
-  // GPT family
-  'gpt-4o': 12_000,
-  'gpt-4-turbo': 12_000,
-  // Local Ollama (smaller default — local models often have tight contexts)
-  'qwen2.5-coder': 8_000,
-  'qwen3': 8_000,
-  'llama3': 8_000,
-  'gemma': 8_000,
-  // Last-resort fallback
-  default: 13_000,
-};
+const DEFAULT_BUFFER_TABLE: Record<string, number> = supportedModels.autoCompactBuffers;
 
 export interface AutoCompactThresholdOptions {
   /** Per-model buffer override (case-insensitive substring match on model name). */
@@ -107,9 +67,7 @@ export function pickBufferTokens(
       if (lcModel.includes(pattern)) return value;
     }
   }
-  // DEFAULT_BUFFER_TABLE.default is statically defined above (13_000); the
-  // `?? 13_000` keeps the same literal in the impossible-undefined case.
-  return DEFAULT_BUFFER_TABLE.default ?? 13_000;
+  return supportedModels.autoCompactBuffers.default;
 }
 
 /**

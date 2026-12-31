@@ -1,7 +1,7 @@
 # Build, dev, run
 
 Cowork est un projet Electron à part (`cowork/`) avec son propre
-`package.json`, Node ≥ 22, Vite + React + `better-sqlite3`. Deux chemins
+`package.json`, Node ≥ 22.23.4, Vite + React + `better-sqlite3`. Deux chemins
 coexistent : le **build de production** (multi-plateforme, lourd) et la
 **boucle de dev Linux** (légère, ~30 s). Cette page décrit les deux,
 honnêtement — le build prod n'est validé en CI que par tranches, la boucle
@@ -12,7 +12,7 @@ Linux est celle réellement utilisée au quotidien sur la machine de dev.
 > Linux — certaines étapes (Python standalone, agents WSL/Lima,
 > `electron-builder`) sont pensées pour le ship macOS/Windows et soit
 > échouent, soit sont inutiles en dev Linux (voir
-> [`cowork/DEV-LINUX.md`](../DEV-LINUX.md)).
+> [`cowork/DEV-LINUX.md`](../../cowork/DEV-LINUX.md)).
 
 ## Build de production
 
@@ -49,7 +49,7 @@ lenteur. La boucle manuelle ci-dessous saute ces préalables.
 
 ## Boucle de dev Linux (recommandée)
 
-Référence complète : [`cowork/DEV-LINUX.md`](../DEV-LINUX.md). Résumé :
+Référence complète : [`cowork/DEV-LINUX.md`](../../cowork/DEV-LINUX.md). Résumé :
 
 ### 1. Préparation (une fois)
 
@@ -78,7 +78,8 @@ tout `npm install` qui touche les modules natifs.
 
 ```bash
 cd cowork
-npx vite build            # ~30 s : produit dist-electron/main, dist-electron/preload, dist/
+npm run build:vite        # ~30 s : produit dist-electron/main, dist-electron/preload, dist/
+                          # (vite build avec un tas Node de 8 Gio ; prévoir ~6 Go de mémoire libre)
 
 DISPLAY=:0 NODE_ENV=production \
   ./node_modules/electron/dist/electron \
@@ -123,7 +124,7 @@ npm run test:coverage # Vitest + couverture v8
   donc pas du `path.txt` généré au postinstall. `mockReset` et
   `restoreMocks` sont activés.
 - **Playwright** (`playwright.config.ts`) : e2e sur l'app réelle.
-  `test:e2e` lance d'abord `build:e2e` (= `vite build`) puis
+  `test:e2e` lance d'abord `build:e2e` (= `npm run build:vite`) puis
   `playwright test`. Config sérialisée (`fullyParallel: false`,
   `workers: 1`, timeout 60 s), traces/screenshots/vidéo conservés
   uniquement en cas d'échec (`retain-on-failure`).
@@ -148,6 +149,6 @@ couverture (logique testée côté main/IPC).
 - Lancement « one-liner » côté CLI : `buddy install-gui` puis `buddy gui`
   (alias `buddy desktop`) — installe Electron et build le bundle desktop.
 - Détails Linux, résolution du moteur embarqué (4 couches), vérification du
-  serveur embarqué : [`cowork/DEV-LINUX.md`](../DEV-LINUX.md).
+  serveur embarqué : [`cowork/DEV-LINUX.md`](../../cowork/DEV-LINUX.md).
 - Gotchas (dual-`mainWindow`, ABI sqlite, GPU) :
   [06 — Dépannage](06-troubleshooting.md).

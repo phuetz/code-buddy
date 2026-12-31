@@ -1,9 +1,14 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { keyLineMasker } from '../tools/tool-preview.js';
+import { filterRunOutput } from '../observability/run-redaction.js';
 /** Deterministic criterion replay and code-to-intent drift detection. */
 
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
 import { logger } from '../utils/logger.js';
+import { getShellConfiguration } from '../utils/shell-configuration.js';
 import type { Intent, IntentCriterion, IntentStore } from './intent-store.js';
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -51,8 +56,23 @@ function resolveTimeout(explicit?: number): number {
   return Number.isFinite(fromEnv) && fromEnv > 0 ? Math.floor(fromEnv) : DEFAULT_TIMEOUT_MS;
 }
 
-function appendTail(current: string, chunk: string | Buffer): string {
-  return `${current}${chunk.toString()}`.slice(-TAIL_LENGTH);
+// Carry the fence state past the retained tail, even when the opening
+// line has already fallen outside the diagnostic window.
+function criterionTail() {
+  const mask = keyLineMasker();
+  let complete = '';
+  let partial = '';
+  return {
+    append(chunk: string | Buffer) {
+      const lines = (partial + chunk.toString()).split('\n');
+      partial = lines.pop()!;
+      for (const line of lines) complete = (complete + mask(line) + '\n').slice(-TAIL_LENGTH);
+      if (partial.length > TAIL_LENGTH) {
+        partial = mask(partial).slice(-TAIL_LENGTH);
+      }
+    },
+    finish: () => filterRunOutput(complete + mask(partial)),
+  };
 }
 
 function forbiddenCommandReason(command: string): string | null {
@@ -74,17 +94,24 @@ async function runCriterion(
   }
 
   return new Promise((resolve) => {
-    let tail = '';
+    const tail = criterionTail();
     let settled = false;
     let timedOut = false;
     const options: SpawnOptions = {
       cwd,
       shell: false,
+      windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     };
     let child: ReturnType<typeof nodeSpawn>;
     try {
-      child = spawnProcess('sh', ['-c', criterion.cmd], options);
+      const shellConfiguration = getShellConfiguration();
+      assertHostLaunch();
+      child = spawnProcess(
+        shellConfiguration.executable,
+        [...shellConfiguration.argsPrefix, criterion.cmd],
+        options,
+      );
     } catch (error) {
       resolve({
         criterion,
@@ -97,17 +124,17 @@ async function runCriterion(
     }
 
     child.stdout?.on('data', (chunk: string | Buffer) => {
-      tail = appendTail(tail, chunk);
+      tail.append(chunk);
     });
     child.stderr?.on('data', (chunk: string | Buffer) => {
-      tail = appendTail(tail, chunk);
+      tail.append(chunk);
     });
 
     const finish = (exitCode: number | null, extra = ''): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      const renderedTail = `${tail}${extra}`.slice(-TAIL_LENGTH);
+      const renderedTail = `${tail.finish()}${extra}`.slice(-TAIL_LENGTH);
       resolve({
         criterion,
         ok: !timedOut && exitCode === criterion.expectExit,
@@ -117,14 +144,14 @@ async function runCriterion(
       });
     };
 
-    child.once('error', (error) => finish(null, `\nUnable to run criterion: ${error.message}`));
+    child.once('error', (error) => !timedOut && finish(null, `\nUnable to run criterion: ${error.message}`));
     child.once('close', (code, signal) =>
-      finish(code, signal ? `\nProcess ended by signal ${signal}.` : ''),
+      !timedOut && finish(code, signal ? `\nProcess ended by signal ${signal}.` : ''),
     );
 
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       timedOut = true;
-      child.kill('SIGTERM');
+      await stopTimedOutChild(child);
       finish(null, `\nCriterion timed out after ${timeoutMs}ms.`);
     }, timeoutMs);
   });
@@ -150,7 +177,7 @@ async function recordCheck(store: IntentStore | undefined, result: IntentCheckRe
 export async function checkIntent(intent: Intent, options: CheckIntentOptions = {}): Promise<IntentCheckResult> {
   const cwd = path.resolve(options.cwd ?? options.store?.rootDir ?? process.cwd());
   const timeoutMs = resolveTimeout(options.timeoutMs);
-  const spawnProcess = options.spawn ?? nodeSpawn;
+  const spawnProcess = options.spawn ?? spawnTimed;
   const results: CriterionCheckResult[] = [];
   for (const criterion of intent.criteria) {
     results.push(await runCriterion(criterion, cwd, timeoutMs, spawnProcess));

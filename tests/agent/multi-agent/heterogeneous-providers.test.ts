@@ -63,7 +63,7 @@ describe("Per-agent provider override (Fleet P1)", () => {
   });
 
   it("falls back to system-wide (apiKey, baseURL) when no override is set", () => {
-    new OrchestratorAgent("system-key", "https://system.example");
+    new OrchestratorAgent("system-key", "https://system.example", { model: "system-model" });
     expect(constructorCalls).toHaveLength(1);
     expect(constructorCalls[0]).toMatchObject({
       apiKey: "system-key",
@@ -73,6 +73,7 @@ describe("Per-agent provider override (Fleet P1)", () => {
 
   it("applies override.apiKey while keeping system baseURL when override.baseURL absent", () => {
     new OrchestratorAgent("system-key", "https://system.example", {
+      model: "system-model",
       providerOverride: { apiKey: "agent-key" },
     });
     expect(constructorCalls[0]).toMatchObject({
@@ -112,11 +113,11 @@ describe("Per-agent provider override (Fleet P1)", () => {
     expect(constructorCalls[0].model).toBe("claude-haiku-4");
   });
 
-  it("ORCHESTRATOR_CONFIG default model wins when both override.model and overrides.model absent", () => {
+  it("the model of the address is used when both override.model and overrides.model absent", () => {
     new OrchestratorAgent("k");
-    // ORCHESTRATOR_CONFIG.model is unset → BaseAgent falls back to
-    // 'grok-3-latest' (the legacy default).
-    expect(constructorCalls[0].model).toBe("grok-3-latest");
+    // ORCHESTRATOR_CONFIG.model is unset → the default of the provider served
+    // at the address of the client, xAI here.
+    expect(constructorCalls[0].model).toBe("grok-code-fast-1");
   });
 
   it(

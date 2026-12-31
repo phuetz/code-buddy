@@ -1,0 +1,68 @@
+{
+  "provider": {
+    "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-3.5-flash-lite",
+    "defaultMaxTokens": 128,
+    "geminiRequestTimeoutMs": 5000
+  },
+  "bodyProvider": {
+    "baseURL": "https://generativelanguage.googleapis.com/v1beta",
+    "model": "gemini-2.5-flash",
+    "defaultMaxTokens": 8192,
+    "geminiRequestTimeoutMs": 60000
+  },
+  "prices": [
+    [
+      "gemini-3.5-flash-lite",
+      0.3,
+      2.5,
+      0.03
+    ],
+    [
+      "gemini-3.8-flash",
+      0.75,
+      3.75,
+      0.075
+    ],
+    [
+      "gemini-4-argon",
+      2,
+      10,
+      0.1
+    ],
+    [
+      "gemini-4-carbon",
+      2,
+      10,
+      0.1
+    ]
+  ],
+  "limits": {
+    "models": [
+      "gemini-4-argon",
+      "gemini-4-carbon"
+    ],
+    "contextWindow": 1048576,
+    "maxOutputTokens": 32768
+  },
+  "measured": {
+    "promptTokens": 25121,
+    "completionTokens": 114,
+    "cachedTokens": 12100,
+    "cost": 0.0045543
+  },
+  "testLimits": {
+    "timeoutMs": 60000,
+    "rounds": 4,
+    "sessionCost": 10
+  },
+  "overlay": {
+    "defaults": {
+      "temperature": 0.25
+    },
+    "endpoints": {
+      "generate": "/models/{model}:generateContent?fixture=1"
+    }
+  },
+  "explicitTemperature": 0.4
+}

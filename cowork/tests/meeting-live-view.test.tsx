@@ -94,7 +94,7 @@ function fakeBlob(bytes: number[]): Blob {
 }
 
 const api = {
-  capabilities: vi.fn(async () => ({
+  capabilities: vi.fn<Window['electronAPI']['meetingLive']['capabilities']>(async () => ({
     ok: true as const,
     capabilities: {
       microphone: { state: 'runtime-probe' as const, reason: 'Micro à vérifier.' },
@@ -114,7 +114,7 @@ const api = {
   })),
   releaseSharedAudio: vi.fn(async () => ({ ok: true as const })),
   list: vi.fn(async () => ({ ok: true as const, sessions: [interrupted] })),
-  start: vi.fn(async () => ({ ok: true as const, session: { ...interrupted, status: 'recording' as const } })),
+  start: vi.fn<Window['electronAPI']['meetingLive']['start']>(async (_input) => ({ ok: true as const, session: { ...interrupted, status: 'recording' as const } })),
   appendSegment: vi.fn(),
   pause: vi.fn(async () => ({ ok: true as const, session: { ...interrupted, status: 'paused' as const } })),
   resume: vi.fn(async () => ({

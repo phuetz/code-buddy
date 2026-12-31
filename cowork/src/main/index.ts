@@ -1,3 +1,6 @@
+import { installLocalNetworkGuard } from '../../../src/security/local-network';
+import { isLocalOnly, isOnDeviceAddress } from '../../../src/providers/model-egress';
+import { isPathWithinRoot } from './utils/path-containment.js';
 /**
  * @module main/index
  *
@@ -27,12 +30,15 @@ import {
   desktopCapturer,
   nativeImage,
   screen,
+  Notification,
 } from 'electron';
-import { join, resolve, dirname, isAbsolute, basename, relative } from 'path';
+import { join, resolve, dirname, isAbsolute, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import * as fs from 'fs';
+import { resolveAppVersion } from './app-version';
 import { execFileSync } from 'child_process';
 import { config } from 'dotenv';
+import { createSessionPruner } from './session/session-pruner';
 import { registerProjectIpcHandlers } from './ipc/project-ipc';
 import { registerSubAgentIpcHandlers } from './ipc/subagent-ipc';
 import { registerOrchestratorIpcHandlers } from './ipc/orchestrator-ipc';
@@ -44,6 +50,9 @@ import {
 import { wireFleetAggregator } from './fleet/aggregator-wiring';
 import { registerOsIpcHandlers } from './ipc/os-ipc';
 import { setMainWindow, setTray, getMainWindow } from './window-management';
+import { initUpdater } from './updater';
+import { boundQuit } from './quit-deadline';
+import { closeCompanionJournal } from './companion/companion-shutdown';
 import {
   activeSessionIdFromMainWindow,
   registerQuickAskAppshot,
@@ -178,7 +187,8 @@ import { registerDiffIpcHandlers } from './ipc/diff-ipc';
 import { registerServerIpcHandlers } from './ipc/server-ipc';
 import { registerHooksIpcHandlers } from './ipc/hooks-ipc';
 import { registerReasoningIpcHandlers } from './ipc/reasoning-ipc';
-import { getModelCapabilities } from './config/model-capability-bridge';
+import { FALLBACK as UNKNOWN_CAPABILITIES, getModelCapabilities } from './config/model-capability-bridge';
+import { listLiveModels } from './config/live-models';
 import { TemplateService } from './project/template-service';
 import { WorkflowBridge } from './workflows/workflow-bridge';
 import { MissionBridge } from './missions/mission-bridge';
@@ -228,6 +238,7 @@ import {
   type AppTheme,
   type CreateConfigSetPayload,
 } from './config/config-store';
+import { probeKey } from './config/model-address';
 import { runConfigApiTest } from './config/config-test-routing';
 import { resolveEngineRuntimeConfig } from './config/engine-runtime-config';
 import { listLmStudioModels } from './config/lmstudio-api';
@@ -303,6 +314,7 @@ import {
   controlAutonomyServiceForReview,
   installAutonomyServiceForReview,
   uninstallAutonomyServiceForReview,
+  stopAutonomyTicks,
   runAutonomyTickForReview,
   getAutonomyModelTierForReview,
   getAutonomyServiceLogsForReview,
@@ -400,6 +412,7 @@ moduleWithResolver._resolveFilename = function (
 };
 
 const APP_NAME = 'Code Buddy Studio';
+const COMPANION_RESUME_DELAY_MS = 10_000;
 
 app.setName(APP_NAME);
 
@@ -420,17 +433,12 @@ process.on('uncaughtException', (err) => {
 // Load env files — precedence and rationale in env-files.ts.
 for (const envPath of resolveEnvFileCandidates(__dirname, app.getPath('home'))) {
   const dotenvResult = config({ path: envPath });
+  installLocalNetworkGuard();
   if (dotenvResult.error) {
     log('[dotenv] Skipped (not found):', envPath);
   } else {
     log('[dotenv] Loaded:', envPath);
   }
-}
-
-// Apply saved config (this overrides .env if config exists)
-if (configStore.isConfigured()) {
-  log('[Config] Applying saved configuration...');
-  configStore.applyToEnv();
 }
 
 // Disable hardware acceleration for better compatibility
@@ -484,6 +492,7 @@ let configExportService: ConfigExportService | null = null;
 let knowledgeService: KnowledgeService | null = null;
 let projectMemoryServiceRef: ProjectMemoryService | null = null;
 let notificationBridge: NotificationBridge | null = null;
+let browserOperatorBridge: ReturnType<typeof registerBrowserOperatorRuntimeIpcHandlers> | null = null;
 let liveLauncherBridge: ReturnType<typeof registerLiveLauncherIpcHandlers> | null = null;
 let icmIntegration: ICMIntegration | null = null;
 let taskDispatch: TaskDispatch | null = null;
@@ -992,6 +1001,14 @@ function applyNativeThemePreference(theme: AppTheme): void {
   nativeTheme.themeSource = theme === 'system' ? 'system' : resolveEffectiveTheme(theme);
 }
 
+function isAllowedExternalUrl(url: string): boolean {
+  try {
+    return ['http:', 'https:', 'mailto:'].includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+}
+
 function createWindow() {
   const savedTheme = getSavedThemePreference();
   applyNativeThemePreference(savedTheme);
@@ -1114,7 +1131,7 @@ function createWindow() {
       return { action: 'deny' };
     }
     if (isExternalUrl(url)) {
-      void shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) void shell.openExternal(url);
       return { action: 'deny' };
     }
     return { action: 'allow' };
@@ -1129,7 +1146,7 @@ function createWindow() {
     }
     if (isExternalUrl(url)) {
       event.preventDefault();
-      void shell.openExternal(url);
+      if (isAllowedExternalUrl(url)) void shell.openExternal(url);
     }
   });
 
@@ -1157,7 +1174,9 @@ function createWindow() {
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   }
 
+  mainWindow.webContents.on('render-process-gone', () => cancelEnginePermissions?.());
   mainWindow.on('closed', () => {
+    cancelEnginePermissions?.();
     meetingDisplayAudioBroker.dispose();
     globalShortcut.unregister('CommandOrControl+Alt+S');
     quickAskAppshotHandles?.dispose();
@@ -1421,6 +1440,22 @@ remoteBackendManager.init({
 app
   .whenReady()
   .then(async () => {
+    // Saved config overrides .env. The encrypted stores stay closed until
+    // here: safeStorage is unavailable before the app is ready.
+    if (configStore.isConfigured()) {
+      log('[Config] Applying saved configuration...');
+      configStore.applyToEnv();
+    }
+
+    installLocalNetworkGuard();
+    if (isLocalOnly()) {
+      // Electron's default Chromium session does not use Node sockets.
+      session.defaultSession.webRequest.onBeforeRequest(
+        { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+        (details, callback) => callback({ cancel: !isOnDeviceAddress(details.url) }),
+      );
+      await session.defaultSession.setProxy({ mode: 'direct' });
+    }
     meetingDisplayAudioBroker.install(session.defaultSession, desktopCapturer);
     // Media permission is confined to the canonical Cowork renderer. Preview
     // webviews share defaultSession but must never inherit microphone or
@@ -1735,6 +1770,7 @@ app
       engineAdapter,
       new InProcessCoworkCognition(() => getServerBridge().getCognitionPort()),
       (sessionId) => remoteManager.isRemoteSession(sessionId),
+      projectSecrets,
     );
     sessionManager.setPermissionCanceller(cancelEnginePermissions);
     setPermissionResponder((toolUseId, response, bridgeId) => {
@@ -1750,6 +1786,11 @@ app
     // workspace commands now run autonomously inside the OS/Docker sandbox.
     // Boundary approvals are cached only for the exact argv + cwd key.
     log('[main] Embedded engine: workspace sandbox + scoped permission dialog enabled');
+
+    // Turns left aside by the previous exit. Late, so that loading the core does not slow the start.
+    setTimeout(() => {
+      sessionManager?.companionJournal?.resume().catch((error) => logError('[App] Companion journal resume failed:', error));
+    }, COMPANION_RESUME_DELAY_MS).unref();
 
     const recovery = sessionManager.recoverFromTurnJournals();
     if (recovery.sessionsChanged > 0 || recovery.errors > 0) {
@@ -2241,21 +2282,14 @@ app
     // only ships inside the packaged binary — a NODE_ENV=production
     // dev launch (which DEV-LINUX.md actually recommends) would
     // otherwise emit a misleading "Failed to load electron-updater"
-    // warning at every boot.
+    // warning at every boot. initUpdater drives the in-app UpdateNotification
+    // banner (download and restart on the user's click).
     if (app.isPackaged && !isE2E) {
-      import('electron-updater')
-        .then(({ autoUpdater }) => {
-          autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
-            log('[AutoUpdater] Update check failed:', err);
-          });
-        })
-        .catch((err: unknown) => {
-          log('[AutoUpdater] Failed to load electron-updater:', err);
-        });
+      initUpdater().catch((error) => logError('[Updater] Could not start:', error));
     }
 
     if (!isE2E) {
-      startNavServer(() => mainWindow);
+      startNavServer(() => mainWindow, app.getPath('userData'));
     }
 
     const scheduledTaskStore = createScheduledTaskStore(db);
@@ -2423,6 +2457,8 @@ app
 
 // Flag to prevent double cleanup
 let isCleaningUp = false;
+let cleanupFinished = false;
+let lastWindowClosed = false;
 
 // (W6) Wiring — periodic peer discovery via Tailscale + manual YAML.
 // Diffs against the FleetBridge's current peer registry and surfaces
@@ -2473,6 +2509,45 @@ function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string)
   }) as Promise<T>;
 }
 
+function quitStep(label: string, stop: () => void): void {
+  try {
+    stop();
+  } catch (error) {
+    logError(`[App] Error stopping ${label}:`, error);
+  }
+}
+
+/** Past this, a closing application that shows nothing looks frozen. */
+const SLOW_QUIT_MS = 3_000;
+
+/** Shown by the system: the windows and the tray icon may already be gone. */
+function tellWhileQuitting(french: string, english: string): void {
+  const body = app.getLocale().startsWith('fr') ? french : english;
+  if (Notification.isSupported()) {
+    new Notification({ title: APP_NAME, body }).show();
+  } else {
+    void dialog.showMessageBox({ type: 'warning', title: APP_NAME, message: body })
+      .catch(error => logError('[App] Quit warning failed:', error));
+  }
+}
+
+/** Synchronous: after it, the process can end at any moment without losing a companion turn. */
+function keepCompanionTurns(): number {
+  return sessionManager?.companionJournal?.prepareToClose() ?? 0;
+}
+
+function checkCompanionTurns(): void {
+  quitStep('companion journal', () => {
+    const lost = keepCompanionTurns();
+    if (lost === 0) return;
+    logError(`[App] ${lost} companion turn(s) neither written nor kept for the next start`);
+    tellWhileQuitting(
+      `La conversation partagée n'a pas pu enregistrer ${lost} message(s). Vérifiez l'espace disque.`,
+      `The shared conversation could not save ${lost} message(s). Check the disk space.`,
+    );
+  });
+}
+
 /**
  * Cleanup all sandbox resources
  * Called on app quit (both Windows and macOS)
@@ -2484,17 +2559,19 @@ async function cleanupSandboxResources(): Promise<void> {
   }
   isCleaningUp = true;
 
-  stopNavServer();
-  skillsManager?.stopStorageMonitoring();
-  scheduledTaskManager?.stop();
-  tray?.destroy();
+  quitStep('navigation server', () => { stopNavServer(); });
+  quitStep('skill monitoring', () => { skillsManager?.stopStorageMonitoring(); });
+  quitStep('scheduled tasks', () => { scheduledTaskManager?.stop(); });
+  quitStep('tray', () => { tray?.destroy(); });
   tray = null;
-  liveLauncherBridge?.shutdown();
+  quitStep('launcher', () => { liveLauncherBridge?.shutdown(); });
   // No Tailscale probe or discovery push while quitting.
-  fleetDiscovery.stop();
+  quitStep('fleet discovery', () => { fleetDiscovery.stop(); });
   // Disarm fleet reconnection now (the sandbox steps below can take tens of
   // seconds) and let the peer sockets close alongside them; awaited, bounded, below.
   const fleetBridgeClosing = shutdownFleetBridgeForQuit(fleetBridge);
+  const companionJournal = sessionManager?.companionJournal;
+  const companionClosing = companionJournal && closeCompanionJournal(companionJournal);
   // No workflow task, confirmation or tool starts while quitting; runs are refused.
   try {
     workflowBridge?.shutdown();
@@ -2517,14 +2594,18 @@ async function cleanupSandboxResources(): Promise<void> {
 
     // Cleanup WSL sessions
     await withTimeout(SandboxSync.cleanupAllSessions(), 30000, 'WSL session cleanup');
+  } catch (error) {
+    logError('[App] Error cleaning up WSL sessions:', error);
+  }
 
+  try {
     // Cleanup Lima sessions
     const { LimaSync } = await import('./sandbox/lima-sync');
     await withTimeout(LimaSync.cleanupAllSessions(), 30000, 'Lima session cleanup');
 
-    log('[App] Sandbox sessions cleanup complete');
+    log('[App] Lima sessions cleanup complete');
   } catch (error) {
-    logError('[App] Error cleaning up sandbox sessions:', error);
+    logError('[App] Error cleaning up Lima sessions:', error);
   }
 
   // Shutdown sandbox adapter
@@ -2535,17 +2616,9 @@ async function cleanupSandboxResources(): Promise<void> {
     logError('[App] Error shutting down sandbox:', error);
   }
 
-  // Flush cross-channel companion turns before database/process teardown.
-  try {
-    await withTimeout(
-      sessionManager?.flushCompanionContinuity() ?? Promise.resolve(),
-      5000,
-      'Companion continuity flush',
-    );
-    log('[App] Companion continuity flushed');
-  } catch (error) {
-    logError('[App] Error flushing companion continuity:', error);
-  }
+  // Never rejects; the local journal and the mirrors each have their own limit.
+  await companionClosing;
+  log('[App] Companion continuity closed');
 
   // Shutdown MCP servers
   try {
@@ -2576,14 +2649,16 @@ async function cleanupSandboxResources(): Promise<void> {
   const fleetBridgeOutcome = await fleetBridgeClosing;
   if (fleetBridgeOutcome === 'closed') log('[App] Fleet bridge closed');
 
-  sessionManager?.dispose();
+  quitStep('sessions', () => { sessionManager?.dispose(); });
+  // A reply can still arrive during the steps above.
+  checkCompanionTurns();
   try {
     closeDatabase();
   } catch (error) {
     logError('[App] Error closing database:', error);
   }
 
-  closeLogFile();
+  quitStep('log file', () => { closeLogFile(); });
 
   // pi-ai doesn't need proxy shutdown
 }
@@ -2599,7 +2674,11 @@ app.on('web-contents-created', (_event, contents) => {
   // and refuse non-http(s) sources before the guest is even created.
   contents.on('will-attach-webview', (event, webPreferences, params) => {
     webPreferences.nodeIntegration = false;
+    webPreferences.nodeIntegrationInWorker = false;
+    webPreferences.nodeIntegrationInSubFrames = false;
     webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
     delete (webPreferences as { preload?: string }).preload;
     if (params.src && !/^https?:\/\//i.test(String(params.src))) {
       logError('[webview] blocked attach with non-http(s) src:', params.src);
@@ -2619,12 +2698,12 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
-app.on('window-all-closed', async () => {
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin' || process.env.VITE_DEV_SERVER_URL) {
     // On Windows/Linux, closing all windows means quit.
     // On macOS dev mode, also quit — so vite-plugin-electron can restart cleanly
     // without the old process holding the single-instance lock.
-    await cleanupSandboxResources();
+    lastWindowClosed = true;
     app.quit();
   }
   // On macOS production, keep app alive — cleanup happens in before-quit
@@ -2637,47 +2716,58 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
 
 // Handle app quit - before-quit (for macOS Cmd+Q and other quit methods)
 app.on('before-quit', async (event) => {
-  meetingDisplayAudioBroker.dispose();
-  if (globalDictationRegistered) {
-    globalShortcut.unregister(GLOBAL_DICTATION_ACCELERATOR);
-    globalDictationRegistered = false;
-  }
-  quickAskAppshotHandles?.dispose();
-  quickAskAppshotHandles = null;
   if (!isCleaningUp) {
-    // In dev mode, exit quickly — no need for async sandbox cleanup
-    if (process.env.VITE_DEV_SERVER_URL) {
-      stopNavServer();
-      liveLauncherBridge?.shutdown();
-      fleetDiscovery.stop();
+    quitStep('companion journal', () => { keepCompanionTurns(); });
+    quitStep('autonomy', () => { stopAutonomyTicks(); });
+    quitStep('browser', () => { browserOperatorBridge?.dispose(); });
+    quitStep('meeting audio', () => { meetingDisplayAudioBroker.dispose(); });
+    if (globalDictationRegistered) {
+      quitStep('dictation shortcut', () => { globalShortcut.unregister(GLOBAL_DICTATION_ACCELERATOR); });
+      globalDictationRegistered = false;
+    }
+    quitStep('appshot', () => { quickAskAppshotHandles?.dispose(); });
+    quickAskAppshotHandles = null;
+    // Keep full cleanup on last-window close, even during development.
+    if (process.env.VITE_DEV_SERVER_URL && !lastWindowClosed) {
+      isCleaningUp = true;
+      quitStep('navigation server', () => { stopNavServer(); });
+      quitStep('launcher', () => { liveLauncherBridge?.shutdown(); });
+      quitStep('fleet discovery', () => { fleetDiscovery.stop(); });
       // Synchronously disarms fleet reconnection; sockets close best-effort.
       void shutdownFleetBridgeForQuit(fleetBridge);
-      try {
-        workflowBridge?.shutdown();
-      } catch {
-        /* best-effort */
-      }
-      sessionManager?.dispose();
-      try {
-        closeDatabase();
-      } catch {
-        /* best-effort */
-      }
-      closeLogFile();
-      tray?.destroy();
+      quitStep('workflow', () => { workflowBridge?.shutdown(); });
+      quitStep('sessions', () => { sessionManager?.dispose(); });
+      checkCompanionTurns();
+      quitStep('database', () => { closeDatabase(); });
+      quitStep('tray', () => { tray?.destroy(); });
       tray = null;
+      quitStep('log file', () => { closeLogFile(); });
+      cleanupFinished = true;
       return;
     }
     // cleanupSandboxResources sets the re-entrancy flag synchronously before
     // its first await. Setting it here would make that function skip its own
     // cleanup, leaving child processes alive during Electron shutdown.
     event.preventDefault();
+    const slow = setTimeout(() => tellWhileQuitting(
+      "Fermeture en cours : l'application termine d'enregistrer, puis se ferme toute seule.",
+      'Closing: the application is still saving and will leave by itself.',
+    ), SLOW_QUIT_MS);
     try {
       await cleanupSandboxResources();
     } catch (error) {
       logError('[App] before-quit cleanup failed, forcing quit:', error);
     }
+    clearTimeout(slow);
+    cleanupFinished = true;
+    boundQuit(
+      () => app.exit(0),
+      () => `${BrowserWindow.getAllWindows().length} window(s), ${process.getActiveResourcesInfo().join(', ')}`,
+    );
     app.quit();
+  } else if (!cleanupFinished) {
+    // A second signal must not bypass the pending cleanup.
+    event.preventDefault();
   }
 });
 
@@ -2700,7 +2790,12 @@ ipcMain.handle('client-invoke', async (_event, data: ClientEvent) => {
 
 ipcMain.handle('get-version', () => {
   try {
-    return app.getVersion();
+    return resolveAppVersion({
+      isPackaged: app.isPackaged,
+      electronVersion: app.getVersion(),
+      appPath: app.getAppPath(),
+      readFile: (path) => fs.readFileSync(path, 'utf8'),
+    });
   } catch (error) {
     logError('[IPC] Error getting version:', error);
     return 'unknown';
@@ -2708,7 +2803,8 @@ ipcMain.handle('get-version', () => {
 });
 
 // ── Checkpoint IPC handlers ────────────────────────────────────────────
-registerCheckpointIpcHandlers();
+// E8: undo/redo name their session; the SessionManager resolves its workspace (no global fallback).
+registerCheckpointIpcHandlers({ getSession: (sessionId) => sessionManager?.getSession(sessionId) ?? null });
 
 // ── Workspace IPC handlers ────────────────────────────────────────────
 ipcMain.handle('workspace.readDir', async (_event, dirPath: string) => {
@@ -2717,7 +2813,15 @@ ipcMain.handle('workspace.readDir', async (_event, dirPath: string) => {
     if (typeof dirPath !== 'string' || dirPath.length === 0 || dirPath.includes('\0') || dirPath.includes('..')) {
       return [];
     }
-    const resolvedDir = resolve(dirPath);
+    // Use the same main-process root as diff.revertHunks. Resolve links before
+    // checking containment and list the verified directory, not the alias.
+    const workspace = projectManager?.getActive()?.workspacePath ?? currentWorkingDir;
+    if (!workspace) return [];
+    const [root, resolvedDir] = await Promise.all([
+      fs.promises.realpath(workspace),
+      fs.promises.realpath(dirPath),
+    ]);
+    if (!isPathWithinRoot(root, resolvedDir)) return [];
     const entries = await fs.promises.readdir(resolvedDir, { withFileTypes: true });
     return entries
       .filter((e) => !e.name.startsWith('.'))
@@ -2800,7 +2904,7 @@ registerMissionIpcHandlers(() => missionBridge);
 registerSpecIpcHandlers(() => projectManager, configStore);
 registerSpecNextIpcHandlers(() => projectManager);
 liveLauncherBridge = registerLiveLauncherIpcHandlers();
-registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => projectManager });
+browserOperatorBridge = registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => projectManager });
 registerMeetingLiveIpcHandlers({ getMainWindow });
 registerProfilesIpcHandlers();
 
@@ -2830,7 +2934,12 @@ registerDevServerIpc(
 // contexte joint aux demandes (fichiers choisis, élément → fichier/lignes).
 registerPreviewBridgeIpc(ipcMain, new PreviewBridge({ redact: redactProjectSecrets }));
 registerStudioContextIpc(ipcMain, new StudioContextService({ trustedRoots: () => creativeWorkspaceRoots() }));
-registerStudioFilesIpc(ipcMain);
+registerStudioFilesIpc(ipcMain, {
+  isTrustedWorkspace: async (root) => {
+    try { await assertTrustedRoot(root, () => creativeWorkspaceRoots()); return true; }
+    catch { return false; }
+  },
+});
 // Commandes du studio (npm install, terminal) : dossier de confiance exigé,
 // environnement en liste blanche + secrets du projet (jamais les clés de Cowork).
 registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.webContents ?? null, async (cwd) => {
@@ -2845,7 +2954,9 @@ registerCommandRunnerIpc(ipcMain, new CommandRunner(), () => getMainWindow()?.we
     return { ok: false as const, error: error instanceof Error ? error.message : String(error) };
   }
 });
-registerScaffoldIpc(ipcMain, new ScaffoldService());
+// Même règle de confiance que l'aperçu : refus avant toute écriture hors des
+// espaces de travail admis (F15/F16).
+registerScaffoldIpc(ipcMain, new ScaffoldService({ trustedRoots: () => creativeWorkspaceRoots() }));
 // Preview health probe: a vite build pass + a hidden, sandboxed window on the
 // loopback preview, so the auto-fix loop sees errors the dev server hides.
 registerPreviewProbeIpc(
@@ -2906,8 +3017,10 @@ const activeCreativeWorkspace = () => projectManager?.getActive()?.workspacePath
 const creativeAssetRegistry = new CreativeAssetRegistry({
   roots: creativeWorkspaceRoots,
   activeRoot: activeCreativeWorkspace,
-  mySoulmateRoot: join(app.getPath('home'), 'DEV', 'MySoulmate', 'companion-image-cache'),
 });
+if (!process.env.MYSOULMATE_IMAGE_CATALOG_ROOT?.trim()) {
+  log('[Creative assets] External companion catalog disabled. Set MYSOULMATE_IMAGE_CATALOG_ROOT to enable it.');
+}
 registerCreativeAssetIpc(ipcMain, creativeAssetRegistry);
 registerOfficeExportIpcHandlers(ipcMain, {
   getSession: (id) => sessionManager?.listSessions().find((session) => session.id === id) ?? null,
@@ -3281,8 +3394,7 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       try { return await fs.promises.realpath(candidate); } catch { return null; }
     }))).filter((candidate): candidate is string => Boolean(candidate));
     const trusted = trustedRoots.some((candidate) => {
-      const child = relative(candidate, root);
-      return child === '' || (!child.startsWith('..') && !isAbsolute(child));
+      return isPathWithinRoot(candidate, root);
     });
     if (!trusted) return { ok: false, error: 'project is outside trusted workspaces' };
     const st = await fs.promises.stat(root);
@@ -3290,7 +3402,13 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
     // Un secret du projet écrit en clair dans un fichier exporté : export refusé.
     const zipLeaks = await projectSecrets.findZipLeaks(root).catch(() => [] as string[]);
     if (zipLeaks.length > 0) {
-      return { ok: false, error: `Export annulé : un secret du projet figure en clair dans ${zipLeaks.slice(0, 3).join(', ')}.` };
+      return {
+        ok: false,
+        error: `Export annulé : un secret du projet figure en clair dans ${zipLeaks.slice(0, 3).join(', ')}.`,
+        // Cas stable pour l'interface : la phrase est écrite au rendu, dans la langue active.
+        code: 'secretLeak',
+        files: zipLeaks.slice(0, 3),
+      };
     }
     const win = getMainWindow();
     const defaultName = `${basename(root) || 'projet'}.zip`;
@@ -3304,6 +3422,9 @@ ipcMain.handle('studio.exportZip', async (_event, input: unknown) => {
       const output = fsMod.createWriteStream(result.filePath!);
       const archive = archiver('zip', { zlib: { level: 9 } });
       output.on('close', () => resolvePromise());
+      // Un chemin non inscriptible (droits, disque plein) lève l'erreur sur le flux de sortie :
+      // sans écouteur, la promesse ne se résolvait jamais et l'export restait muet.
+      output.on('error', (err: Error) => rejectPromise(err));
       archive.on('error', (err: Error) => rejectPromise(err));
       archive.pipe(output);
       archive.glob('**/*', {
@@ -3460,33 +3581,14 @@ ipcMain.handle('media.export', async (_event, { sourcePath }: { sourcePath: stri
   }
 });
 
-// Bulk session prune (Hermes parity): preview matches + age span, then
-// archive them in one pass. Pinned/archived/active sessions never match.
-ipcMain.handle(
-  'session.prunePreview',
-  async (_event, filter: { olderThanDays?: number; titleMatch?: string; excludeId?: string }) => {
-    const { previewPrune } = await import('../shared/session-prune');
-    if (!sessionManager) return { matches: [], ageSpan: null };
-    const sessions = sessionManager
-      .listSessions()
-      .filter((s) => s.id !== filter.excludeId)
-      .map((s) => ({ id: s.id, title: s.title, pinned: s.pinned, archived: s.archived, updatedAt: s.updatedAt }));
-    const preview = previewPrune(sessions, filter, Date.now());
-    return {
-      matches: preview.matches.map((m) => ({ id: m.id, title: m.title ?? '', updatedAt: m.updatedAt })),
-      ageSpan: preview.ageSpan,
-    };
-  }
+const sessionPruner = createSessionPruner(
+  () => sessionManager,
+  () => activeSessionIdFromMainWindow(getMainWindow()),
+  id => remoteManager.isRemoteSession(id),
+  () => missionBridge?.listMissions() ?? [],
 );
-
-ipcMain.handle('session.pruneApply', async (_event, { ids }: { ids: string[] }) => {
-  if (!sessionManager) return { ok: false, archived: 0 };
-  let archived = 0;
-  for (const id of ids) {
-    if (sessionManager.updateSessionSettings(id, { archived: true })) archived += 1;
-  }
-  return { ok: true, archived };
-});
+ipcMain.handle('session.prunePreview', (_event, filter) => sessionPruner.preview(filter));
+ipcMain.handle('session.pruneApply', (_event, revision: number) => sessionPruner.apply(revision));
 
 ipcMain.handle('session.export', async (_event, sessionId: string, format: 'md' | 'json') => {
   try {
@@ -3617,18 +3719,8 @@ ipcMain.handle('system.getTheme', () => {
 });
 
 ipcMain.handle('shell.openExternal', async (_event, url: string) => {
-  if (!url) {
-    return false;
-  }
-
-  try {
-    const parsed = new URL(url);
-    if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) {
-      logWarn('[shell.openExternal] Blocked URL with disallowed protocol:', parsed.protocol);
-      return false;
-    }
-  } catch {
-    logWarn('[shell.openExternal] Blocked invalid URL:', url);
+  if (!isAllowedExternalUrl(url)) {
+    logWarn('[shell.openExternal] Blocked invalid URL or disallowed protocol');
     return false;
   }
 
@@ -4016,7 +4108,8 @@ ipcMain.handle(
     if (payload.provider === 'lmstudio') {
       return listLmStudioModels(payload);
     }
-    return [];
+    const saved = configStore.getAll();
+    return listLiveModels(payload, { apiKey: saved.apiKey, baseUrl: saved.baseUrl, model: saved.model });
   }
 );
 
@@ -4026,7 +4119,7 @@ ipcMain.handle('config.diagnose', async (_event, payload: DiagnosticInput) => {
     const storedConfig = configStore.getAll();
     return await runDiagnostics({
       ...payload,
-      apiKey: payload.apiKey?.trim() || storedConfig.apiKey,
+      apiKey: probeKey(payload, storedConfig),
     });
   } catch (error) {
     logError('[Config] Error running diagnostics:', error);
@@ -5855,7 +5948,10 @@ ipcMain.handle('preview.get', async (_event, filePath: string) => {
     };
   }
   try {
-    return await previewService.getPreview(filePath);
+    return await previewService.getPreview(
+      filePath,
+      projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+    );
   } catch (err) {
     logError('[preview.get] failed:', err);
     return {
@@ -5940,22 +6036,17 @@ registerBookmarksIpcHandlers({ getBookmarksService: () => bookmarksService });
 // Model capabilities lookup — Claude Cowork parity Phase 3 step 3
 ipcMain.handle('model.capabilities', async (_event, model: string) => {
   try {
-    return await getModelCapabilities(model ?? '');
+    return await getModelCapabilities(model ?? '', configStore.get('baseUrl'));
   } catch (err) {
     logError('[model.capabilities] failed:', err);
-    return {
-      model,
-      supportsVision: false,
-      supportsReasoning: false,
-      supportsToolCalls: true,
-      contextWindow: 128000,
-      maxOutputTokens: 8192,
-    };
+    return { ...UNKNOWN_CAPABILITIES, model };
   }
 });
 
 // Git status panel + commit composer — Claude Cowork parity Phase 3 step 2
-registerGitIpcHandlers();
+registerGitIpcHandlers(
+  () => projectManager?.getActive()?.workspacePath ?? currentWorkingDir,
+);
 
 // Hunk diff accept/reject — Claude Cowork parity Phase 3 step 1
 registerDiffIpcHandlers(

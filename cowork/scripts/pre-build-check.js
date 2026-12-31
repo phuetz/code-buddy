@@ -396,6 +396,19 @@ function buildCheckList(platform, arch) {
         relPath: `resources/tools/darwin-${arch}`,
         type: 'dir',
         severity: 'warn',
+      },
+      {
+        // electron-builder skips a missing extra resource without failing.
+        label: 'macOS menu bar icon',
+        relPath: 'resources/tray-iconTemplate.png',
+        type: 'file',
+        severity: 'fatal',
+      },
+      {
+        label: 'macOS menu bar icon for Retina screens',
+        relPath: 'resources/tray-iconTemplate@2x.png',
+        type: 'file',
+        severity: 'fatal',
       }
     );
   } else if (platform === 'win32') {

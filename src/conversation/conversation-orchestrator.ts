@@ -15,6 +15,8 @@ export interface PreparedConversationTurn {
 }
 
 export interface PrepareConversationTurnOptions {
+  /** Effective provider output budget, when the surface imposes one. */
+  maxTokens?: number;
   /** Bounded, already-sanitized evidence shared by all companion surfaces. */
   freshContext?: string;
   /**
@@ -41,7 +43,7 @@ export function prepareConversationTurn(
   options: PrepareConversationTurnOptions = {}
 ): PreparedConversationTurn {
   const state = new ConversationStateManager(history);
-  const plan = planConversationResponse(heard, history);
+  const plan = planConversationResponse(heard, history, { maxTokens: options.maxTokens });
   const suppressHistoricalContext =
     plan.deliberation.topicShifted || plan.act === 'action' || plan.act === 'closing';
   // Common ground describes prior shared context only. `plan.deliberation`

@@ -22,7 +22,6 @@ compaction avec un historique de conversation vide.
 
 Attendu : Synthese et compaction du contexte de session
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/compact/terminal.txt)
 
 ## Invocation prévue
 

@@ -8,6 +8,8 @@
  * Inspired by OpenAI Codex CLI's tool_search with BM25.
  */
 
+import { queryTerms, termVariants, tokenize } from './tool-terms.js';
+import type { ToolMetadata } from './types.js';
 import { BaseTool, ParameterDefinition } from './base-tool.js';
 import { ToolResult } from '../types/index.js';
 import { resolveToolEffect } from './tool-effect.js';
@@ -18,6 +20,7 @@ import type { IToolExecutionContext } from './registry/types.js';
 // ============================================================================
 
 const QUERY_EQUIVALENTS: Record<string, readonly string[]> = {
+  capacites: ['capabilities'],
   lire: ['read', 'view'],
   voir: ['view', 'read'],
   contenu: ['content', 'contents'],
@@ -51,19 +54,6 @@ const QUERY_EQUIVALENTS: Record<string, readonly string[]> = {
   texte: ['text'],
 };
 
-/**
- * Words that carry no intent. Dropped from the QUERY only: a French request
- * ("voir le contenu du fichier") otherwise spends half its weight on "le",
- * "du", which match whatever description happens to contain them.
- */
-const QUERY_STOPWORDS = new Set([
-  'le', 'la', 'les', 'un', 'une', 'des', 'du', 'de', 'd', 'l',
-  'dans', 'sur', 'pour', 'avec', 'par', 'ce', 'cet', 'cette', 'ces',
-  'mon', 'ton', 'son', 'notre', 'votre', 'leur', 'en', 'au', 'aux',
-  'et', 'ou', 'qui', 'que', 'quoi', 'dont', 'est', 'sont',
-  'the', 'an', 'and', 'or', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'is', 'are',
-]);
-
 /** BM25 parameters */
 const K1 = 1.2;   // Term frequency saturation
 const B = 0.75;    // Length normalization
@@ -72,6 +62,7 @@ export interface SearchableTool {
   name: string;
   description: string;
   keywords?: string[];
+  when?: ToolMetadata['when'];
   parameters?: unknown;
 }
 
@@ -85,18 +76,6 @@ interface ToolDocument {
   tf: Map<string, number>;
   /** Total token count */
   length: number;
-}
-
-/**
- * Tokenize text into searchable terms.
- */
-function tokenize(text: string): string[] {
-  return text
-    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-    .normalize('NFKD').replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .split(/[^\p{L}\p{N}]+/u)
-    .filter(Boolean);
 }
 
 /**
@@ -120,6 +99,7 @@ export class BM25Index {
       const tokens = [
         ...Array.from({ length: 3 }, () => tokenize(t.name)).flat(),
         ...tokenize(t.description),
+        ...Object.values(t.when ?? {}).flatMap(tokenize),
         ...(t.keywords ?? []).flatMap(k => tokenize(k)),
       ];
       const tf = new Map<string, number>();
@@ -158,7 +138,10 @@ export class BM25Index {
    * Returns results sorted by BM25 score (highest first).
    */
   search(query: string, maxResults: number = 10): Array<{ name: string; description: string; score: number }> {
-    const queryTokens = [...new Set(tokenize(query).filter(term => !QUERY_STOPWORDS.has(term)).flatMap(term => [term, ...(QUERY_EQUIVALENTS[term] ?? [])]))];
+    const groups = queryTerms(query).map(term => termVariants(term).flatMap(form =>
+      [form, ...(Object.hasOwn(QUERY_EQUIVALENTS, form) ? QUERY_EQUIVALENTS[form]! : [])]
+    ));
+    const queryTokens = [...new Set(groups.flat())];
     const limit = Number.isFinite(maxResults) ? Math.max(1, Math.min(50, Math.floor(maxResults))) : 10;
     if (queryTokens.length === 0) return [];
 
@@ -174,7 +157,7 @@ export class BM25Index {
         score += idf * (numerator / denominator);
       }
       const nameTerms = new Set(tokenize(doc.name));
-      if (queryTokens.every(term => nameTerms.has(term))) score += 5;
+      if (groups.every(group => group.some(term => nameTerms.has(term)))) score += 5;
       return { name: doc.name, description: doc.description, score };
     });
 
@@ -257,8 +240,10 @@ export class ToolSearchTool extends BaseTool {
     const tools = results.map(result => ({
       ...result,
       effect: resolveToolEffect(result.name),
-      parameters: index.getTool(result.name)?.parameters ??
-        (deferredSchemas?.get(result.name) as { function?: { parameters?: unknown } } | undefined)?.function?.parameters,
+      // Assembly indexes stubs with {} parameters. Prefer the archived full
+      // schema: nullish fallback after the stub would silently keep {}.
+      parameters: (deferredSchemas?.get(result.name) as { function?: { parameters?: unknown } } | undefined)?.function?.parameters
+        ?? index.getTool(result.name)?.parameters,
     }));
     const lines = tools.map((r, i) => {
       const effect = resolveToolEffect(r.name);

@@ -137,11 +137,6 @@ if [[ -d "$HOME/ai-toolkit" && -f "$HOME/ai-toolkit/run.py" ]]; then
   exec "$PY" "$HOME/ai-toolkit/run.py" "$CONFIG"
 fi
 
-if [[ -d "$HOME/DEV/ai-toolkit" && -f "$HOME/DEV/ai-toolkit/run.py" ]]; then
-  echo "Using ~/DEV/ai-toolkit"
-  exec "$PY" "$HOME/DEV/ai-toolkit/run.py" "$CONFIG"
-fi
-
 # Pinokio / portable installs sometimes expose a CLI
 if command -v ai-toolkit >/dev/null 2>&1; then
   exec ai-toolkit train "$CONFIG"

@@ -11,7 +11,10 @@
 
 // Mock ripgrep path resolution
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'events';
+import path from 'node:path';
 import { SearchTool } from '../../src/tools/search.js';
 
 const { mockSpawn, mockReaddir, mockFsExtra, mockEnhancedSearch } = vi.hoisted(() => ({
@@ -46,6 +49,12 @@ vi.mock('child_process', () => ({
 
 // Mock fs-extra
 vi.mock('fs-extra', () => ({ ...mockFsExtra, default: mockFsExtra }));
+
+// The virtual search root is a directory for both filesystem APIs.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(() => actual.statSync(process.cwd())) };
+});
 
 // Mock ConfirmationService
 vi.mock('../../src/utils/confirmation-service', () => ({
@@ -233,15 +242,14 @@ describe('Grep/Text Search Tool', () => {
       expect(args).not.toContain('--fixed-strings');
     });
 
-    it('should apply max results limit', () => {
+    it('should paginate max results without limiting the ripgrep capture', () => {
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
       searchTool.search('test', { searchType: 'text', maxResults: 50 });
 
       const args = mockSpawn.mock.calls[0][1] as string[];
-      expect(args).toContain('--max-count');
-      expect(args).toContain('50');
+      expect(args).not.toContain('--max-count');
     });
   });
 
@@ -382,7 +390,13 @@ describe('Grep/Text Search Tool', () => {
   });
 
   describe('Output Parsing', () => {
-    it('should parse ripgrep JSON output correctly', async () => {
+    it('should parse ripgrep JSON output correctly', async ({ onTestFinished }) => {
+      const root = makeTmpDir('grep-json-');
+      onTestFinished(() => removeTestDir(root));
+      searchTool.setCurrentDirectory(root);
+      mkdirSync(path.join(root, 'src'));
+      writeFileSync(path.join(root, 'src', 'index.ts'), "import fs from 'fs';");
+      writeFileSync(path.join(root, 'src', 'utils.ts'), "\n\nimport path from 'path';");
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
@@ -403,8 +417,8 @@ describe('Grep/Text Search Tool', () => {
       const result = await searchPromise;
 
       expect(result.success).toBe(true);
-      expect(result.output).toContain('src/index.ts');
-      expect(result.output).toContain('src/utils.ts');
+      expect(result.output).toContain(path.join('src', 'index.ts') + ":1: import fs from 'fs';");
+      expect(result.output).toContain(path.join('src', 'utils.ts') + ":3: import path from 'path';");
     });
 
     it('should handle empty submatches', async () => {
@@ -467,8 +481,9 @@ describe('Grep/Text Search Tool', () => {
 
       searchTool.search('test', { searchType: 'text' });
 
-      const args = mockSpawn.mock.calls[0][1] as string[];
-      expect(args).toContain('/custom/search/path');
+      // The directory is the child cwd, so that globs stay anchored to it.
+      const options = mockSpawn.mock.calls[0][2] as { cwd: string };
+      expect(options.cwd).toBe(path.resolve('/custom/search/path'));
     });
   });
 

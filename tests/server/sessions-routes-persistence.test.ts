@@ -35,7 +35,7 @@ describe('session HTTP writes survive a store restart', () => {
     const app = express();
     app.use(express.json());
     app.use((req, _res, next) => {
-      req.auth = { scopes: ['admin'], type: 'api_key' };
+      req.auth = { userId: 'r21-owner', scopes: ['admin'], type: 'api_key' };
       next();
     });
     app.use('/api/sessions', sessionsRoutes);

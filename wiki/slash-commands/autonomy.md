@@ -24,7 +24,6 @@ Sans argument, affiche correctement le niveau courant CONFIRM et son aide. Aucun
 
 Attendu : État ou aide des niveaux d’autonomie ; aucun changement demandé.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/autonomy/terminal.txt)
 
 ## Invocation prévue
 

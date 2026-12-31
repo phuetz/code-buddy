@@ -7,6 +7,7 @@
  * Uses TypedEventEmitterAdapter for type-safe events with backward compatibility.
  */
 
+import { importedToolRefusal } from '../security/imported-skill-host.js';
 import { getConfigManager, ToolConfig, ToolPermission } from '../config/toml-config.js';
 import { isToolVisibleForSurface } from '../config/feature-surface.js';
 import {
@@ -301,6 +302,8 @@ export class ToolManager extends TypedEventEmitterAdapter<ToolManagerEvents> {
       onConfirmation?: (tool: string, args: Record<string, unknown>) => Promise<boolean>;
     }
   ): Promise<ToolResult> {
+    const initialRefusal = importedToolRefusal(toolName);
+    if (initialRefusal) return initialRefusal;
     // Get tool
     const tool = this.get(toolName);
     if (!tool) {
@@ -331,6 +334,9 @@ export class ToolManager extends TypedEventEmitterAdapter<ToolManagerEvents> {
         }
       }
     }
+
+    const refusal = importedToolRefusal(toolName);
+    if (refusal) return refusal;
 
     // Execute with timeout
     const timeout = this.getTimeout(toolName);

@@ -1,3 +1,4 @@
+import { assertAddressAllowed } from '../../providers/address-key.js';
 /**
  * Edge TTS Provider
  *
@@ -103,7 +104,6 @@ export class EdgeTTSProvider implements ITTSProvider {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const proc = spawn(command, args, {
-        shell: true,
         stdio: 'pipe',
       });
 
@@ -257,13 +257,13 @@ export class EdgeTTSProvider implements ITTSProvider {
    */
   private runEdgeTTSCommand(args: string[]): Promise<string> {
     return new Promise((resolve, reject) => {
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       if (!this.edgeTTSCommand) {
         reject(new Error('edge-tts executable not found. Install with: pip install edge-tts'));
         return;
       }
 
       const proc = spawn(this.edgeTTSCommand.command, [...this.edgeTTSCommand.argsPrefix, ...args], {
-        shell: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 
@@ -295,13 +295,13 @@ export class EdgeTTSProvider implements ITTSProvider {
    */
   private runEdgeTTSCommandBuffer(args: string[]): Promise<Buffer> {
     return new Promise((resolve, reject) => {
+      assertAddressAllowed(undefined, undefined, 'Edge TTS');
       if (!this.edgeTTSCommand) {
         reject(new Error('edge-tts executable not found. Install with: pip install edge-tts'));
         return;
       }
 
       const proc = spawn(this.edgeTTSCommand.command, [...this.edgeTTSCommand.argsPrefix, ...args], {
-        shell: true,
         stdio: ['pipe', 'pipe', 'pipe'],
       });
 

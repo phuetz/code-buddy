@@ -11,6 +11,8 @@
  * Consolidates patterns previously scattered across 4+ files.
  */
 
+import { normalizeCommandPaths } from './normalized-command-paths.js';
+
 export type PatternSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 
 export type PatternCategory =
@@ -69,7 +71,7 @@ export const DANGEROUS_BASH_PATTERNS: DangerousPattern[] = [
   // `$HOME`/`${HOME}` targets (all as destructive as `rm -rf /`). The lookahead asserts a recursive
   // flag is present in the same command (any short flag containing `r`, or `--recursive`); the tail
   // asserts a root/home target. Relative paths (`rm -rf ./build`, `node_modules`) stay unflagged.
-  { pattern: /\brm\b(?=[^|;&\n]*(?:\s-[a-z]*r[a-z]*\b|--recursive\b))[^|;&\n]*\s(?:\/|\/home\/?|~\/?|\$\{?HOME\}?)\s*$/i, severity: 'critical', description: 'Recursive delete targeting root/home (any flag order/form, incl. $HOME)', name: 'rm-rf-root', category: 'filesystem_destruction', appliesTo: ['bash', 'command'] },
+  { pattern: /\brm\b(?=[^|;&\n]*(?:\s-[a-z]*r[a-z]*\b|--recursive\b))[^|;&\n]*\s["']*(?:\/+(?:home)?|~|\$\{?HOME\}?)(?:["'/*]|\.(?=[/*"'\s]|$)|(?<=\/)\.\.(?=[/"'\s;&|<>)]|$))*(?=$|[\s;&|<>)])/i, severity: 'critical', description: 'Recursive delete targeting root/home (any flag order/form, incl. $HOME)', name: 'rm-rf-root', category: 'filesystem_destruction', appliesTo: ['bash', 'command'] },
   { pattern: />\s*\/dev\/sd[a-z]/i, severity: 'critical', description: 'Write to disk device', name: 'write-disk-device', category: 'filesystem_destruction', appliesTo: ['bash', 'command'] },
   { pattern: /dd\s+.*if=.*of=\/dev/i, severity: 'critical', description: 'dd to disk device', name: 'dd-device', category: 'filesystem_destruction', appliesTo: ['bash', 'command'] },
   { pattern: /mkfs/i, severity: 'critical', description: 'Format filesystem', name: 'mkfs', category: 'filesystem_destruction', appliesTo: ['bash', 'command'] },
@@ -212,28 +214,11 @@ export function getPatternsFor(subsystem: 'bash' | 'skill' | 'code' | 'command')
   ];
 }
 
-/**
- * Get patterns at or above a given severity level.
- */
-export function getPatternsBySeverity(
-  minSeverity: PatternSeverity,
-  patterns?: DangerousPattern[],
-): DangerousPattern[] {
-  const severityOrder: PatternSeverity[] = ['info', 'low', 'medium', 'high', 'critical'];
-  const minIndex = severityOrder.indexOf(minSeverity);
-  const source = patterns ?? [...DANGEROUS_BASH_PATTERNS, ...DANGEROUS_CODE_PATTERNS];
-  return source.filter(p => severityOrder.indexOf(p.severity) >= minIndex);
-}
-
-/**
- * Get patterns by category.
- */
-export function getPatternsByCategory(
-  category: PatternCategory,
-  patterns?: DangerousPattern[],
-): DangerousPattern[] {
-  const source = patterns ?? [...DANGEROUS_BASH_PATTERNS, ...DANGEROUS_CODE_PATTERNS];
-  return source.filter(p => p.category === category);
+// Also check absolute paths that return to the root through named directories.
+// Never replace the raw spelling or normalize unrelated rules.
+function matchesPattern(rule: DangerousPattern, text: string): boolean {
+  return rule.pattern.test(text) || (rule.name === 'rm-rf-root' && text.includes('/../')
+    && rule.pattern.test(normalizeCommandPaths(text)));
 }
 
 /**
@@ -246,7 +231,7 @@ export function matchDangerousPattern(
 ): DangerousPattern | null {
   const patterns = getPatternsFor(subsystem);
   for (const p of patterns) {
-    if (p.pattern.test(text)) {
+    if (matchesPattern(p, text)) {
       return p;
     }
   }
@@ -261,7 +246,7 @@ export function matchAllDangerousPatterns(
   subsystem: 'bash' | 'skill' | 'code' | 'command',
 ): DangerousPattern[] {
   const patterns = getPatternsFor(subsystem);
-  return patterns.filter(p => p.pattern.test(text));
+  return patterns.filter(p => matchesPattern(p, text));
 }
 
 /**

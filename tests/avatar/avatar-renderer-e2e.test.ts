@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AvatarRendererRegistry } from '../../src/avatar/avatar-renderer-registry.js';
 import { AvatarRendererSimulator } from '../../src/avatar/avatar-renderer-simulator.js';
+import { AvatarEventBus } from '../../src/avatar/avatar-event-bus.js';
 import type { AvatarEvent } from '../../src/avatar/avatar-protocol.js';
 import { makeVoiceReply } from '../../src/sensory/voice-loop.js';
 
@@ -55,5 +56,25 @@ describe('voice → Gateway → MetaHuman reference renderer → feedback', () =
       else process.env.CODEBUDDY_AVATAR_STREAM_AUDIO = previous;
       rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
+  });
+});
+
+
+describe('opt-in renderer interruption purge', () => {
+  it('discards already assembled audio and late chunks after confirmed interruption', () => {
+    const bus = new AvatarEventBus();
+    const renderer = new AvatarRendererSimulator();
+    const send = (event: Parameters<typeof bus.publish>[0]) => renderer.consumeEvent(bus.publish(event));
+    const start = { type: 'avatar.audio.started' as const, turnId: 'turn', streamId: 'stream',
+      format: 'wav_stream' as const, encoding: 'base64' as const, source: 'buffered' as const, maxChunkBytes: 100 };
+    const chunk = { type: 'avatar.audio.chunk' as const, turnId: 'turn', streamId: 'stream',
+      format: 'wav_stream' as const, chunkIndex: 0, data: Buffer.from('RIFF').toString('base64') };
+    const end = { type: 'avatar.audio.ended' as const, turnId: 'turn', streamId: 'stream',
+      totalBytes: 4, chunks: 1, outcome: 'complete' as const };
+    send(start); send(chunk); send(end);
+    send({ type: 'avatar.speech.interrupted', turnId: 'turn', reason: 'barge_in', purge: true });
+    send(start); send(chunk); send(end);
+    expect(renderer.drainCompletedAudio()).toEqual([]);
+    expect(renderer.snapshot().cue).toBeUndefined();
   });
 });

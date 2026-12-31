@@ -14,6 +14,16 @@ Reviewed against source candidate `01fc0dbd3d2d17a079faeaa9635d677783177cb7` on 
 
 ## Inspect before applying
 
+The shell tool checks a limited grammar before execution. It examines recognizable commands throughout a list, including literal programs inside supported shell wrappers. A known prohibition stops the whole line even when another part needs review. The CLI independently requires human review for a lesson decision, even if a reviewer name is supplied.
+
+On POSIX shells the filter understands Git revisions such as `HEAD^` and `HEAD~1`, version ranges, backslash line continuations and quoted values passed to `env` when the program stays literal. A standalone `cd ~/project` changes the session directory. Leaving the workspace still requires approval. A compound command such as `cd src && ls` runs in a child shell.
+
+For cmd.exe and PowerShell, use simple program names or paths, literal arguments and ordinary command chains. The filter recognizes Windows executable extensions. Computed arguments, special cmd.exe separators or escapes, unusual redirects and known launchers or their aliases require review unless an existing rule already forbids them. PowerShell needs its native parser.
+
+When the filter cannot read the whole command, only the local interactive terminal can approve that exact text, once. A registered mobile bridge cannot answer for you. Session permissions and automatic approval do not replace this decision. Without a local reviewer the tool refuses the command. Preview, automated checks and skill templates refuse it too.
+
+A successful parse does not establish safety. The filter cannot predict runtime values, custom aliases, script contents or how a program interprets its arguments. Keep the operating system sandbox enabled and review the complete command and working directory. Approval leaves all other restrictions in force.
+
 ```bash
 buddy lessons candidate list
 buddy lessons list
@@ -36,7 +46,7 @@ Consider a connection test using the wrong profile. Project memory can retain wh
 
 An explicit MCTS search repeats selection, expansion, evaluation and backpropagation: choose a promising or under-explored hypothesis, generate candidate next steps, evaluate them, then update the ancestors' visits and rewards. For the same connection failure, the search might compare wrong-profile, unreachable-server and expired-credential hypotheses. Reliable execution feedback matters more than a plausible explanation alone.
 
-A separate [recorded fleet example](reports/2026-09/fleet-two-hosts-learning-example.md) used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
+A separate Internal validation record (not included in the public tree) used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
 
 ## Research attribution
 
@@ -54,7 +64,7 @@ A separate [recorded fleet example](reports/2026-09/fleet-two-hosts-learning-exa
 | Lessons | [session-end-flush](../src/agent/session-end-flush.ts), [context-pipeline](../src/agent/execution/context-pipeline.ts) | [candidate queue](../tests/agent/lesson-candidate-queue.test.ts) |
 | Skills | [consolidator](../src/agent/self-improvement/skill-consolidator.ts), [CLI contracts](../src/commands/cli/improve-command.ts) | [consolidation](../tests/agent/self-improvement/skill-consolidator.test.ts) |
 | Evolution | [engine](../src/agent/self-improvement/evolution/evolution-engine.ts), [CLI](../src/commands/cli/evolve-command.ts) | [evolution](../tests/agent/self-improvement/evolution/evolution-engine.test.ts) |
-| Council | [conductor](../src/council/conductor.ts), [scientific notes](research/council-scientific-notes.md) | `tests/council/` |
+| Council | [conductor](../src/council/conductor.ts) | `tests/council/` |
 | Reasoning | [MCTS](../src/agent/reasoning/mcts.ts), [facade](../src/agent/reasoning/reasoning-facade.ts), [middleware](../src/agent/middleware/reasoning-middleware.ts) | `tests/agent/reasoning/` |
 
 > **Review scope.** Source, command declarations and recorded fleet artifacts were inspected. No new runtime campaign was run for this editorial pass. Existing tests specify bounded cases. Text coverage and offline benchmark scores remain limited to their criteria; published research results are not Code Buddy measurements. A useful learning evaluation records the original task, baseline, changed artifact, actual execution, cost and held-out or regression cases. It also distinguishes a proposal from an accepted change and an accepted change from a benefit observed later.

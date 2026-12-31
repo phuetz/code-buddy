@@ -1,3 +1,5 @@
+import { modelFetch } from '../../providers/model-egress.js';
+import azureModels from '../../config/data/azure-models.json' with { type: 'json' };
 /**
  * Azure OpenAI Provider Plugin (Bundled)
  *
@@ -64,17 +66,7 @@ function hasAuthCredentials(): boolean {
  * Users typically deploy these models under custom deployment names,
  * but these serve as fallback context window info.
  */
-const KNOWN_AZURE_MODELS: Record<string, { contextWindow: number; description: string }> = {
-  'gpt-4o': { contextWindow: 128000, description: 'GPT-4o — multimodal, fast' },
-  'gpt-4o-mini': { contextWindow: 128000, description: 'GPT-4o Mini — compact, affordable' },
-  'gpt-4': { contextWindow: 128000, description: 'GPT-4 — high capability' },
-  'gpt-4-turbo': { contextWindow: 128000, description: 'GPT-4 Turbo — fast, large context' },
-  'gpt-4-32k': { contextWindow: 32768, description: 'GPT-4 32K — extended context' },
-  'gpt-35-turbo': { contextWindow: 16384, description: 'GPT-3.5 Turbo — fast and efficient' },
-  'gpt-35-turbo-16k': { contextWindow: 16384, description: 'GPT-3.5 Turbo 16K' },
-  'o1-preview': { contextWindow: 128000, description: 'o1 Preview — reasoning model' },
-  'o1-mini': { contextWindow: 128000, description: 'o1 Mini — compact reasoning' },
-};
+const KNOWN_AZURE_MODELS: Record<string, { contextWindow: number; description: string }> = azureModels.models;
 
 const DEFAULT_CONTEXT_WINDOW = 4096;
 
@@ -146,7 +138,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${endpoint}/openai/deployments?api-version=${apiVersion}`;
         const headers = getAuthHeaders();
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(10000),
         });
@@ -171,7 +163,7 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
         const url = `${endpoint}/openai/deployments?api-version=${apiVersion}`;
         const headers = getAuthHeaders();
 
-        const response = await fetch(url, {
+        const response = await modelFetch(url, {
           headers,
           signal: AbortSignal.timeout(15000),
         });
@@ -211,10 +203,10 @@ function buildOnboardingHooks(): ProviderOnboardingHooks {
 
     async 'wizard.modelPicker'(models: DiscoveredModel[]) {
       // Default: prefer gpt-4o, then gpt-4, then first available
-      const preferred = models.find(m => m.id === 'gpt-4o' || m.name === 'gpt-4o');
+      const preferred = models.find(m => m.id === azureModels.preferred || m.name === azureModels.preferred);
       if (preferred) return preferred.id;
 
-      const gpt4 = models.find(m => m.id.includes('gpt-4') || m.name?.includes('gpt-4'));
+      const gpt4 = models.find(m => m.id.includes(azureModels.fallbackPrefix) || m.name?.includes(azureModels.fallbackPrefix));
       if (gpt4) return gpt4.id;
 
       return models[0]?.id ?? '';
@@ -256,12 +248,12 @@ export function createAzureProvider(): PluginProvider | null {
     },
 
     async chat(messages: Array<{ role: string; content: string }>) {
-      // Use the first available deployment or fallback to 'gpt-4o'
-      const deployment = process.env.AZURE_OPENAI_DEPLOYMENT || 'gpt-4o';
+      // Use the first available deployment or fallback to azureModels.preferred
+      const deployment = process.env.AZURE_OPENAI_DEPLOYMENT || azureModels.preferred;
       const url = `${endpoint}/openai/deployments/${deployment}/chat/completions?api-version=${apiVersion}`;
       const authHeaders = getAuthHeaders();
 
-      const response = await fetch(url, {
+      const response = await modelFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

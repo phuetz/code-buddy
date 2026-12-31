@@ -8,6 +8,7 @@
  * @module desktop/codebuddy-engine-adapter
  */
 
+import { SkillRegistryShutdownError } from '../skills/registry-errors.js';
 import { logger } from '../utils/logger.js';
 import { createHash } from 'node:crypto';
 import { maybeContinueGoalAfterTurn } from '../goals/goal-loop.js';
@@ -123,6 +124,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
   private permissionCallback: EnginePermissionCallback | null = null;
   private ready = true;
   private disposed = false;
+  private closeConfirmations: (() => void) | null = null;
   /** Last-pushed MCP server snapshots for diff-on-sync. */
   private mcpServerSnapshots?: Map<string, string>;
   /**
@@ -190,6 +192,9 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
     // adapter setup must not disappear before the streaming controller exists.
     const abortController = new AbortController();
     this.abortControllers.set(sessionId, abortController);
+    let abortAgent: (() => void) | undefined;
+    let finishLearning: (() => Promise<void>) | undefined;
+    let learningStatus: 'closed' | 'failed' | 'cancelled' = 'failed';
 
     try {
       // Lazy-import CodeBuddyAgent to avoid loading heavy modules at startup
@@ -371,18 +376,43 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       }
 
       const streamingAgent = agent as GoalStreamingAgent;
+      // Checking the signal only when a chunk arrives leaves Stop blocked when
+      // the provider is waiting. Forward cancellation to its actual request.
+      abortAgent = () => agent?.abortCurrentOperation?.();
+      abortController.signal.addEventListener('abort', abortAgent, { once: true });
+      // The core creates its request controller after prompt initialization.
+      // Settle that boundary first so a cancelled setup cannot start a turn.
+      await agent.systemPromptReady;
       const goalSessionKey = buildCoworkGoalSessionKey(sessionId);
       const [
         { getPermissionModeManager },
         { getOperatingModeManager },
         { ConfirmationService },
+        { getWorkspaceIsolation },
       ] = await Promise.all([
         import('../security/permission-modes.js'),
         import('../agent/operating-modes.js'),
         import('../utils/confirmation-service.js'),
+        import('../workspace/workspace-isolation.js'),
       ]);
       if (abortController.signal.aborted) {
         return { content: fullContent, tokenCount: totalTokens, toolCallCount };
+      }
+      if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true' && config.workingDirectory && !config.relationshipSafety) {
+        try {
+          const { canUseProjectLearning } = await import('../utils/headless-project-state.js');
+          if (await canUseProjectLearning(config.workingDirectory) && !abortController.signal.aborted) {
+            const { RunStore } = await import('../observability/run-store.js');
+            const journal = RunStore.getInstance();
+            const id = journal.startRun('desktop turn', { channel: 'cowork', cwd: config.workingDirectory });
+            agent.setRunId(id);
+            finishLearning = async () => {
+              if (this.abortControllers.get(sessionId) === abortController) agent.setRunId(undefined);
+              await journal.finalizeRun(id, abortController.signal.aborted ? 'cancelled' : learningStatus);
+            };
+          }
+        } catch { logger.debug('Desktop learning unavailable'); }
+        if (abortController.signal.aborted) return { content: fullContent, tokenCount: totalTokens, toolCallCount };
       }
       const permissionManager = getPermissionModeManager();
       const operatingModeManager = getOperatingModeManager();
@@ -555,8 +585,8 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
         return { interrupted: false, judgeResponse: buildGoalJudgeResponse(turnContent, toolEvidence, toolFailures) };
       };
 
-      const runScopedPromptTurn = (prompt: string, transientContext?: string) =>
-        confirmationService.withApprovalContextAsync(sessionId, () =>
+      const runScopedPromptTurn = (prompt: string, transientContext?: string) => {
+        const run = () => confirmationService.withApprovalContextAsync(sessionId, () =>
           permissionManager.withModeAsync(turnPermissionMode, () =>
             operatingModeManager.withModeAsync(
               turnPermissionMode === 'plan' ? 'plan' : 'balanced',
@@ -564,6 +594,12 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
             ),
           ),
         );
+        // Embedded hosts launch outside the user's project. Keep file access
+        // scoped to this turn's directory, without changing the global root.
+        return config.workingDirectory
+          ? getWorkspaceIsolation().withWorkspaceRootAsync(config.workingDirectory, run)
+          : run();
+      };
 
       const emitGoalStatus = (message: string): void => {
         const content = `${fullContent ? '\n\n' : ''}${message}\n\n`;
@@ -618,6 +654,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       }
 
       this.rememberHostTranscript(sessionId, messages, fullContent);
+      learningStatus = turn.interrupted ? 'cancelled' : 'closed';
 
       return {
         content: fullContent,
@@ -652,6 +689,10 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
         toolCallCount,
       };
     } finally {
+      if (finishLearning) {
+        try { await finishLearning(); } catch { logger.debug('Desktop learning finalization failed'); }
+      }
+      if (abortAgent) abortController.signal.removeEventListener('abort', abortAgent);
       if (this.abortControllers.get(sessionId) === abortController) {
         this.abortControllers.delete(sessionId);
       }
@@ -823,6 +864,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
     try {
       const { ConfirmationService } = await import('../utils/confirmation-service.js');
       const service = ConfirmationService.getInstance();
+      this.closeConfirmations = () => service.resetSession();
       let nextId = 1;
       service.setInteractiveBridge(async (options) => {
         const callback = this.permissionCallback;
@@ -830,7 +872,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
           return { confirmed: false, feedback: 'No permission callback available' };
         }
         const raw = await callback({
-          id: `conf-${Date.now()}-${nextId++}`,
+          id: options.requestId ?? `conf-${Date.now()}-${nextId++}`,
           operation: options.operation,
           filename: options.filename,
           ...(options.content !== undefined ? { content: options.content } : {}),
@@ -870,6 +912,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       await registry.reloadAll();
       logger.info('[CodeBuddyEngineAdapter] skills registry reloaded');
     } catch (err) {
+      if (err instanceof SkillRegistryShutdownError) return;
       logger.warn('[CodeBuddyEngineAdapter] reloadSkills failed', { err });
     }
   }
@@ -999,6 +1042,8 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.closeConfirmations?.();
+    this.closeConfirmations = null;
 
     // Cancel all running sessions
     for (const [sessionId, controller] of this.abortControllers) {

@@ -18,7 +18,7 @@ import {
   inferLisaSelfieStyle,
   resolveLisaContentTier,
   type LisaContentTier,
-} from './lisa-selfie.js';
+} from './lisa-selfie-tier.js';
 
 export const DEFAULT_LISA_SELFIE_CACHE_MAX = 200;
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);

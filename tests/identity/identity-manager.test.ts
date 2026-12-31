@@ -54,8 +54,8 @@ function makeMockStat(mtime: Date = MOCK_MTIME) {
 }
 
 describe('IdentityManager', () => {
-  const CWD = '/home/user/project';
-  const GLOBAL_DIR = '/mock/global/.codebuddy';
+  const CWD = path.resolve('/home/user/project');
+  const GLOBAL_DIR = path.resolve('/mock/global/.codebuddy');
 
   let manager: IdentityManager;
 
@@ -90,6 +90,25 @@ describe('IdentityManager', () => {
 
       expect(result).toEqual([]);
       expect(manager.getAll()).toEqual([]);
+    });
+
+    it('reads the legacy project filename until a canonical file exists', async () => {
+      const legacy = path.join(CWD, '.codebuddy', 'USER.MD.md');
+      const canonical = path.join(CWD, '.codebuddy', 'USER.md');
+      const files = new Map([[legacy, 'legacy content']]);
+      mockReadFile.mockImplementation(async file => {
+        const text = files.get(String(file));
+        if (text !== undefined) return text;
+        throw new Error('ENOENT');
+      });
+      mockStat.mockResolvedValue(makeMockStat());
+
+      await manager.load(CWD);
+      expect(manager.get('USER.md')).toMatchObject({ content: 'legacy content', path: legacy });
+      files.set(canonical, 'canonical content');
+      await manager.load(CWD);
+      expect(manager.get('USER.md')).toMatchObject({ content: 'canonical content', path: canonical });
+      expect(mockWriteFileAtomic).not.toHaveBeenCalled();
     });
 
     it('should load a single project-level file', async () => {
@@ -717,8 +736,8 @@ describe('IdentityManager', () => {
     });
 
     it('should use different cwd values correctly', async () => {
-      const cwd1 = '/project/one';
-      const cwd2 = '/project/two';
+      const cwd1 = path.resolve('/project/one');
+      const cwd2 = path.resolve('/project/two');
 
       const path1 = path.join(cwd1, '.codebuddy', 'SOUL.md');
       const path2 = path.join(cwd2, '.codebuddy', 'SOUL.md');

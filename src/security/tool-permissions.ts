@@ -166,18 +166,17 @@ export class ToolPermissionManager {
    */
   private loadConfig(): ToolPermissionConfig {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const data = fs.readFileSync(this.configPath, 'utf-8');
-        const loaded = JSON.parse(data) as Partial<ToolPermissionConfig>;
+      if (!fs.lstatSync(this.configPath, { throwIfNoEntry: false })) return { ...DEFAULT_CONFIG };
+      const data = fs.readFileSync(this.configPath, 'utf-8');
+      const loaded = JSON.parse(data) as Partial<ToolPermissionConfig>;
 
-        // Merge with defaults
-        return {
-          default: loaded.default || DEFAULT_CONFIG.default,
-          rules: [...DEFAULT_CONFIG.rules, ...(loaded.rules || [])],
-          allowlist: [...DEFAULT_CONFIG.allowlist, ...(loaded.allowlist || [])],
-          denylist: [...DEFAULT_CONFIG.denylist, ...(loaded.denylist || [])],
-        };
-      }
+      // Merge with defaults
+      return {
+        default: loaded.default || DEFAULT_CONFIG.default,
+        rules: [...DEFAULT_CONFIG.rules, ...(loaded.rules || [])],
+        allowlist: [...DEFAULT_CONFIG.allowlist, ...(loaded.allowlist || [])],
+        denylist: [...DEFAULT_CONFIG.denylist, ...(loaded.denylist || [])],
+      };
     } catch (error) {
       logger.warn(`Failed to load tool permissions config: ${error instanceof Error ? error.message : String(error)}`);
     }

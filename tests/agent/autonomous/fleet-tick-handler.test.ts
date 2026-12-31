@@ -15,6 +15,7 @@
  *   - JSON parser robustness
  */
 
+import { getTurnOrigin } from '../../../src/security/turn-origin.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import {
@@ -40,6 +41,8 @@ vi.mock('fs/promises');
 vi.mock('../../../src/utils/atomic-write.js', async () => {
   const mockedFs = await import('fs/promises');
   return {
+    // No login file on this virtual disk: the provider comes from the environment.
+    readJsonAtomicSyncReadOnly: () => ({ status: 'missing', value: null }),
     readJsonAtomic: async <T>(filePath: string, fallback: T): Promise<T> => {
       try {
         return JSON.parse(await mockedFs.readFile(filePath, 'utf8')) as T;
@@ -390,9 +393,13 @@ describe('runFleetTick — outcomes', () => {
       repoPath: '/fake',
       host: 'test/grok-cli',
       gitRun: gitRunFromMock(git),
-      agentRun,
+      agentRun: async () => {
+        expect(getTurnOrigin()).toBe('scheduled');
+        return agentRun();
+      },
     });
 
+    expect(getTurnOrigin()).toBeUndefined();
     expect(result.kind).toBe('completed');
     if (result.kind === 'completed') {
       expect(result.taskId).toBe('task-happy');

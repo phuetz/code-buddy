@@ -15,13 +15,13 @@ describe('mobile supervision pairing acceptance plan', () => {
     });
     const shell = buildMobileSupervisionGatewayListenerShell(contract);
     const pairingState = buildMobileSupervisionPairingState(shell, {
-      deviceLabel: 'Patrice phone',
+      deviceLabel: 'Auteur phone',
       now: '2026-05-18T23:30:00.000Z',
       previewCode: '123-456',
       ttlSeconds: 120,
     });
     const plan = buildMobileSupervisionPairingAcceptancePlan(pairingState, {
-      localOperatorLabel: 'Patrice',
+      localOperatorLabel: 'Auteur',
       now: '2026-05-18T23:31:00.000Z',
     });
 
@@ -32,7 +32,7 @@ describe('mobile supervision pairing acceptance plan', () => {
       basePath: '/api/mobile',
       pairing: {
         acceptedByListener: false,
-        deviceLabel: 'Patrice phone',
+        deviceLabel: 'Auteur phone',
         expiresAt: '2026-05-18T23:32:00.000Z',
         scopes: ['mobile:read', 'mobile:draft'],
         status: 'preview_only',
@@ -40,7 +40,7 @@ describe('mobile supervision pairing acceptance plan', () => {
       },
       acceptance: {
         canAcceptNow: false,
-        localOperatorLabel: 'Patrice',
+        localOperatorLabel: 'Auteur',
         status: 'blocked_until_listener_exists',
         endpoint: {
           action: 'accept_pairing_code',

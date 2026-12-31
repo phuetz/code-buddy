@@ -29,8 +29,21 @@ export function registerBrowserOperatorRuntimeIpcHandlers(
   });
 
   const rendererId = (event: IpcMainInvokeEvent): number => {
-    senders.set(event.sender.id, event.sender);
-    return event.sender.id;
+    const { sender } = event;
+    const { id } = sender;
+    if (!senders.has(id)) {
+      senders.set(id, sender);
+      const release = () => bridge.stopForRenderer(id);
+      sender.on('did-start-navigation', (details) => {
+        if (details.isMainFrame && !details.isSameDocument) release();
+      });
+      sender.on('render-process-gone', release);
+      sender.once('destroyed', () => {
+        senders.delete(id);
+        release();
+      });
+    }
+    return id;
   };
 
   ipcMain.handle(BROWSER_OPERATOR_RUNTIME_CHANNELS.prepare, async (event, input?: BrowserOperatorPrepareInput) =>

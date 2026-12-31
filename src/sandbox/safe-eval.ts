@@ -1,14 +1,15 @@
 /**
- * Safe Expression Evaluator
+ * Restricted Expression Evaluator
  *
- * Replaces unsafe `new Function()` and `eval()` calls with sandboxed
- * evaluation using Node.js `vm.runInNewContext()`.
+ * Evaluates expressions with `node:vm` instead of `eval()` or `new Function()`.
  *
- * Security features:
- * - Runs code in an isolated V8 context (no access to global scope)
- * - Configurable timeout to prevent infinite loops
- * - Allowlisted globals only (no process, require, fs, etc.)
- * - No access to the module system
+ * What this gives: a separate set of global names, only the listed values in
+ * scope, and a time limit.
+ *
+ * What it does not give: isolation. `node:vm` is not a security boundary, so
+ * only pass code the caller would be allowed to run directly. The time limit
+ * covers the synchronous part; code resumed after an `await` can still hold
+ * the process.
  */
 
 import vm from 'node:vm';
@@ -155,8 +156,18 @@ export async function safeEvalAsync(
     displayErrors: true,
   });
 
-  // The async IIFE returns a Promise; await it
-  return result;
+  // `timeout` above only bounds the synchronous part: bound the wait as well.
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      result,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Script execution timed out after ${timeout}ms`)), timeout);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**

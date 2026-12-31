@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'events';
 
 import { MultiAgentSystem } from '../../src/agent/multi-agent/multi-agent-system.js';
@@ -112,6 +115,28 @@ describe('MultiAgentSystem default tool executor', () => {
         output: 'tool ok',
       })
     );
+  });
+
+  it('switches to session policy after import and refuses a bare executor', async () => {
+    const root = makeTmpDir('multi-agent-skills-');
+    try {
+      vi.stubEnv('CODEBUDDY_IMPORTED_SKILL_ROOTS', root);
+      const call: CodeBuddyToolCall = {
+        id: 'read', type: 'function', function: { name: 'view_file', arguments: '{}' },
+      };
+      const run = () => system['defaultToolExecutor'](call);
+      expect(await run()).toMatchObject({ success: true });
+      fs.mkdirSync(path.join(root, 'imported-doc'));
+      expect(await run()).toMatchObject({ success: false, error: expect.stringMatching(/session tool handler/) });
+      const session = vi.fn(async () => ({ success: false, error: 'session policy' }));
+      system.setSessionToolExecutor(session);
+      expect(await run()).toEqual({ success: false, error: 'session policy' });
+      expect(session).toHaveBeenCalledWith(call, undefined);
+      expect(mockRegistry.execute).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      removeTestDir(root);
+    }
   });
 
   it('initializes the registry only once', async () => {

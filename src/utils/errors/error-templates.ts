@@ -548,7 +548,7 @@ export const ERROR_TEMPLATES = {
       },
       {
         label: "Utiliser un modele plus economique",
-        command: "/model grok-2-mini",
+        command: "/model",
         description: "Le modele mini consomme moins de quota",
       },
     ],

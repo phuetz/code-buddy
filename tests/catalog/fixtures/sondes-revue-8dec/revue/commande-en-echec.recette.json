@@ -1,0 +1,46 @@
+{
+  "started": "2026-12-08T02:22:19.081Z",
+  "command": [
+    "node",
+    "<REVUE-QA>/head/dist/cli-boot.js",
+    "heartbeat",
+    "--option-qa-invalide-841"
+  ],
+  "dir": "<REVUE-QA>/parcours/profil-commande-en-echec",
+  "service": "none",
+  "sandbox": {
+    "tool": "bwrap",
+    "version": "bubblewrap 0.9.0",
+    "network": "unshared",
+    "root": "read-only",
+    "writable": [
+      "<REVUE-QA>/parcours/profil-commande-en-echec"
+    ],
+    "hidden": [
+      "/run",
+      "/tmp"
+    ]
+  },
+  "env": {
+    "LANG": "C.UTF-8",
+    "HOME": "<REVUE-QA>/parcours/profil-commande-en-echec/home",
+    "TMPDIR": "<REVUE-QA>/parcours/profil-commande-en-echec/tmp",
+    "XDG_RUNTIME_DIR": "<REVUE-QA>/parcours/profil-commande-en-echec/run",
+    "XDG_CONFIG_HOME": "<REVUE-QA>/parcours/profil-commande-en-echec/home/.config",
+    "GIT_CEILING_DIRECTORIES": "<REVUE-QA>/parcours",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "DOCKER_HOST": "unix://<REVUE-QA>/parcours/profil-commande-en-echec/run/docker-absent.sock",
+    "OLLAMA_HOST": "http://127.0.0.1:9",
+    "NO_PROXY": "127.0.0.1,localhost,::1",
+    "CODEBUDDY_RECETTE_ISOLEE": "1"
+  },
+  "exitCode": 1,
+  "signal": null,
+  "error": null,
+  "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "stdoutBytes": 0,
+  "expected": [],
+  "missing": [],
+  "stderrTail": "error: unknown option '--option-qa-invalide-841'\n"
+}

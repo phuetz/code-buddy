@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import { logger } from '../utils/logger.js';
 
 export interface TunnelOptions {
@@ -45,6 +46,7 @@ export class TunnelManager {
    * Start an ngrok tunnel forwarding to the specified port.
    */
   static async startTunnel(options: TunnelOptions): Promise<string> {
+    checkAutomaticNetwork('ngrok');
     if (this.listener) {
       logger.warn('A tunnel is already running. Disconnecting existing tunnel.');
       await this.stopTunnel();

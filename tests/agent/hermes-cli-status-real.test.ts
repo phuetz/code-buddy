@@ -81,19 +81,12 @@ describe('Hermes CLI status real smoke', () => {
     expect(todo.kind).toBe('hermes_parity_todo');
     expect(todo.command).toBe('buddy hermes todo --json');
     expect(todo.summary.includedDeferred).toBe(false);
-    // All Hermes features are now covered/covered-partial except the single
-    // deferred `partial` (openclaw-migration), so there are zero ACTIVE todos.
+    // OpenClaw migration now has populated-store coverage and is covered-partial;
+    // it is no longer a deferred `partial` item in the manifest.
     expect(todo.summary.activeTodoCount).toBe(0);
-    expect(todo.summary.deferredCount).toBeGreaterThanOrEqual(1);
+    expect(todo.summary.deferredCount).toBe(0);
     expect(todo.todos.map((item) => item.id)).not.toContain('openclaw-migration');
-    expect(todo.deferred).toEqual([
-      expect.objectContaining({
-        id: 'openclaw-migration',
-        // Stays partial; remaining work is exercising MEMORY/MCP/cron readers
-        // against a populated install that actually has that data.
-        nextWork: expect.stringContaining('populated install'),
-      }),
-    ]);
+    expect(todo.deferred).toEqual([]);
 
     const todoWithDeferred = runHermesJson(['todo', '--include-deferred']) as {
       deferred: Array<{ id: string }>;
@@ -103,10 +96,8 @@ describe('Hermes CLI status real smoke', () => {
     };
     expect(todoWithDeferred.kind).toBe('hermes_parity_todo');
     expect(todoWithDeferred.summary.includedDeferred).toBe(true);
-    // With --include-deferred, the deliberately-deferred OpenClaw item is folded
-    // into the active todos (it now fits under the limit as parity work shrank).
-    expect(todoWithDeferred.todos.map((item) => item.id)).toContain('openclaw-migration');
-    expect(todoWithDeferred.deferred.map((item) => item.id)).toContain('openclaw-migration');
+    expect(todoWithDeferred.todos).toEqual([]);
+    expect(todoWithDeferred.deferred).toEqual([]);
 
     const portal = runHermesJson(['portal', 'status']) as {
       kind: string;

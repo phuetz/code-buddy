@@ -1,26 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
+/** These functions once took the first key of the machine, without its address or its model. */
 const SOURCES = [
-  new URL('../../src/integrations/ide/server.ts', import.meta.url),
-  new URL('../../src/integrations/mcp/mcp-server.ts', import.meta.url),
-  new URL('../../src/integrations/json-rpc/server.ts', import.meta.url),
-  new URL('../../src/interpreter/computer/skills.ts', import.meta.url),
-  new URL('../../src/mcp/mcp-server.ts', import.meta.url),
-  new URL('../../src/tools/ocr-tool.ts', import.meta.url),
-  new URL('../../src/agent/prompt-suggestions.ts', import.meta.url),
-  new URL('../../src/hooks/smart-hooks.ts', import.meta.url),
-  new URL('../../src/hooks/advanced-hooks.ts', import.meta.url),
-  new URL('../../src/agent/codebuddy-agent.ts', import.meta.url),
+  'integrations/ide/server.ts',
+  'integrations/mcp/mcp-server.ts',
+  'integrations/json-rpc/server.ts',
+  'interpreter/interpreter-service.ts',
+  'interpreter/computer/skills.ts',
+  'mcp/mcp-server.ts',
+  'tools/ocr-tool.ts',
+  'agent/prompt-suggestions.ts',
+  'hooks/smart-hooks.ts',
+  'hooks/advanced-hooks.ts',
+  'agent/codebuddy-agent.ts',
 ];
 
-describe('any configured provider key is enough', () => {
-  it.each(SOURCES.map((url) => [url.pathname.split('/src/')[1] ?? url.pathname, url]))(
-    'uses resolveActiveProviderApiKey in %s',
-    (_label, url) => {
-      const source = readFileSync(url, 'utf8');
-      expect(source).toContain('resolveActiveProviderApiKey');
-      expect(source).not.toMatch(/const apiKey = process\.env\.GROK_API_KEY/);
-    },
-  );
+describe('any configured provider is enough, with its own key, address and model', () => {
+  it.each(SOURCES)('%s asks for the whole endpoint, never for a key alone', (file) => {
+    const source = readFileSync(new URL(`../../src/${file}`, import.meta.url), 'utf8');
+    expect(source).toContain('providers/auxiliary-llm.js');
+    expect(source).not.toContain('resolveActiveProviderApiKey');
+    expect(source).not.toMatch(/const apiKey = process\.env\.GROK_API_KEY/);
+  });
 });

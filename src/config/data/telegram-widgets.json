@@ -1,0 +1,13 @@
+{
+  "htmlBytes": 32768,
+  "compressedBytes": 4096,
+  "stateBytes": 1024,
+  "queryBytes": 64,
+  "updateIntervalMs": 1000,
+  "requestTimeoutMs": 10000,
+  "runHtml": "<h3>Code Buddy</h3><p id=\"s\"></p><script>var W=TelegramWidget;function r(){var d=JSON.parse(W.chatData||\"{}\");document.getElementById(\"s\").textContent=(d.status||\"\")+\" · étape \"+(d.step||0)+\" · \"+(d.tool||\"\")+\" · \"+(d.seconds||0)+\" s · $\"+(d.cost||0);}W.onEvent(\"chatDataChanged\",r);r();W.ready();</script>",
+  "approvalHtml": "<h3>Confirmation Code Buddy</h3><p>Consultez l’opération avant de décider.</p><p id=\"s\"></p><p id=\"n\"></p><pre id=\"v\"></pre><button id=\"a\" onclick=\"q('approve')\">Approuver</button><button id=\"b\" onclick=\"q('deny')\">Refuser</button><button id=\"d\" onclick=\"q('diff')\">Voir le diff</button><button id=\"o\" onclick=\"q('details')\">Voir l’opération</button><script>var W=TelegramWidget;function e(id){return document.getElementById(id);}function r(){var d=JSON.parse(W.chatData||\"{}\");e(\"s\").textContent=d.status||\"En attente\";e(\"n\").textContent=d.notice||\"\";e(\"d\").style.display=d.canViewDiff?\"\":\"none\";e(\"o\").style.display=d.canViewDetails?\"\":\"none\";e(\"a\").disabled=e(\"b\").disabled=!!d.terminal;}function q(a){var d=JSON.parse(W.chatData||\"{}\");W.request(d.id+\":\"+a).then(function(x){e(a===\"details\"?\"v\":\"n\").textContent=x.result||\"\";},function(){e(\"n\").textContent=\"Requête refusée\";});}W.onEvent(\"chatDataChanged\",r);r();W.ready();</script>",
+  "maxQueriesPerApproval": 100,
+  "maxApprovalRecords": 1000,
+  "approvalRetentionMs": 300000
+}

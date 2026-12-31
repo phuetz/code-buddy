@@ -165,7 +165,7 @@ export function cat32ToolPolicyGroups(): TestDef[] {
       name: '32.3-policy-groups-export',
       timeout: 5000,
       fn: async () => {
-        const mod = await import('../../src/security/tool-policy/groups.js');
+        const mod = await import('../../src/security/tool-policy/index.js');
         const keys = Object.keys(mod);
         return { pass: keys.length >= 1, metadata: { exports: keys } };
       },
@@ -175,10 +175,10 @@ export function cat32ToolPolicyGroups(): TestDef[] {
       timeout: 5000,
       fn: async () => {
         const toolGroups = await import('../../src/security/tool-policy/tool-groups.js');
-        const groups = await import('../../src/security/tool-policy/groups.js');
+        const policyIndex = await import('../../src/security/tool-policy/index.js');
         return {
-          pass: Object.keys(toolGroups).length >= 1 && Object.keys(groups).length >= 1,
-          metadata: { toolGroupKeys: Object.keys(toolGroups), groupKeys: Object.keys(groups) },
+          pass: Object.keys(toolGroups).length >= 1 && Object.keys(policyIndex).length >= 1,
+          metadata: { toolGroupKeys: Object.keys(toolGroups), indexKeys: Object.keys(policyIndex) },
         };
       },
     },

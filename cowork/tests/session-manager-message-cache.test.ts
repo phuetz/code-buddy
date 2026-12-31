@@ -66,7 +66,7 @@ function makeDb() {
     },
     messages: {
       create: vi.fn(),
-      getBySessionId: vi.fn(() => [
+      getBySessionId: vi.fn((_id: string) => [
         {
           id: 'm1',
           session_id: 's1',
@@ -82,7 +82,7 @@ function makeDb() {
     traceSteps: {
       create: vi.fn(),
       update: vi.fn(),
-      getBySessionId: vi.fn(() => []),
+      getBySessionId: vi.fn((_id: string) => []),
       deleteBySessionId: vi.fn(),
     },
   };

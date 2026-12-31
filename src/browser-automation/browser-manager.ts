@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Browser Manager
  *
@@ -153,6 +154,7 @@ export class BrowserManager extends EventEmitter {
       }
       const browserType = this.playwright[this.config.browser];
 
+      assertHostLaunch();
       this.browser = await browserType.launch({
         headless: this.config.headless,
         slowMo: this.config.slowMo,

@@ -19,7 +19,7 @@ describe('RelationshipContextTool', () => {
   it('validates required subject input', () => {
     const tool = new RelationshipContextTool();
 
-    expect(tool.validate?.({ subject: 'Patrice' })).toEqual({ valid: true });
+    expect(tool.validate?.({ subject: 'Auteur' })).toEqual({ valid: true });
     expect(tool.validate?.({ subject: '   ' })).toMatchObject({
       valid: false,
       errors: ['subject must be a non-empty string'],

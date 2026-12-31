@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/utils/logger.js', () => ({
@@ -65,14 +66,18 @@ describe('skill activity store', () => {
 
   it('two concurrent processes never lose an increment', async () => {
     const script = path.join(dir, 'writer.ts');
-    const storeModule = path.join(repoRoot, 'src', 'skills', 'skill-usage-store.ts');
+    const storeModule = pathToFileURL(path.join(repoRoot, 'src', 'skills', 'skill-usage-store.ts')).href;
     fs.writeFileSync(script, `import { recordSkillActivity } from ${JSON.stringify(storeModule)};\nfor (let i = 0; i < 250; i++) recordSkillActivity('shared-skill', 'use');\n`);
     const tsx = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-    const run = () => new Promise<number>((resolve) => {
-      const child = spawn(process.execPath, [tsx, script], { env: { ...process.env, CODEBUDDY_SKILL_USAGE_DIR: dir }, stdio: 'ignore' });
-      child.on('close', (code) => resolve(code ?? 1));
+    const run = () => new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [tsx, script], { env: { ...process.env, CODEBUDDY_SKILL_USAGE_DIR: dir }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stderr }));
     });
-    expect(await Promise.all([run(), run()])).toEqual([0, 0]);
+    const results = await Promise.all([run(), run()]);
+    expect(results.map(({ code }) => code), results.map(({ stderr }) => stderr).join('\n')).toEqual([0, 0]);
     expect(readSkillActivity().get('shared-skill')?.useCount).toBe(500);
     const lines = fs.readFileSync(path.join(dir, 'events.jsonl'), 'utf8').trim().split('\n');
     expect(lines.every((line) => JSON.parse(line).skill === 'shared-skill')).toBe(true);

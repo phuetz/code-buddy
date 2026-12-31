@@ -60,8 +60,33 @@ buddy autonomous-code \
 For a resumed decomposed run:
 
 ```bash
-buddy autonomous-code --resume <run-id> --json
+buddy autonomous-code --resume <run-id> --apply-edits --run-verification --json
 ```
+
+To apply edits, pass `--apply-edits` on each invocation of `--resume`,
+`--resume-from-manifest`, `--supervise-from-manifest` or `--recover-from-supervision`.
+Permission covers all cycles of that invocation. If the manifest enables edits or
+checks, omitting all three actions (`--apply-edits`, `--preview-edits`,
+`--run-verification`) stops the command before the run and explains the saved actions
+on stderr. A bare `--resume` reports `blocked` when edits or saved checks are waiting.
+A resume keeps the saved checks, approval, preview and budget settings unless you
+pass another value.
+
+A preview checks the files against the saved fingerprints and shows remaining edits.
+Verification commands can have side effects, so they run only with
+`--run-verification` or `--apply-edits`. For a run saved with edits enabled, a preview
+or checks alone preserve its manifest, diagnostics, producer dispatch, supervision
+events, recovery handoff and Fleet triage, and call no Fleet peer. Only the files you
+name are written; the result of the call is on stdout.
+
+Without `--apply-edits`, the mode does not edit the target repository. It still keeps
+its own state under `CODEBUDDY_HOME/runs`: the first checkpoint and diagnostics of a new
+run, and an observability record for each call.
+
+When the target is Code Buddy itself, only `--apply-edits` creates a sandbox branch.
+An existing `tmp-self-improve-*` branch is never replaced. A resume continues in place.
+Applying a pending self-improvement proposal requires `--run-verification`.
+Large self-improvement tasks are not split into subtasks.
 
 The task contract is intentionally explicit. A minimal safe example:
 
@@ -152,7 +177,7 @@ For autonomous runs, the row shows:
 
 Public-safe capture:
 
-![Cowork autonomous progress card](qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png)
+Internal validation record (not included in the public tree)
 
 If the run metadata says `autonomous-code` or `agentic-coding` but the progress
 artifact is not available yet, Cowork shows a pending progress snapshot message

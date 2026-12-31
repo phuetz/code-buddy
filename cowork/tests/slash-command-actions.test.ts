@@ -17,7 +17,8 @@ const setShowLessonsGraph = vi.fn();
 const setPermissionMode = vi.fn();
 const modelSwitch = vi.fn();
 const permissionSetMode = vi.fn();
-const checkpointUndo = vi.fn(() => Promise.resolve({}));
+const checkpointUndo = vi.fn((_sessionId: string): Promise<unknown> => Promise.resolve({}));
+const checkpointRedo = vi.fn((_sessionId: string): Promise<unknown> => Promise.resolve({}));
 const orchestratorRun = vi.fn(() => Promise.resolve({}));
 
 let storeState: Record<string, unknown>;
@@ -71,7 +72,7 @@ beforeEach(() => {
       model: { switch: modelSwitch },
       orchestrator: { run: orchestratorRun },
       permission: { setMode: permissionSetMode },
-      checkpoint: { undo: checkpointUndo },
+      checkpoint: { undo: checkpointUndo, redo: checkpointRedo },
     },
     dispatchEvent: vi.fn(),
   };
@@ -267,13 +268,55 @@ describe('applySlashCommandResult (renderer dispatch)', () => {
     expect(setShowPersonaSwitcher).toHaveBeenCalledWith(true);
   });
 
-  it('engine_action(undo) calls the checkpoint IPC', () => {
-    checkpointUndo.mockClear();
+  // E8 : /undo et /redo visent le dernier tour identifié DU fil où la commande est tapée, et la notice
+  // décrit le résultat reçu (avant E8 : appel sans identifiant et « Action: undo » annoncé d'avance).
+  const turn = { id: 't2', sessionId: 's1', description: 'Turn: fix', turn: 2, startedAt: 1, state: 'undone', files: ['a.ts'], beforeCommit: 'b' };
+  const engineAction = (op: string, over: Partial<SlashActionContext> = {}) =>
     applySlashCommandResult(
-      { success: true, handled: true, action: { type: 'ui_effect', uiEffect: 'engine_action', args: ['undo'] } },
-      ctx()
+      { success: true, handled: true, action: { type: 'ui_effect', uiEffect: 'engine_action', args: [op] } },
+      ctx(over)
     );
-    expect(checkpointUndo).toHaveBeenCalled();
+
+  it('engine_action(undo) passes the exact thread id and reports the real outcome', async () => {
+    checkpointUndo.mockReset();
+    checkpointUndo.mockResolvedValue({ ok: true, op: 'undo', turn, files: ['a.ts'] });
+    engineAction('undo', { activeSessionId: 'thread-B' });
+    await vi.waitFor(() => expect(setGlobalNotice).toHaveBeenCalled());
+    expect(checkpointUndo).toHaveBeenCalledTimes(1);
+    expect(checkpointUndo).toHaveBeenCalledWith('thread-B');
+    expect(setGlobalNotice.mock.calls[0]![0]).toMatchObject({ type: 'success', message: 'Turn 2 undone: 1 file(s) restored.' });
+  });
+
+  it('engine_action(redo) passes the exact thread id', async () => {
+    checkpointRedo.mockReset();
+    checkpointRedo.mockResolvedValue({ ok: true, op: 'redo', turn: { ...turn, state: 'applied' }, files: ['a.ts'] });
+    engineAction('redo', { activeSessionId: 'thread-B' });
+    await vi.waitFor(() => expect(setGlobalNotice).toHaveBeenCalled());
+    expect(checkpointRedo).toHaveBeenCalledWith('thread-B');
+    expect(setGlobalNotice.mock.calls[0]![0]).toMatchObject({ type: 'success', message: 'Turn 2 redone: 1 file(s) re-applied.' });
+  });
+
+  it('engine_action(undo) without a thread calls nothing and says why', async () => {
+    checkpointUndo.mockReset();
+    engineAction('undo', { activeSessionId: null });
+    await vi.waitFor(() => expect(setGlobalNotice).toHaveBeenCalled());
+    expect(checkpointUndo).not.toHaveBeenCalled();
+    expect(setGlobalNotice.mock.calls[0]![0]).toMatchObject({ type: 'error', message: 'Open a thread first: undo applies to one thread.' });
+  });
+
+  it('engine_action(undo) refused by the engine never announces a success', async () => {
+    checkpointUndo.mockReset();
+    checkpointUndo.mockResolvedValue({ ok: false, op: 'undo', reason: 'conflict', turn, files: ['a.ts'] });
+    engineAction('undo');
+    await vi.waitFor(() => expect(setGlobalNotice).toHaveBeenCalled());
+    expect(checkpointUndo).toHaveBeenCalledWith('s1');
+    expect(setGlobalNotice.mock.calls[0]![0]).toMatchObject({ type: 'error', message: 'Nothing changed: a.ts was modified after this turn.' });
+    checkpointUndo.mockReset();
+    checkpointUndo.mockResolvedValue(null);
+    setGlobalNotice.mockReset();
+    engineAction('undo');
+    await vi.waitFor(() => expect(setGlobalNotice).toHaveBeenCalled());
+    expect(setGlobalNotice.mock.calls[0]![0].type).toBe('error');
   });
 
   it('engine_action with an unknown op is a safe no-op', () => {

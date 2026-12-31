@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { filesToFix, projectToolCommand, refuseLinks, runProjectTool, type ProjectToolResult } from '../security/project-tool.js';
 /**
  * Multi-Language Lint Runner
  *
@@ -11,9 +13,11 @@
  * - PHPStan (phpstan.neon)
  */
 
+import { sessionDirectory } from '../workspace/workspace-isolation.js';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { spawnSync } from 'child_process';
+import { stripVTControlCharacters } from 'node:util';
+import { cleanPreviewValue, maskKeyLines } from './tool-preview.js';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -56,19 +60,12 @@ export interface LintResult {
 // CLI Detection
 // ============================================================================
 
-/**
- * Check if a CLI command is available on the system.
- */
-function isCommandAvailable(command: string): boolean {
-  const whichCmd = process.platform === 'win32' ? 'where' : 'which';
+/** The command which a run would start: a package of the project, or a program of PATH. */
+function isCommandAvailable(projectRoot: string, name: LinterConfig['name'], command: string): boolean {
+  if (importedHostRefusal()) return false;
   try {
-    const result = spawnSync(whichCmd, [command], {
-      encoding: 'utf-8',
-      timeout: 5000,
-      windowsHide: true,
-      stdio: 'pipe',
-    });
-    return result.status === 0;
+    projectToolCommand(projectRoot, name === 'eslint' ? ['npx', 'eslint'] : [command]);
+    return true;
   } catch {
     return false;
   }
@@ -90,7 +87,7 @@ const LINTER_DETECTORS: Array<{
   {
     name: 'eslint',
     command: 'eslint',
-    filePatterns: ['*.js', '*.jsx', '*.ts', '*.tsx', '*.mjs', '*.cjs'],
+    filePatterns: ['*.js', '*.jsx', '*.ts', '*.tsx', '*.mjs', '*.cjs', '*.mts', '*.cts'],
     detect: (root) => {
       const candidates = [
         '.eslintrc', '.eslintrc.js', '.eslintrc.cjs', '.eslintrc.json',
@@ -117,7 +114,7 @@ const LINTER_DETECTORS: Array<{
   {
     name: 'ruff',
     command: 'ruff',
-    filePatterns: ['*.py', '*.pyi'],
+    filePatterns: ['*.py', '*.pyi', '*.ipynb'],
     detect: (root) => {
       if (existsSync(join(root, 'ruff.toml'))) return 'ruff.toml';
       if (existsSync(join(root, '.ruff.toml'))) return '.ruff.toml';
@@ -193,8 +190,8 @@ export interface LintRunner {
 export function createLintRunner(): LintRunner {
   return {
     detect,
-    run: runLinter,
-    fix: fixLinter,
+    run: (config, files) => runLinter(config, files, false),
+    fix: (config, files) => runLinter(config, files, true),
   };
 }
 
@@ -207,7 +204,7 @@ async function detect(projectRoot: string): Promise<LinterConfig[]> {
   for (const detector of LINTER_DETECTORS) {
     const detectedVia = detector.detect(projectRoot);
     if (detectedVia) {
-      const available = isCommandAvailable(detector.command);
+      const available = isCommandAvailable(projectRoot, detector.name, detector.command);
       configs.push({
         name: detector.name,
         command: detector.command,
@@ -221,35 +218,68 @@ async function detect(projectRoot: string): Promise<LinterConfig[]> {
   return configs;
 }
 
+// Keep Ruff's original styling when the visible text needs no redaction.
+function safeLintOutput(text: string): string {
+  return maskKeyLines(text.split('\n')).map(line => {
+    const safe = cleanPreviewValue(line);
+    return safe === stripVTControlCharacters(line) ? line : safe;
+  }).join('\n');
+}
+
+function lintFailure(config: LinterConfig, rawOutput: string): LintResult {
+  return { linter: config.name, success: false, issueCount: 0, issues: [], fixedCount: 0, rawOutput, duration: 0 };
+}
+
 /**
- * Run a linter in check mode.
+ * Run a linter in check mode, or in fix/auto-correct mode.
  */
-async function runLinter(config: LinterConfig, files?: string[]): Promise<LintResult> {
+async function runLinter(config: LinterConfig, files: string[] = [], fix: boolean): Promise<LintResult> {
   if (!config.available) {
-    return {
-      linter: config.name,
-      success: false,
-      issueCount: 0,
-      issues: [],
-      fixedCount: 0,
-      rawOutput: `${config.command} is not installed. Install it to use ${config.name}.`,
-      duration: 0,
-    };
+    return lintFailure(config, importedHostRefusal()?.error ??
+      `${config.command} is not installed. Install it to use ${config.name}.`);
   }
 
   const start = Date.now();
-  const { command, args } = buildLintCommand(config, files, false);
-
-  const result = spawnSync(command, args, {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    timeout: 60000,
-    maxBuffer: 5 * 1024 * 1024,
-    windowsHide: true,
-  });
+  const command = buildLintCommand(config, fix);
+  const directory = sessionDirectory();
+  // Clippy checks the whole crate.
+  const targets = config.name === 'clippy' ? [] : files;
+  const run = (given: string[]): Promise<ProjectToolResult> => runProjectTool(directory,
+    config.name === 'clippy' || given.length > 0 ? command : [...command, '.'], given, { timeout: 60000, folders: true });
+  let result: ProjectToolResult;
+  if (fix && config.name !== 'phpstan') {
+    const refusal = importedHostRefusal();
+    if (refusal) return lintFailure(config, refusal.error);
+    try {
+      const wanted = targets.length > 0 ? targets : ['.'];
+      if (config.name === 'clippy' || config.name === 'golangci-lint') {
+        for (const target of wanted) refuseLinks(directory, target, config.filePatterns);
+        result = await run(targets);
+      } else {
+        const found = new Set<string>();
+        for (const target of wanted) for (const file of await filesToFix(directory, target, config.filePatterns)) found.add(file);
+        if (found.size === 0) return { ...lintFailure(config, 'No file to fix.'), success: true };
+        result = { status: 0, stdout: '', stderr: '', timedOut: false };
+        for (const batch of batches([...found])) {
+          const next = await run(batch);
+          result = {
+            status: next.status === null || result.status === null ? null : Math.max(result.status, next.status),
+            stdout: result.stdout + next.stdout, stderr: result.stderr + next.stderr, timedOut: next.timedOut, error: next.error,
+          };
+          if (next.status === null) break;
+        }
+      }
+    } catch (error) {
+      return lintFailure(config, error instanceof Error ? error.message : String(error));
+    }
+  } else {
+    result = await run(targets);
+  }
+  if (result.error && !result.stdout && !result.stderr) return lintFailure(config, result.error);
 
   const duration = Date.now() - start;
-  const rawOutput = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+  const rawOutput = [result.stdout, result.stderr, result.error].filter(text => text !== undefined && text !== '')
+    .map(text => safeLintOutput(text!)).join('\n').trim();
   const issues = parseIssues(config.name, rawOutput);
 
   return {
@@ -257,113 +287,53 @@ async function runLinter(config: LinterConfig, files?: string[]): Promise<LintRe
     success: result.status === 0,
     issueCount: issues.length,
     issues,
-    fixedCount: 0,
+    fixedCount: 0, // The actual count requires a diff.
     rawOutput: truncateOutput(rawOutput, 10000),
     duration,
   };
 }
 
-/**
- * Run a linter in fix/auto-correct mode.
- */
-async function fixLinter(config: LinterConfig, files?: string[]): Promise<LintResult> {
-  if (!config.available) {
-    return {
-      linter: config.name,
-      success: false,
-      issueCount: 0,
-      issues: [],
-      fixedCount: 0,
-      rawOutput: `${config.command} is not installed. Install it to use ${config.name}.`,
-      duration: 0,
-    };
+/** Windows accepts 32,767 characters on a command line. */
+function* batches(files: string[]): Generator<string[]> {
+  const limit = process.platform === 'win32' ? 20_000 : 100_000;
+  let batch: string[] = [];
+  let size = 0;
+  for (const file of files) {
+    const length = Buffer.byteLength(file) + 3;
+    if (batch.length > 0 && size + length > limit) {
+      yield batch;
+      batch = [];
+      size = 0;
+    }
+    batch.push(file);
+    size += length;
   }
-
-  const start = Date.now();
-  const { command, args } = buildLintCommand(config, files, true);
-
-  const result = spawnSync(command, args, {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    timeout: 60000,
-    maxBuffer: 5 * 1024 * 1024,
-    windowsHide: true,
-  });
-
-  const duration = Date.now() - start;
-  const rawOutput = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
-  const issues = parseIssues(config.name, rawOutput);
-
-  // Estimate fixed count (issues that existed before but not after)
-  const fixedCount = result.status === 0 ? 0 : 0; // actual count requires diff
-
-  return {
-    linter: config.name,
-    success: result.status === 0,
-    issueCount: issues.length,
-    issues,
-    fixedCount,
-    rawOutput: truncateOutput(rawOutput, 10000),
-    duration,
-  };
+  yield batch;
 }
 
 // ============================================================================
 // Command Building
 // ============================================================================
 
-function buildLintCommand(
-  config: LinterConfig,
-  files: string[] | undefined,
-  fix: boolean
-): { command: string; args: string[] } {
-  const fileArgs = files && files.length > 0 ? files : ['.'];
-
+function buildLintCommand(config: LinterConfig, fix: boolean): string[] {
   switch (config.name) {
-    case 'eslint': {
-      const args = fix
-        ? ['--fix', '--format', 'stylish', ...fileArgs]
-        : ['--format', 'stylish', ...fileArgs];
-      const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-      return { command: cmd, args: ['eslint', ...args] };
-    }
-
-    case 'ruff': {
-      if (fix) {
-        return { command: 'ruff', args: ['check', '--fix', '--output-format', 'text', ...fileArgs] };
-      }
-      return { command: 'ruff', args: ['check', '--output-format', 'text', ...fileArgs] };
-    }
-
-    case 'clippy': {
+    case 'eslint':
+      return ['npx', 'eslint', ...(fix ? ['--fix'] : []), '--format', 'stylish'];
+    case 'ruff':
+      return ['ruff', 'check', ...(fix ? ['--fix', '--force-exclude'] : []), '--output-format', 'concise', '--color', 'never'];
+    case 'clippy':
       // cargo clippy doesn't have a fix mode per se, but cargo fix does
-      if (fix) {
-        return { command: 'cargo', args: ['fix', '--allow-dirty', '--allow-staged'] };
-      }
-      return { command: 'cargo', args: ['clippy', '--message-format', 'short', '--', '-W', 'clippy::all'] };
-    }
-
-    case 'golangci-lint': {
-      if (fix) {
-        return { command: 'golangci-lint', args: ['run', '--fix', ...fileArgs] };
-      }
-      return { command: 'golangci-lint', args: ['run', ...fileArgs] };
-    }
-
-    case 'rubocop': {
-      if (fix) {
-        return { command: 'rubocop', args: ['--autocorrect', '--format', 'simple', ...fileArgs] };
-      }
-      return { command: 'rubocop', args: ['--format', 'simple', ...fileArgs] };
-    }
-
-    case 'phpstan': {
+      return fix ? ['cargo', 'fix', '--allow-dirty', '--allow-staged']
+        : ['cargo', 'clippy', '--message-format', 'short', '--', '-W', 'clippy::all'];
+    case 'golangci-lint':
+      return ['golangci-lint', 'run', ...(fix ? ['--fix'] : [])];
+    case 'rubocop':
+      return ['rubocop', ...(fix ? ['--autocorrect', '--force-exclusion'] : []), '--format', 'simple'];
+    case 'phpstan':
       // phpstan doesn't have a fix mode
-      return { command: 'phpstan', args: ['analyse', '--no-progress', ...fileArgs] };
-    }
-
+      return ['phpstan', 'analyse', '--no-progress'];
     default:
-      return { command: config.command, args: fileArgs };
+      return [config.command];
   }
 }
 
@@ -379,7 +349,7 @@ function parseIssues(linterName: string, output: string): LintIssue[] {
   const issues: LintIssue[] = [];
   if (!output) return issues;
 
-  const lines = output.split('\n');
+  const lines = stripVTControlCharacters(output).split('\n');
 
   for (const line of lines) {
     const issue = parseSingleLine(linterName, line);
@@ -424,7 +394,16 @@ function parseSingleLine(linterName: string, line: string): LintIssue | null {
     };
   }
 
-  // Generic file:line:col: message format (ruff, clippy, golangci-lint, rubocop)
+  // Preserve Ruff's full diagnostic code, including F401 and I001.
+  const ruffMatch = line.match(/^(.+?):(\d+):(\d+):\s*([A-Z]+\d+)\s+(.+)$/);
+  if (ruffMatch) {
+    const [, file, lineNo, columnNo, rule, message] = ruffMatch;
+    if (file && lineNo && columnNo && rule && message) {
+      return { file, line: Number(lineNo), column: Number(columnNo), severity: 'error', rule, message };
+    }
+  }
+
+  // Generic file:line:col: message format (clippy, golangci-lint, rubocop)
   const genericMatch = line.match(/^(.+?):(\d+):(\d+):\s*(?:(error|warning|info|note|E|W|C|R|F)\w*[\s:]*)?(.+)$/i);
   if (genericMatch) {
     const [, fileStr, lineNo, colNo, severityGroup, messageStr] = genericMatch;

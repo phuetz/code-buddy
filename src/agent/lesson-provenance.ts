@@ -31,6 +31,10 @@ export interface LessonCreationProvenance {
 }
 
 export interface LessonUsage {
+  /** Presence in usedBy means presented. Only a separate verified outcome proves the task. */
+  status?: 'completed' | 'failed' | 'cancelled';
+  probablyFollowed?: boolean;
+  provenOutcomeId?: string;
   runId: string;
   at: number;
 }
@@ -56,7 +60,8 @@ export class LessonProvenanceIndex {
   constructor(workDir: string = process.cwd()) {
     // Mirror LessonsTracker: project-local `.codebuddy/` when present, else home.
     const projectDir = path.join(workDir, '.codebuddy');
-    const baseDir = fs.existsSync(projectDir) ? projectDir : path.join(os.homedir(), '.codebuddy');
+    const baseDir = fs.existsSync(projectDir) || process.env.CODEBUDDY_LESSON_OUTCOMES === 'true'
+      ? projectDir : path.join(os.homedir(), '.codebuddy');
     this.filePath = path.join(baseDir, 'lessons-provenance.json');
   }
 
@@ -88,6 +93,16 @@ export class LessonProvenanceIndex {
     if (record.usedBy.length > MAX_USAGE_PER_LESSON) {
       record.usedBy = record.usedBy.slice(-MAX_USAGE_PER_LESSON);
     }
+    this.save();
+  }
+
+  recordOutcome(lessonId: string, runId: string, status: NonNullable<LessonUsage['status']>,
+    probablyFollowed: boolean, provenOutcomeId?: string): void {
+    const usage = this.getProvenance(lessonId)?.usedBy.find(item => item.runId === runId);
+    if (!usage || usage.status) return;
+    usage.status = status;
+    usage.probablyFollowed = probablyFollowed;
+    if (status === 'completed' && provenOutcomeId) usage.provenOutcomeId = provenOutcomeId;
     this.save();
   }
 

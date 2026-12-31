@@ -11,10 +11,12 @@
  * Provides fine-grained control over what the AI agent can do.
  */
 
-import * as fs from 'fs';
-import * as path from 'path';
 import { EventEmitter } from 'events';
+import * as path from 'path';
 import { logger } from "../utils/logger.js";
+import { readPolicy } from './project-file.js';
+
+const PROJECT_FILE = '.codebuddy/permissions.json';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 // ============================================================================
@@ -204,7 +206,7 @@ export class PermissionManager extends EventEmitter {
 
   constructor(configPath?: string) {
     super();
-    this.configPath = configPath || '.codebuddy/permissions.json';
+    this.configPath = configPath || PROJECT_FILE;
     this.config = this.loadConfig();
   }
 
@@ -213,13 +215,12 @@ export class PermissionManager extends EventEmitter {
    */
   private loadConfig(): PermissionConfig {
     try {
-      if (fs.existsSync(this.configPath)) {
-        const content = fs.readFileSync(this.configPath, 'utf-8');
-        const loaded = JSON.parse(content);
-        return this.mergeWithDefaults(loaded);
-      }
+      const content = readPolicy(this.configPath, 'permissions.json');
+      if (content === undefined) return this.mergeWithDefaults({});
+      const loaded = JSON.parse(content);
+      return this.mergeWithDefaults(loaded);
     } catch (error) {
-      logger.error(`Error loading permission config: ${error}`);
+      logger.warn(`Failed to load permission config: ${error instanceof Error ? error.message : String(error)}`);
     }
     // Return a deep copy of defaults to prevent mutation of the original
     return this.mergeWithDefaults({});

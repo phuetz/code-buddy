@@ -24,7 +24,6 @@ affichage de la liste des sessions récentes.
 
 Attendu : Affichage de la liste des sessions recentes et de leur historique
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/sessions/terminal.txt)
 
 ## Invocation prévue
 

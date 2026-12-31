@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * SecretRef — Resolve secret references in config values.
  *
@@ -18,6 +19,7 @@
  * recursively through nested objects/arrays.
  */
 
+import { rememberRuntimeSecret } from '../security/runtime-secrets.js';
 import * as fs from 'fs/promises';
 import { execSync, execFileSync } from 'child_process';
 import { logger } from '../utils/logger.js';
@@ -47,6 +49,7 @@ export function getSecretSourceIds(): string[] {
 
 /** Resolve a 1Password `op://` reference through the official CLI. */
 async function resolveOnePassword(ref: string): Promise<string | null> {
+  if (importedHostRefusal()) return null;
   const uri = ref.startsWith('op://') ? ref : `op://${ref}`;
   try {
     // execFile (no shell) — the ref can never be interpreted as shell syntax.
@@ -55,7 +58,9 @@ async function resolveOnePassword(ref: string): Promise<string | null> {
       encoding: 'utf-8',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    return stdout.trim();
+    const value = stdout.trim();
+    rememberRuntimeSecret(value);
+    return value;
   } catch (error) {
     const notFound = (error as NodeJS.ErrnoException).code === 'ENOENT';
     logger.warn(
@@ -97,6 +102,7 @@ registerSecretSource({
 registerSecretSource({
   id: 'exec',
   async resolve(ref) {
+    if (importedHostRefusal()) return null;
     try {
       const stdout = execSync(ref, { timeout: 5000, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
       return stdout.trim();
@@ -122,7 +128,9 @@ async function resolveToken(type: string, ref: string): Promise<string | null> {
     return null;
   }
   try {
-    return (await source.resolve(ref)) ?? '';
+    const value = (await source.resolve(ref)) ?? '';
+    rememberRuntimeSecret(value);
+    return value;
   } catch {
     logger.warn(`SecretRef: source "${type}" threw while resolving`, { source: 'SecretRef' });
     return '';

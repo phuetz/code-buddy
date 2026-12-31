@@ -53,7 +53,7 @@ describe('repairToolCallPairs', () => {
     expect(result.length).toBe(3);
   });
 
-  it('should inject synthetic result for dangling tool call', () => {
+  it('describes a dangling tool call without inventing a result', () => {
     const messages: CodeBuddyMessage[] = [
       { role: 'user', content: 'Run grep' },
       {
@@ -65,10 +65,7 @@ describe('repairToolCallPairs', () => {
     ];
 
     const result = repairToolCallPairs(messages);
-    expect(result.length).toBe(3);
-    expect(result[2].role).toBe('tool');
-    expect((result[2] as any).tool_call_id).toBe('tc-1');
-    expect(result[2].content).toBe('[result lost during compaction]');
+    expect(result).toEqual([messages[0], { role: 'assistant', content: '[Missing tool result: grep (tc-1)]' }]);
   });
 
   it('should handle multiple dangling tool calls', () => {
@@ -86,11 +83,10 @@ describe('repairToolCallPairs', () => {
     ];
 
     const result = repairToolCallPairs(messages);
-    expect(result.length).toBe(4); // user + assistant + 2 synthetic
-    expect(result[2].content).toBe('[result lost during compaction]');
-    expect(result[3].content).toBe('[result lost during compaction]');
-    expect((result[2] as any).tool_call_id).toBe('tc-1');
-    expect((result[3] as any).tool_call_id).toBe('tc-2');
+    expect(result).toEqual([messages[0],
+      { role: 'assistant', content: '[Missing tool result: read_file (tc-1)]' },
+      { role: 'assistant', content: '[Missing tool result: grep (tc-2)]' },
+    ]);
   });
 
   it('should patch all assistant messages with dangling tool_calls', () => {
@@ -112,9 +108,10 @@ describe('repairToolCallPairs', () => {
     ];
 
     const result = repairToolCallPairs(messages);
-    // Should inject synthetic for both dangling tool calls
-    const syntheticResults = result.filter(m => m.content === '[result lost during compaction]');
-    expect(syntheticResults.length).toBe(2);
+    expect(result).toEqual([messages[0],
+      { role: 'assistant', content: '[Missing tool result: bash (tc-old)]' }, messages[2],
+      { role: 'assistant', content: '[Missing tool result: grep (tc-new)]' },
+    ]);
   });
 
   it('should not inject if tool result exists after the assistant message', () => {
@@ -137,13 +134,11 @@ describe('repairToolCallPairs', () => {
     ];
 
     const result = repairToolCallPairs(messages);
-    expect(result.length).toBe(4); // user + assistant + result + 1 synthetic
-    const synthetic = result.find(m => m.content === '[result lost during compaction]');
-    expect(synthetic).toBeDefined();
-    expect((synthetic as any).tool_call_id).toBe('tc-2');
+    expect(result).toEqual([messages[0], { ...messages[1], tool_calls: messages[1]!.tool_calls!.slice(0, 1) },
+      messages[2], { role: 'assistant', content: '[Missing tool result: grep (tc-2)]' }]);
   });
 
-  it('should return a new array with synthetic results appended', () => {
+  it('returns a new array and keeps evidence of the missing call', () => {
     const messages: CodeBuddyMessage[] = [
       { role: 'user', content: 'Do' },
       {
@@ -157,9 +152,9 @@ describe('repairToolCallPairs', () => {
     const result = repairToolCallPairs(messages);
     // Original array should NOT be mutated
     expect(messages.length).toBe(originalLength);
-    // Result should have the synthetic result
-    expect(result.length).toBe(originalLength + 1);
-    expect(result[result.length - 1].content).toBe('[result lost during compaction]');
+    expect(result).not.toBe(messages);
+    expect(result).toEqual([messages[0], { role: 'assistant', content: '[Missing tool result: bash (tc-1)]' }]);
+    expect(messages[1]!.tool_calls).toHaveLength(1);
   });
 
   it('should skip assistant messages without tool_calls', () => {

@@ -82,11 +82,18 @@ export function loadOrCreateVapidKeys(env: NodeJS.ProcessEnv = process.env): Vap
           typeof (value as VapidKeys).privateKey === 'string',
       ),
   });
-  if (stored?.publicKey && stored.privateKey) return stored;
+  // A DER pair written by an earlier version is refused by browsers and web-push.
+  if (stored?.privateKey && Buffer.from(stored.publicKey, 'base64url').length === 65) return stored;
   const pair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  // Web Push wants the raw P-256 point (0x04 || x || y) and the 32-byte scalar.
+  const jwk = pair.privateKey.export({ format: 'jwk' });
   const keys: VapidKeys = {
-    publicKey: pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
-    privateKey: pair.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64url'),
+    publicKey: Buffer.concat([
+      Buffer.from([0x04]),
+      Buffer.from(jwk.x as string, 'base64url'),
+      Buffer.from(jwk.y as string, 'base64url'),
+    ]).toString('base64url'),
+    privateKey: jwk.d as string,
   };
   writeJsonAtomicSync(file, keys, { mode: 0o600 });
   return keys;
@@ -189,7 +196,7 @@ async function defaultWebPushSend(
   vapid: VapidKeys,
 ): Promise<boolean> {
   try {
-    // Optional runtime dependency (MIT). Absent in this tree on purpose.
+    // Optional runtime dependency (MPL-2.0). Absent in some installs on purpose.
     const webpush = await import('web-push' as string) as {
       setVapidDetails: (mailto: string, pub: string, priv: string) => void;
       sendNotification: (sub: PushSubscriptionJSON, payload: string) => Promise<unknown>;

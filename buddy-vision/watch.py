@@ -3,7 +3,7 @@
 
 Owns one camera and feeds bounded semantic state machines:
   • person : person present/lost → person_entered / person_lost (absence grace)
-             backend: MediaPipe face detector, or optional YOLOv8 person detector
+             backend: MediaPipe face detector, or optional YOLOv8 / RT-DETRv2 person detector
   • drowsy : MediaPipe eyeBlink blendshape closed ≥ N s → drowsy (Vigil)
 A cheap motion gate (frame-diff) skips inference when nothing moves and emits a
 rate-limited keyframe so the brain's local VLM can refresh its scene description.
@@ -48,6 +48,8 @@ YOLO_CONF = float(os.environ.get("BUDDY_VISION_YOLO_CONF", "0.35"))
 YOLO_IOU = float(os.environ.get("BUDDY_VISION_YOLO_IOU", "0.7"))
 YOLO_DEVICE = os.environ.get("BUDDY_VISION_YOLO_DEVICE", "").strip()
 YOLO_CLASSES = os.environ.get("BUDDY_VISION_YOLO_CLASSES", "0")
+# Opt-in strict : sans cette valeur exacte, aucune sonde ni bibliothèque CUDA.
+VISION_GPU = os.environ.get("CODEBUDDY_VISION_GPU", "") == "true"
 MAX_PERSONS = min(8, max(1, int(os.environ.get("BUDDY_VISION_MAX_PERSONS", "1"))))
 TRACK_IOU = min(0.9, max(0.05, float(os.environ.get("BUDDY_VISION_TRACK_IOU", "0.2"))))
 # Spatial estimate (off with BUDDY_VISION_SPATIAL=false). The camera field of
@@ -413,6 +415,52 @@ class YoloPersonDetector:
             "detector": "yolov8",
             "model": self.model_path,
             "confidence": round(best["confidence"], 4) if best else 0.0,
+            "frameWidth": width,
+            "frameHeight": height,
+        }
+        if best:
+            evidence["box2d"] = best["box2d"]
+        return VisionSample(best is not None, None, evidence, detections)
+
+
+class RtDetrPersonDetector:
+    """RT-DETRv2 (Apache-2.0) en ONNX : présence de corps entiers, CPU ou GPU."""
+
+    def __init__(self):
+        import rtdetr
+
+        self.config = rtdetr.load_config()
+        self.model_path = self.config["modelPath"]
+        if not os.path.isfile(self.model_path):
+            print(f"[vision] modèle RT-DETR absent : {self.model_path}", file=sys.stderr)
+            print("[vision] installation : buddy-vision/setup-rtdetr.sh", file=sys.stderr)
+            sys.exit(1)
+        try:
+            self.engine = rtdetr.RtDetrOnnx(self.model_path, self.config, VISION_GPU)
+        except Exception as exc:
+            print(f"[vision] backend rtdetr inutilisable : {exc}", file=sys.stderr)
+            print("[vision] installation : buddy-vision/setup-rtdetr.sh", file=sys.stderr)
+            sys.exit(1)
+
+    def detect(self, frame) -> VisionSample:
+        import rtdetr
+
+        height, width = frame.shape[:2]
+        logits, boxes = self.engine.run(rtdetr.preprocess(frame, self.config["inputSize"]))
+        detections = []
+        for score, x1, y1, x2, y2 in rtdetr.decode(
+            logits, boxes, width, height, self.config["threshold"], self.config["personClassId"],
+        ):
+            box2d = normalized_box(x1, y1, x2, y2, width, height)
+            if box2d:
+                detections.append({"confidence": round(score, 4), "box2d": box2d})
+        detections = detections[:MAX_PERSONS]
+        best = detections[0] if detections else None
+        evidence = {
+            "detector": "rtdetr_v2",
+            "model": os.path.basename(self.model_path),
+            "device": self.engine.device,
+            "confidence": best["confidence"] if best else 0.0,
             "frameWidth": width,
             "frameHeight": height,
         }
@@ -861,16 +909,23 @@ def create_detectors(enabled: set[str]):
     backend = PERSON_BACKEND
     if backend in ("face", "mediapipe_face"):
         backend = "mediapipe"
-    if backend not in ("mediapipe", "yolo"):
-        print(f"[vision] invalid BUDDY_VISION_PERSON_BACKEND={PERSON_BACKEND}; use mediapipe or yolo", file=sys.stderr)
+    if backend not in ("mediapipe", "yolo", "rtdetr"):
+        print(f"[vision] invalid BUDDY_VISION_PERSON_BACKEND={PERSON_BACKEND}; use mediapipe, yolo or rtdetr", file=sys.stderr)
         sys.exit(1)
 
     face_detector = None
     person_detector = None
     if drowsy_enabled or (person_enabled and backend == "mediapipe"):
         face_detector = MediaPipeFaceDetector(MODEL)
+    if VISION_GPU and not (person_enabled and backend == "rtdetr"):
+        print("[vision] CODEBUDDY_VISION_GPU ne s'applique qu'à BUDDY_VISION_PERSON_BACKEND=rtdetr ; CPU conservé", file=sys.stderr)
     if person_enabled:
-        person_detector = YoloPersonDetector(resolve_yolo_model()) if backend == "yolo" else face_detector
+        if backend == "yolo":
+            person_detector = YoloPersonDetector(resolve_yolo_model())
+        elif backend == "rtdetr":
+            person_detector = RtDetrPersonDetector()
+        else:
+            person_detector = face_detector
     return backend, person_detector, face_detector
 
 

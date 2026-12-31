@@ -1,3 +1,7 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
+import { requireAuxiliaryEndpoint } from '../providers/auxiliary-llm.js';
+import { getSessionLlmRoute, type SessionLlmRoute } from '../providers/session-llm-route.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
@@ -141,19 +145,35 @@ function refuseSecretVideo(videoPath: string): void {
   if (verdict.secret) throw new Error(formatSecretRefusal(videoPath, verdict));
 }
 
-function resolveVideoAnalysisConfig(env: NodeJS.ProcessEnv): { baseUrl: string; apiKey: string; model: string } {
-  const baseUrl = (env.CODEBUDDY_VIDEO_ANALYSIS_BASE_URL
-    ?? env.OPENAI_BASE_URL
-    ?? 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
-  const apiKey = (env.CODEBUDDY_VIDEO_ANALYSIS_API_KEY ?? env.OPENAI_API_KEY ?? '').trim();
-  const model = (env.CODEBUDDY_VIDEO_ANALYSIS_MODEL
+export function resolveVideoAnalysisConfig(
+  env: NodeJS.ProcessEnv,
+  session: SessionLlmRoute | null = getSessionLlmRoute(),
+): { baseUrl: string; apiKey: string; model: string } {
+  const baseURL = env.CODEBUDDY_VIDEO_ANALYSIS_BASE_URL?.trim();
+  const apiKey = env.CODEBUDDY_VIDEO_ANALYSIS_API_KEY?.trim();
+  const chosenModel = (env.CODEBUDDY_VIDEO_ANALYSIS_MODEL
     ?? env.AUXILIARY_VIDEO_MODEL
-    ?? env.AUXILIARY_VISION_MODEL
-    ?? 'gpt-4o-mini').trim();
-  if (!apiKey && !isLocalBaseUrl(baseUrl)) {
-    throw new Error('No video analysis credentials configured. Set CODEBUDDY_VIDEO_ANALYSIS_API_KEY or OPENAI_API_KEY.');
+    ?? env.AUXILIARY_VISION_MODEL)?.trim();
+  const endpoint = requireAuxiliaryEndpoint('video_analysis', {
+    purpose: 'the video analysis',
+    settingPrefix: 'CODEBUDDY_VIDEO_ANALYSIS',
+    ownRoleOnly: true,
+    env,
+    session,
+    settings: { ...(baseURL ? { baseURL } : {}), ...(apiKey ? { apiKey } : {}), ...(chosenModel ? { model: chosenModel } : {}) },
+  });
+  // The request is an OpenAI chat completion with a video: other protocols refuse it.
+  const speaksOpenAi = (endpoint.apiMode ?? 'openai-compatible') === 'openai-compatible'
+    && endpoint.provider !== 'anthropic' && /^https?:/.test(endpoint.baseURL);
+  if (!speaksOpenAi) {
+    throw new Error(`The current provider (${endpoint.provider}) does not read videos here, so nothing was sent. Set CODEBUDDY_VIDEO_ANALYSIS_BASE_URL and CODEBUDDY_VIDEO_ANALYSIS_API_KEY.`);
   }
-  return { baseUrl, apiKey, model };
+  const useDefault = !chosenModel && !session && endpoint.provider === 'openai';
+  return {
+    baseUrl: endpoint.baseURL,
+    apiKey: endpoint.apiKey,
+    model: useDefault ? fallbackData.roleModels.videoAnalysis : endpoint.model,
+  };
 }
 
 async function postChatCompletion(
@@ -229,7 +249,7 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    return await guardedModelFetch(fetchImpl)(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timeout);
   }
@@ -251,15 +271,6 @@ function joinUrl(baseUrl: string, suffix: string): string {
   const normalizedBase = baseUrl.replace(/\/+$/, '');
   const normalizedSuffix = suffix.replace(/^\/+/, '');
   return `${normalizedBase}/${normalizedSuffix}`;
-}
-
-function isLocalBaseUrl(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname;
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1';
-  } catch {
-    return false;
-  }
 }
 
 function sanitizeId(id: string): string {

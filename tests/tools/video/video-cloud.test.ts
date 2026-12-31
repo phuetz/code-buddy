@@ -26,6 +26,17 @@ import {
   type GeminiVideoCaller,
 } from '../../../src/tools/video/cloud-understand.js';
 
+it('uses the video role for the actual Gemini request, preserving the video-specific setting', async () => {
+  const callGemini = vi.fn<GeminiVideoCaller>(async () => 'answer');
+  const env = { CODEBUDDY_DYNAMIC_MODELS: 'true', CODEBUDDY_MODEL_VIDEO: 'future-video', GEMINI_API_KEY: 'test' };
+  await understandVideoCloud('https://example.com/movie.mp4', undefined, { env, callGemini });
+  expect(callGemini.mock.calls[0]?.[0]).toMatchObject({ model: 'future-video' });
+  await understandVideoCloud('https://example.com/movie.mp4', undefined, {
+    env: { ...env, CODEBUDDY_VIDEO_CLOUD_MODEL: 'explicit-video' }, callGemini,
+  });
+  expect(callGemini.mock.calls[1]?.[0]).toMatchObject({ model: 'explicit-video' });
+});
+
 // A deterministic local transcript pipeline (no ffmpeg / no STT) for a local-file source.
 function localDeps(source: string, said = 'only speech') {
   return {

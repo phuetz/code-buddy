@@ -7,6 +7,7 @@
  */
 
 import type { ToolGroup } from './types.js';
+import { HOST_EXECUTION_POLICY } from '../../config/host-execution-policy.js';
 import { TOOL_ALIASES } from '../../tools/registry/tool-alias-map.js';
 import { TOOL_METADATA } from '../../tools/metadata.js';
 
@@ -22,6 +23,7 @@ const FLEET_SAFE_TOOL_NAMES = new Set(
  * Mapping of tool names to their groups
  */
 export const TOOL_GROUPS: Record<string, ToolGroup[]> = {
+  ...Object.fromEntries(Object.entries(HOST_EXECUTION_POLICY).map(([name, entry]) => [name, entry.groups])),
   // File System - Read
   view_file: ['group:fs', 'group:fs:read'],
   read: ['group:fs', 'group:fs:read'],
@@ -51,10 +53,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup[]> = {
   shell: ['group:runtime', 'group:runtime:shell'],
   execute: ['group:runtime', 'group:runtime:shell'],
   run_command: ['group:runtime', 'group:runtime:shell'],
-  execute_code: ['group:runtime', 'group:runtime:shell', 'group:dangerous'],
-  // Computation-only orchestrator. Every nested effect is independently sent
-  // through ToolHandler and inherits that tool's real policy groups.
-  code_exec: ['group:safe'],
+  // Host execution tools (including VM workers) use the validated JSON above.
 
   // Runtime - Process
   spawn_process: ['group:runtime', 'group:runtime:process'],
@@ -155,6 +154,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup[]> = {
   plan: ['group:safe'],
   think: ['group:safe'],
   reason: ['group:safe'],
+  terminate: ['group:safe'],
   todo_read: [],
   todo_write: [],
   spawn_parallel_agents: [],

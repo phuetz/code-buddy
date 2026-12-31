@@ -16,6 +16,11 @@
 import { Router, Request, Response } from 'express';
 import { asyncHandler } from '../middleware/index.js';
 import { logger } from '../../utils/logger.js';
+import {
+  CLOUD_TASK_ENVIRONMENT_REFUSAL,
+  hasCloudTaskEnvironment,
+  refusedCloudContextFiles,
+} from '../../cloud/cloud-task-inputs.js';
 
 // Helper to extract string param (Express params can be string | string[])
 function getStringParam(param: string | string[] | undefined): string {
@@ -67,8 +72,24 @@ export function createCloudTaskRoutes(): Router {
         return;
       }
 
+      if (contextFiles !== undefined) {
+        const refused = refusedCloudContextFiles(contextFiles);
+        if (refused.length > 0) {
+          res.status(400).json({
+            error: 'contextFiles must be files inside the workspace, and not credential files',
+            refused,
+          });
+          return;
+        }
+      }
+
       if (environment !== undefined && (typeof environment !== 'object' || Array.isArray(environment))) {
         res.status(400).json({ error: 'environment must be an object' });
+        return;
+      }
+
+      if (hasCloudTaskEnvironment(environment)) {
+        res.status(400).json({ error: CLOUD_TASK_ENVIRONMENT_REFUSAL });
         return;
       }
 
@@ -191,9 +212,10 @@ export function createCloudTaskRoutes(): Router {
       const taskId = getStringParam(req.params.id);
 
       let runner;
+      let status: string;
       try {
         runner = await getRunner();
-        await runner.getTaskStatus(taskId); // Validate task exists
+        ({ status } = await runner.getTaskStatus(taskId)); // Validate task exists
       } catch (err) {
         res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
         return;
@@ -208,14 +230,31 @@ export function createCloudTaskRoutes(): Router {
 
       let eventIndex = 0;
       let closed = false;
+      let heartbeat: NodeJS.Timeout | undefined;
+
+      // Nothing follows these events: the stream ends with them.
+      const isFinal = (event: { type: string; data?: { status?: unknown } }) =>
+        event.type === 'completed' || event.type === 'error'
+        || (event.type === 'status_change' && event.data?.status === 'cancelled');
 
       // Send existing events
       const existing = runner.getProgressEvents(taskId);
       for (const event of existing) {
-        if (closed) return;
         res.write(`data: ${JSON.stringify(event)}\n\n`);
         eventIndex++;
       }
+
+      if (existing.some(isFinal) || ['completed', 'failed', 'cancelled'].includes(status)) {
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
+      const release = () => {
+        closed = true;
+        clearInterval(heartbeat);
+        runner.removeListener('progress', onProgress);
+      };
 
       // Listen for new events
       const onProgress = (event: { taskId: string }) => {
@@ -227,11 +266,10 @@ export function createCloudTaskRoutes(): Router {
           res.write(`data: ${JSON.stringify(evt)}\n\n`);
           eventIndex++;
 
-          // Close stream when task completes
-          if (evt.type === 'completed') {
+          if (isFinal(evt)) {
             res.write('data: [DONE]\n\n');
             res.end();
-            closed = true;
+            release();
           }
         }
       };
@@ -239,20 +277,12 @@ export function createCloudTaskRoutes(): Router {
       runner.on('progress', onProgress);
 
       // Heartbeat to keep connection alive
-      const heartbeat = setInterval(() => {
-        if (closed) {
-          clearInterval(heartbeat);
-          return;
-        }
+      heartbeat = setInterval(() => {
         res.write(': heartbeat\n\n');
       }, 15000);
 
       // Cleanup on client disconnect
-      req.on('close', () => {
-        closed = true;
-        clearInterval(heartbeat);
-        runner.removeListener('progress', onProgress);
-      });
+      req.on('close', release);
     }),
   );
 

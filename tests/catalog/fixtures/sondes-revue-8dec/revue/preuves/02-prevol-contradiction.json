@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-identity",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.100012+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/02-prevol-contradiction.txt",
+  "sourceDigest": "cf23931a351717d424c3555a2713f569492f69781f8f520e340757c2dd15e7fa",
+  "summary": "Prévol : le scénario n’a pas pu être exécuté. « dépendance absente ».",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "e07f380e48348e7f1fef4667bccee066e57c8cb37fd4eeb30ec181afac8ddebe",
+  "observed": [
+    "dépendance absente"
+  ]
+}

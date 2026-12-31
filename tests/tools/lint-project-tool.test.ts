@@ -34,19 +34,22 @@ describe('LintProjectTool', () => {
     const binDir = path.join(root, 'node_modules', '.bin');
     await fs.mkdir(binDir, { recursive: true });
     await fs.writeFile(path.join(root, 'bad.ts'), 'const x = 1\n');
-    const fakeEslint = `console.log(JSON.stringify([{filePath: process.cwd() + '/bad.ts', errorCount: 1, warningCount: 1, messages: [{ruleId: 'semi', severity: 2, line: 1, column: 12, message: 'Missing semicolon.'}, {ruleId: 'no-unused-vars', severity: 1, line: 1, column: 7, message: 'x unused'}]}]));
-process.exit(1);
+    const fakeEslint = `require("node:fs").writeSync(1, JSON.stringify([{filePath: process.cwd() + '/bad.ts', errorCount: 1, warningCount: 1, messages: [{ruleId: 'semi', severity: 2, line: 1, column: 12, message: 'Missing semicolon.'}, {ruleId: 'no-unused-vars', severity: 1, line: 1, column: 7, message: 'x unused'}]}]));
+process.exitCode = 1;
 `;
     await writeExecutable(path.join(binDir, 'eslint'), `#!/usr/bin/env node\n${fakeEslint}`);
-    // Windows: the tool looks for the npm-style `.cmd` shim, then runs eslint's JS entry through node.
+    // The tool looks for the shim, then runs the script of the package with node.
     await fs.writeFile(path.join(binDir, 'eslint.cmd'), '@node "%~dp0..\\eslint\\bin\\eslint.js" %*\r\n');
     await fs.mkdir(path.join(root, 'node_modules', 'eslint', 'bin'), { recursive: true });
     await fs.writeFile(path.join(root, 'node_modules', 'eslint', 'bin', 'eslint.js'), fakeEslint);
+    await fs.writeFile(path.join(root, 'node_modules', 'eslint', 'package.json'), '{"bin":{"eslint":"bin/eslint.js"}}');
 
     const result = await new LintProjectTool().execute({ root, timeoutMs: 5000 });
 
     expect(result.success).toBe(false);
     const data = result.data as { errorCount: number; warningCount: number; files: Array<{ filePath: string; errors: number; warnings: number }> };
+    expect(result.output).toContain('bad.ts:1:12');
+    expect(result.output).toContain('semi');
     expect(data.errorCount).toBe(1);
     expect(data.warningCount).toBe(1);
     expect(data.files[0]).toMatchObject({ filePath: 'bad.ts', errors: 1, warnings: 1 });

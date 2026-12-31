@@ -126,13 +126,13 @@ const t = ((key: string, fallbackOrOptions?: string | Record<string, unknown>, m
       value.replaceAll(`{{${optionKey}}}`, String(optionValue)),
     template,
   );
-}) as TFunction;
+}) as unknown as TFunction;
 
 const baseTask: ScheduleTask = {
   id: 'task-1',
   title: 'Nightly fleet review',
   prompt: 'Review open sagas',
-  cwd: 'D:/CascadeProjects/grok-cli-weekend',
+  cwd: 'D:/ExampleProjects/grok-cli-weekend',
   runAt: Date.UTC(2026, 4, 16, 22, 0),
   nextRunAt: Date.UTC(2026, 4, 16, 22, 0),
   scheduleConfig: null,

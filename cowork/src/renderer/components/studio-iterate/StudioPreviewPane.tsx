@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { PreviewToolbar } from './PreviewToolbar.js';
 import type { PreviewDevice, PreviewStatus } from './iterate-model.js';
 import {
@@ -9,6 +10,7 @@ import {
   statusFromInstance,
 } from './studio-preview-model.js';
 import type { AppStudioApis } from '../studio/studio-api.js';
+import { TechnicalDetails } from '../studio/TechnicalDetails.js';
 
 interface StudioPreviewPaneProps {
   /** Studio bridge (dev-server + files). Undefined outside Electron → disabled. */
@@ -25,10 +27,13 @@ interface StudioPreviewPaneProps {
  * Never throws — every IPC failure surfaces as an error line, not a crash.
  */
 export function StudioPreviewPane({ apis, cwd, className }: StudioPreviewPaneProps) {
+  const { t } = useTranslation();
   const [status, setStatus] = useState<PreviewStatus>('idle');
   const [url, setUrl] = useState<string | undefined>(undefined);
   const [pid, setPid] = useState<number | null>(null);
   const [device, setDevice] = useState<PreviewDevice>('desktop');
+  // Diagnostic d'origine du moteur (jamais traduit, replié) ; '' = échec sans message. La phrase du corps
+  // est écrite au rendu, dans la langue active.
   const [error, setError] = useState<string | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,7 +75,7 @@ export function StudioPreviewPane({ apis, cwd, className }: StudioPreviewPanePro
       const res = await apis.devServer.start({ cwd, command: cmd.command, url: cmd.url });
       if (!res.ok) {
         setStatus('dead');
-        setError(res.error || 'The dev server did not start.');
+        setError(res.error || '');
         return;
       }
       setUrl(res.data.url);
@@ -140,21 +145,20 @@ export function StudioPreviewPane({ apis, cwd, className }: StudioPreviewPanePro
         ) : (
           <div className="m-auto max-w-sm p-6 text-center">
             {status === 'starting' ? (
-              <p className="text-sm text-muted-foreground">Starting the dev server…</p>
+              <p className="text-sm text-muted-foreground">{t('studio.iterate.startingServer', 'Starting the dev server…')}</p>
             ) : status === 'dead' ? (
               <div className="space-y-2">
-                <p className="text-sm font-medium text-red-500">The dev server failed.</p>
-                {error ? (
-                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-background p-2 text-left text-xs text-muted-foreground">
-                    {error}
-                  </pre>
+                <p className="text-sm font-medium text-red-500">{t('studio.iterate.devServerFailed', 'The dev server failed.')}</p>
+                {error === '' ? (
+                  <p className="text-xs text-muted-foreground">{t('studio.iterate.devServerDidNotStart', 'The dev server did not start.')}</p>
                 ) : null}
+                <TechnicalDetails raw={error} testId="studio-preview-error-details" className="text-left text-xs text-muted-foreground" />
               </div>
             ) : (
               <div className="space-y-1">
-                <p className="text-sm font-medium text-foreground">Live preview</p>
+                <p className="text-sm font-medium text-foreground">{t('studio.iterate.liveTitle', 'Live preview')}</p>
                 <p className="text-xs text-muted-foreground">
-                  Start the preview to test the generated app and see your changes live.
+                  {t('studio.iterate.liveHint', 'Start the preview to test the generated app and see your changes live.')}
                 </p>
               </div>
             )}

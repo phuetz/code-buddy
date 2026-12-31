@@ -2,8 +2,8 @@
  * Structured, local notes about Code Buddy's own released changes.
  *
  * Parsing uses the configured user name and package author for privacy masking.
- * The asynchronous loader only reads the project's CHANGELOG.md and maintains a cache below `.codebuddy/`, never in
- * the user's home directory. This makes the self-model useful to the CLI,
+ * The default loader reads the changelog shipped with Code Buddy, independently
+ * of the active workspace. This makes the self-model useful to the CLI,
  * Lisa, and the self-improvement loop without making any provider request.
  *
  * @module self-model/evolution-notes
@@ -12,7 +12,10 @@
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readTextAtomic, writeFileAtomic } from '../utils/atomic-write.js';
+
+export const PRODUCT_CHANGELOG_PATH = fileURLToPath(new URL('../../CHANGELOG.md', import.meta.url));
 
 export type EvolutionActivation = 'opt-in' | 'default' | 'mixed' | 'unspecified';
 
@@ -38,6 +41,7 @@ export interface EvolutionNotesQuery {
 }
 
 export interface ReadEvolutionNotesOptions {
+  /** Base for the cache when an explicit changelog is supplied. */
   workDir?: string;
   changelogPath?: string;
   cachePath?: string;
@@ -305,7 +309,7 @@ export function queryEvolutionNotes(
   const terms = subject.split(' ').filter((term) => term.length >= 2);
   const limit = Math.max(1, Math.min(50, options.limit ?? 5));
   return [...notes]
-    .filter((note) => dateValue(note.date) >= since)
+    .filter((note) => !options.since || (note.date !== null && dateValue(note.date) >= since))
     .filter((note) => {
       if (terms.length === 0) return true;
       const haystack = normalizedSubject([
@@ -370,16 +374,20 @@ function cacheIsValid(value: unknown, source: { mtimeMs: number; size: number })
   );
 }
 
-/** Read, cache, and return the project's structured evolution notes. */
+/** Read the packaged notes, or read and cache an explicit changelog for an embedder. */
 export async function readEvolutionNotes(
   options: ReadEvolutionNotesOptions = {},
 ): Promise<EvolutionNote[]> {
+  const readFile = options.readFile ?? ((filePath: string) => fs.readFile(filePath, 'utf8'));
+  if (options.changelogPath === undefined) {
+    // Product notes must not depend on a cache supplied by the open workspace.
+    return parseEvolutionNotes(await readFile(PRODUCT_CHANGELOG_PATH).catch(() => ''));
+  }
   const workDir = path.resolve(options.workDir ?? process.cwd());
-  const changelogPath = path.resolve(options.changelogPath ?? path.join(workDir, 'CHANGELOG.md'));
+  const changelogPath = path.resolve(workDir, options.changelogPath);
   const cachePath = path.resolve(
     options.cachePath ?? path.join(workDir, '.codebuddy', 'self-model', 'evolution.json'),
   );
-  const readFile = options.readFile ?? ((filePath: string) => fs.readFile(filePath, 'utf8'));
   const readCacheFile = options.readFile ?? ((filePath: string) => readTextAtomic(filePath, ''));
   const writeFile = options.writeFile ?? ((filePath: string, content: string) => writeFileAtomic(filePath, content, { mode: 0o600 }));
   const mkdir = options.mkdir ?? ((directory: string) => fs.mkdir(directory, { recursive: true }));

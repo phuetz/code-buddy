@@ -1,3 +1,4 @@
+import { previewText } from '../security/project-file.js';
 import { TOML_MODEL_DATA, TOML_DEFAULT_ACTIVE_MODEL } from './model-price-data.js';
 import { getModelPricing } from './model-pricing.js';
 /**
@@ -9,11 +10,16 @@ import { getModelPricing } from './model-pricing.js';
 
 import { readFileSync, existsSync, mkdirSync, statSync } from 'fs';
 import { homedir } from 'os';
-import { join, dirname } from 'path';
+import { join, dirname, resolve } from 'path';
+import TOML from '@iarna/toml';
 import { logger } from '../utils/logger.js';
+import { getCodeBuddyHome } from '../utils/codebuddy-home.js';
+import { isMissingConfigFile } from '../utils/config-file.js';
 import { commitValidConfigText, writeRejectedConfig, ConfigWriteRejectedError } from './config-backup.js';
 import { ownValue } from './own-lookup.js';
 import { resolveSecretRefs } from './secret-ref.js';
+import { approvedProjectSettings } from '../security/project-settings.js';
+import { isProjectConfigTrusted } from '../security/project-trust.js';
 import {
   USER_CONFIG_DELETE,
   configSegmentError,
@@ -273,16 +279,7 @@ export interface AgentDefaultsConfig {
 /**
  * Advisor tool configuration (V4.1) — second opinion from a stronger reviewer model
  */
-export interface AdvisorToolConfig {
-  /** Whether the advisor tool is enabled (default: true) */
-  enabled?: boolean;
-  /** Model to use for the advisor call (default: claude-opus-4-7) */
-  model?: string;
-  /** Environment variable name for the API key (default: ANTHROPIC_API_KEY) */
-  api_key_env?: string;
-  /** Custom base URL (optional — overrides provider default) */
-  base_url?: string;
-}
+export type AdvisorToolConfig = Partial<import('./advisor-config.js').AdvisorSettings>;
 
 /**
  * LSP AI completion configuration
@@ -632,6 +629,12 @@ export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>> & {
    */
   baseURL?: string;
   model?: string;
+  /**
+   * Provider whose environment key goes to `baseURL`, or to its own address when
+   * `baseURL` is absent. Without it, a key found on the machine is only used when
+   * `baseURL` is the address of its own service.
+   */
+  provider?: string;
 };
 
 /**
@@ -644,19 +647,21 @@ export type ProfileConfig = Partial<Omit<CodeBuddyConfig, 'profiles'>> & {
  * à la main diverge de ce qu'elle décrit ; celle-ci se corrige en même temps
  * que `CodeBuddyConfig`.
  */
-export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'model'>([
+export const PROFILE_KNOWN_KEYS = new Set<keyof CodeBuddyConfig | 'baseURL' | 'model' | 'provider'>([
   'active_model', 'providers', 'models', 'tool_config', 'middleware', 'ui',
   'agent', 'integrations', 'surface', 'model_pairs', 'llm', 'agent_defaults',
   'advisor', 'lsp', 'heartbeat', 'autonomous_fleet', 'daily_reset',
   'team_session', 'multi_agent_system', 'enterprise_modules',
-  // Les deux que ProfileConfig ajoute pour designer un fournisseur directement.
-  'baseURL', 'model',
+  // Celles que ProfileConfig ajoute pour designer un fournisseur directement.
+  'baseURL', 'model', 'provider',
 ]) as ReadonlySet<string>;
 
 /**
  * Full configuration structure
  */
 export interface CodeBuddyConfig {
+  /** Codex client version for ChatGPT catalogue discovery. */
+  codexClientVersion?: string;
   /** Active model name (key from models section) */
   active_model: string;
   /** Provider configurations */
@@ -741,10 +746,14 @@ export const DEFAULT_CONFIG: CodeBuddyConfig = {
   },
 
   models: Object.fromEntries(
-    Object.entries(TOML_MODEL_DATA).map(([alias, data]) => {
-      return [alias, { ...data,
-        get price_per_m_input() { return getModelPricing(data.model_id).inputPerMillion; },
-        get price_per_m_output() { return getModelPricing(data.model_id).outputPerMillion; },
+    Object.entries(TOML_MODEL_DATA).map(([alias, row]) => {
+      // ModelConfig.model_id is optional, so `this.model_id` is `string | undefined`
+      // and cannot be passed to getModelPricing. Read a definite string instead.
+      const readModelId = (): string => TOML_MODEL_DATA[alias]?.model_id ?? row.model_id;
+      return [alias, { ...row,
+        get model_id() { return readModelId(); },
+        get price_per_m_input() { return getModelPricing(readModelId()).inputPerMillion; },
+        get price_per_m_output() { return getModelPricing(readModelId()).outputPerMillion; },
       }];
     }),
   ),
@@ -1239,6 +1248,9 @@ export function serializeTOML(config: CodeBuddyConfig, preserved?: PreservedUser
   ];
   const rewriting = preserved?.source !== undefined;
   const source = preserved?.source;
+  if (config.codexClientVersion !== undefined) {
+    lines.push(`codexClientVersion = ${JSON.stringify(config.codexClientVersion)}`, '');
+  }
   const sourceHasActive = !!source && Object.prototype.hasOwnProperty.call(source, 'active_model');
   if (!rewriting || sourceHasActive || config.active_model !== DEFAULT_CONFIG.active_model) {
     lines.push(`active_model = "${config.active_model}"`);
@@ -1506,8 +1518,8 @@ export function resolveUserConfigFile(
 ): string {
   const explicit = env.CODEBUDDY_CONFIG?.trim();
   if (explicit) return explicit;
-  const home = env.CODEBUDDY_HOME?.trim() || homeDirectory;
-  return join(home, '.codebuddy', 'config.toml');
+  const configDir = getCodeBuddyHome(env, { fallbackHome: homeDirectory, legacyAlias: false, nested: true });
+  return join(configDir, 'config.toml');
 }
 
 function configFile(): string {
@@ -1541,13 +1553,13 @@ function readConfigFile(filePath: string): ConfigFileRead {
     isFile = statSync(filePath).isFile();
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return { kind: 'absent' };
+    if (isMissingConfigFile(filePath, error)) return { kind: 'absent' };
     return { kind: 'unreadable', error: code ?? 'stat failed' };
   }
   if (!isFile) return { kind: 'unreadable', error: 'not a file' };
   let content: string;
   try {
-    content = readFileSync(filePath, 'utf8');
+    content = previewText(filePath);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     return { kind: 'unreadable', error: code ?? 'read failed' };
@@ -1558,6 +1570,52 @@ function readConfigFile(filePath: string): ConfigFileRead {
 }
 
 export type MessagingResetConfigFailure = 'unreadable' | 'unparseable' | 'changed';
+
+const warnedTomlProblems = new Set<string>();
+
+function warnTomlProblem(filePath: string, problem: string): void {
+  const absolutePath = resolve(filePath);
+  const key = `${absolutePath}\0${problem}`;
+  if (warnedTomlProblems.has(key)) return;
+  warnedTomlProblems.add(key);
+  logger.warn(`TOML config could not be fully loaded: ${absolutePath} (${problem})`, { source: 'ConfigManager' });
+}
+
+export function readTrustedProjectToml(root: string): Record<string, unknown> | undefined {
+  return isProjectConfigTrusted(root) ? readTomlConfigLayer(join(root, PROJECT_CONFIG_FILE)).document : undefined;
+}
+
+/** Read the same lenient configuration layer for the manager and the session limits. */
+export function readTomlConfigLayer(filePath: string): {
+  document?: Record<string, unknown>;
+  failure?: Exclude<MessagingResetConfigFailure, 'changed'>;
+} {
+  const read = readConfigFile(filePath);
+  if (read.kind === 'absent') return {};
+  if (read.kind === 'unreadable') {
+    warnTomlProblem(filePath, read.error);
+    return { failure: read.kind };
+  }
+  let document: Record<string, unknown>;
+  try {
+    document = parseTOML(read.content);
+  } catch (error) {
+    warnTomlProblem(filePath, String(error));
+    return { failure: 'unparseable' };
+  }
+  if (read.kind === 'unparseable') {
+    // The full parser distinguishes invalid TOML from valid syntax the
+    // lenient reader skips. Messaging reset still refuses any skipped line.
+    try {
+      TOML.parse(read.content);
+    } catch {
+      warnTomlProblem(filePath, read.error);
+    }
+    return { document, failure: read.kind };
+  }
+  if (!read.content.trim()) warnTomlProblem(filePath, 'empty file');
+  return { document };
+}
 
 export class MessagingResetConfigError extends Error {
   readonly kind: MessagingResetConfigFailure;
@@ -1575,7 +1633,8 @@ export class MessagingResetConfigError extends Error {
  */
 function sessionResetOnDisk(): SessionResetTomlConfig | undefined {
   const merged: { session_reset?: SessionResetTomlConfig } = {};
-  for (const filePath of messagingResetConfigPaths()) {
+  const [userPath, projectPath] = messagingResetConfigPaths();
+  for (const filePath of isProjectConfigTrusted(process.cwd()) ? [userPath, projectPath] : [userPath]) {
     const read = readConfigFile(filePath);
     if (read.kind === 'absent') continue;
     if (read.kind === 'unreadable' || read.kind === 'unparseable') {
@@ -1631,6 +1690,8 @@ class ConfigManager {
   private preservedUser: PreservedUserConfig | null = null;
   /** Profils appliqués depuis le dernier chargement, dans l'ordre (CLI ou Cowork). */
   private appliedProfiles: string[] = [];
+  /** Ce que ces profils disent de la connexion. Le fichier d'un projet n'y écrit pas directement. */
+  private profileConnection: { baseURL?: string; provider?: string; model?: string } = {};
 
   constructor() {
     this.config = { ...DEFAULT_CONFIG };
@@ -1648,6 +1709,7 @@ class ConfigManager {
     this.preservedUser = null;
     // Un chargement repart des fichiers : aucun profil n'y est réappliqué.
     this.appliedProfiles = [];
+    this.profileConnection = {};
 
     this.loadFailures = [];
     for (const [label, filePath] of [
@@ -1655,25 +1717,21 @@ class ConfigManager {
       ['project', PROJECT_CONFIG_FILE],
     ] as const) {
       // Project config overrides user config.
-      const read = readConfigFile(filePath);
-      if (read.kind === 'absent') continue;
-      if (read.kind === 'unreadable') {
-        this.loadFailures.push('unreadable');
-        logger.warn(`Warning: Failed to parse ${label} config: ${read.error}`, { source: 'ConfigManager' });
-        continue;
-      }
-      // parseTOML skips the lines it cannot read; other settings keep that
-      // lenient merge, the messaging reset refuses it.
-      if (read.kind === 'unparseable') this.loadFailures.push('unparseable');
+      const { document, failure } = readTomlConfigLayer(filePath);
+      // A damaged file that would not count anyway has nothing to stop.
+      if (failure && (label === 'user' || isProjectConfigTrusted(process.cwd()))) this.loadFailures.push(failure);
+      if (!document) continue;
       try {
-        const parsed = parseTOML(read.content) as Partial<CodeBuddyConfig>;
+        const parsed = (label === 'project'
+          ? approvedProjectSettings(process.cwd(), 'config.toml', document)
+          : document) as Partial<CodeBuddyConfig>;
         if (label === 'user') {
           this.preservedUser = extractPreservedUserConfig(parsed as Record<string, unknown>);
         }
         this.mergeConfig(parsed);
       } catch (error) {
         this.loadFailures.push('unparseable');
-        logger.warn(`Warning: Failed to parse ${label} config: ${error}`, { source: 'ConfigManager' });
+        warnTomlProblem(filePath, String(error));
       }
     }
 
@@ -1701,6 +1759,9 @@ class ConfigManager {
     }
     if (avecFournisseur.model) {
       (this.config as typeof avecFournisseur).model = avecFournisseur.model;
+    }
+    if (typeof partial.codexClientVersion === 'string') {
+      this.config.codexClientVersion = partial.codexClientVersion;
     }
     if (partial.active_model) {
       this.config.active_model = partial.active_model;
@@ -1753,6 +1814,9 @@ class ConfigManager {
     }
     if (partial.llm) {
       this.config.llm = { ...this.config.llm, ...partial.llm };
+    }
+    if (partial.advisor) {
+      this.config.advisor = { ...this.config.advisor, ...partial.advisor };
     }
     if (partial.profiles) {
       this.config.profiles = { ...this.config.profiles, ...partial.profiles };
@@ -1932,7 +1996,17 @@ class ConfigManager {
     }
     this.mergeConfig(profile);
     if (!this.appliedProfiles.includes(profileName)) this.appliedProfiles.push(profileName);
+    const { baseURL, provider, model, active_model: activeModel } = profile as ProfileConfig;
+    // Une adresse et le fournisseur écrit à côté d'elle vont ensemble. `active_model` est lu par le catalogue.
+    this.profileConnection = {
+      ...(baseURL ? { baseURL } : {}), ...(provider ? { provider } : {}), ...(model && !activeModel ? { model } : {}),
+    };
     logger.debug(`Applied config profile: ${profileName}`, { source: 'ConfigManager' });
+  }
+
+  /** Adresse, fournisseur et modèle nommés par le profil en vigueur. */
+  getProfileConnection(): Readonly<{ baseURL?: string; provider?: string; model?: string }> {
+    return this.profileConnection;
   }
 
   /** Profils en vigueur. Les limites [middleware] les relisent dans les fichiers. */

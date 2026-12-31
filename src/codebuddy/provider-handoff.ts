@@ -6,7 +6,9 @@
  * a pruned tool list when the full catalogue would overflow, a resume note,
  * and a repaired tool-call transcript.
  */
+import { HANDOFF_OUTPUT_TOKENS, UNKNOWN_MODEL_LIMITS } from '../config/model-limits.js';
 import { getModelToolConfig } from '../config/model-tools.js';
+import { partitionHistory, groupStart, lastTurnStart } from '../context/turn-boundary.js';
 import { repairToolCallPairs } from '../context/transcript-repair.js';
 import { truncatePromptBlocksByPriority } from '../services/prompt-builder.js';
 import { logger } from '../utils/logger.js';
@@ -85,7 +87,7 @@ export function estimateHandoffTokens(
  */
 export function resolveFailoverContextWindow(model: string): number {
   const cfg = getModelToolConfig(model);
-  const declared = cfg.contextWindow ?? 32768;
+  const declared = cfg.contextWindow ?? UNKNOWN_MODEL_LIMITS.contextWindow;
   const hint = model.match(/ctx(\d+)k\b/i);
   if (hint?.[1]) {
     const named = Number(hint[1]) * 1024;
@@ -98,7 +100,7 @@ export function resolveFailoverContextWindow(model: string): number {
 export function failoverPromptBudgetTokens(model: string): number {
   const cfg = getModelToolConfig(model);
   const window = resolveFailoverContextWindow(model);
-  const maxOutput = cfg.maxOutputTokens ?? 2048;
+  const maxOutput = cfg.maxOutputTokens ?? HANDOFF_OUTPUT_TOKENS;
   const leftover = Math.max(256, window - maxOutput);
   return Math.floor(leftover * 0.9);
 }
@@ -222,7 +224,7 @@ async function pruneToolsForHandoff(
 export function systemPromptBudgetChars(model: string): number {
   const cfg = getModelToolConfig(model);
   const contextWindow = resolveFailoverContextWindow(model);
-  const maxOutputTokens = cfg.maxOutputTokens ?? 2048;
+  const maxOutputTokens = cfg.maxOutputTokens ?? HANDOFF_OUTPUT_TOKENS;
   const leftover = contextWindow - maxOutputTokens;
   const rawBudget = leftover > 0 ? Math.floor(leftover * 0.5) : Math.floor(contextWindow * 0.25);
   const budgetTokens = leftover > 0
@@ -260,17 +262,14 @@ function retruncateSystemPrompt(
 }
 
 function slidingWindowCompact(messages: CodeBuddyMessage[], tokenBudget: number): CodeBuddyMessage[] {
-  const system = messages.filter((message) => message.role === 'system');
-  const rest = messages.filter((message) => message.role !== 'system');
-  const kept: CodeBuddyMessage[] = [];
-  for (let i = rest.length - 1; i >= 0; i--) {
-    const candidate = rest[i];
-    if (!candidate) continue;
-    const trial = [...system, ...[candidate, ...kept]];
-    if (estimateMessageTokens(trial) > tokenBudget && kept.length > 0) break;
-    kept.unshift(candidate);
+  const { system, conversation: rest, restoreCompacted: restore } = partitionHistory(messages);
+  let start = lastTurnStart(rest);
+  while (start > 0) {
+    const previous = groupStart(rest, start - 1);
+    if (estimateMessageTokens([...system, ...rest.slice(previous)]) > tokenBudget) break;
+    start = previous;
   }
-  return [...system, ...kept];
+  return restore(rest.slice(start));
 }
 
 export function compactMessagesForModel(
@@ -278,6 +277,7 @@ export function compactMessagesForModel(
   toModel: string,
   tokenBudget?: number,
 ): CodeBuddyMessage[] {
+  messages = repairToolCallPairs(messages);
   const budget = tokenBudget ?? resolveFailoverContextWindow(toModel);
   if (estimateMessageTokens(messages) <= budget) return messages;
   return slidingWindowCompact(messages, Math.floor(budget * 0.85));
@@ -288,6 +288,7 @@ export async function compactMessagesForModelAsync(
   toModel: string,
   tokenBudget?: number,
 ): Promise<CodeBuddyMessage[]> {
+  messages = repairToolCallPairs(messages);
   const window = resolveFailoverContextWindow(toModel);
   const budget = tokenBudget ?? window;
   const estimated = estimateMessageTokens(messages);

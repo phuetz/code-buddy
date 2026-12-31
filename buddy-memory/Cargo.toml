@@ -2,10 +2,10 @@
 name = "buddy-memory"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
+license = "BUSL-1.1"
 description = "Rust engine for Code Buddy's Collective Knowledge Graph (CKG) — graph memory with bi-temporal supersede, cross-agent corroboration, and hybrid retrieval. In-tree Rust sidecar of Code Buddy (like buddy-sense); all-permissive deps."
 repository = "https://github.com/phuetz/code-buddy"
-authors = ["Patrick Huetz"]
+authors = ["Patrice Huetz"]
 
 [lib]
 name = "buddy_memory"

@@ -18,6 +18,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -45,7 +46,78 @@ export interface FlushResult {
 // ============================================================================
 
 const NO_REPLY_SENTINEL = 'NO_REPLY';
-const ACK_MAX_CHARS = 300;
+const FACT_MAX_CHARS = 120;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+const DECISION_OPEN = /^ {0,3}<decision(?:\s|>)/i;
+const DECISION_CLOSE = /<\/decision>/i;
+const HTML_BLOCK_OPEN = /^ {0,3}<(pre|script|style|textarea|code|div|table|blockquote|section|details)(?:[ \t]|>)/i;
+const FACT_LINE = /^ {0,3}<fact(?=[ \t])[ \t]+([^<>]*?)\/>[ \t]*$/;
+const FACT_ATTRIBUTE = /([a-z]+)="([^"]*)"(?:[ \t]+|$)/y;
+
+/** Separate the supported output forms before any memory store sees the reply. */
+function classifyLines(lines: string[]): Array<{ text: string; decision: boolean }> {
+  const prose: Array<{ text: string; decision: boolean }> = [];
+  let fence: string | undefined;
+  let htmlEnd: RegExp | undefined;
+  let inDecision = false;
+  for (const text of lines) {
+    if (fence) {
+      const marker = FENCE_CLOSE.exec(text)?.[1];
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (htmlEnd) {
+      if (htmlEnd.test(text)) htmlEnd = undefined;
+      continue;
+    }
+    // Keep the original first line's indentation. Inside a decision, the
+    // structured prompt allows the inner tags to be indented.
+    if (!inDecision && /^(?: {4}| {0,3}\t)/.test(text)) continue;
+    const comment = text.indexOf('<!--');
+    if (comment >= 0) {
+      if (!text.includes('-->', comment + 4)) htmlEnd = /-->/;
+      continue;
+    }
+    if (!inDecision) {
+      const html = HTML_BLOCK_OPEN.exec(text)?.[1];
+      if (html) {
+        const close = new RegExp(`</${html}[ \\t]*>`, 'i');
+        if (!close.test(text)) htmlEnd = close;
+        continue;
+      }
+      const open = FENCE_OPEN.exec(text);
+      const marker = open?.[1];
+      if (marker && !(marker[0] === '`' && open?.[2]?.includes('`'))) {
+        fence = marker;
+        continue;
+      }
+    }
+    const decision: boolean = inDecision || DECISION_OPEN.test(text);
+    inDecision = decision && !DECISION_CLOSE.test(text);
+    prose.push({ text, decision });
+  }
+  return prose;
+}
+
+function parseStructuredFact(text: string) {
+  const attributes = FACT_LINE.exec(text)?.[1]?.trimEnd();
+  if (!attributes) return null;
+  const values = new Map<string, string>();
+  const pattern = new RegExp(FACT_ATTRIBUTE);
+  while (pattern.lastIndex < attributes.length) {
+    const match = pattern.exec(attributes);
+    if (!match?.[1] || match[2] === undefined || values.has(match[1])) return null;
+    values.set(match[1], match[2].trim());
+  }
+  const subject = values.get('subject');
+  const predicate = values.get('predicate');
+  const object = values.get('object');
+  const category = values.get('category');
+  if (values.size !== 4 || !subject || !predicate || !object || !category ||
+      subject.length > 80 || /[|#]/.test(subject) || object.length > FACT_MAX_CHARS) return null;
+  return { subject, predicate, object, category };
+}
 
 const FLUSH_SYSTEM_PROMPT_BASE = `You are a memory archivist. Your ONLY job is to extract
 important, durable facts from a conversation that is about to be compressed.
@@ -70,15 +142,24 @@ export class PrecompactionFlusher {
    * Build the full flush system prompt, including decision extraction
    * instructions when the DecisionMemory module is available.
    */
-  private async buildFlushPrompt(): Promise<string> {
+  private async buildFlushPrompt(withStructuredFacts: boolean): Promise<string> {
+    let prompt = FLUSH_SYSTEM_PROMPT_BASE;
     try {
       const { getDecisionMemory } = await import('../memory/decision-memory.js');
       const decisionMemory = getDecisionMemory();
-      const enhancement = decisionMemory.getDecisionPromptEnhancement();
-      return FLUSH_SYSTEM_PROMPT_BASE + '\n\n' + enhancement;
+      prompt += '\n\n' + decisionMemory.getDecisionPromptEnhancement();
     } catch {
-      return FLUSH_SYSTEM_PROMPT_BASE;
+      // Decision extraction is optional.
     }
+    if (withStructuredFacts) {
+      const { FACT_PREDICATES, FACT_CATEGORIES } = await import('../memory/ckg-fact-reconciliation.js');
+      prompt += `\n\nOptional structured facts, one per line outside any code or HTML block:
+<fact subject="..." predicate="..." object="..." category="..."/>
+Separate the four attributes with spaces. Subject: at most 80 chars, without | or #. Object: at most ${FACT_MAX_CHARS} chars.
+Predicates: ${FACT_PREDICATES.join(', ')}.
+Categories: ${FACT_CATEGORIES.join(', ')}.`;
+    }
+    return prompt;
   }
 
   /** Run a silent flush before context compaction. */
@@ -96,7 +177,8 @@ export class PrecompactionFlusher {
     // Build a compact snapshot of the conversation to flush
     const snapshot = this.buildSnapshot(messages);
 
-    const systemPrompt = await this.buildFlushPrompt();
+    const withStructuredFacts = /^(?:1|true|yes|on)$/i.test(process.env.CODEBUDDY_FLUSH_CKG_FACTS?.trim() ?? '');
+    const systemPrompt = await this.buildFlushPrompt(withStructuredFacts);
 
     const flushMessages: FlushMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -105,39 +187,55 @@ export class PrecompactionFlusher {
 
     let response: string;
     try {
-      response = await chatFn(flushMessages);
+      let local: string | null = null;
+      if (process.env.CODEBUDDY_LOCAL_SUBTASKS === 'true') {
+        const { tryLocalSubtask } = await import('../providers/local-subtasks.js');
+        local = await tryLocalSubtask([
+          { role: 'system', content: systemPrompt + '\nRecord only facts explicitly stated in the conversation, in the user’s language. Omit unsupported decisions, alternatives and rationales. Never quote these instructions.' },
+          flushMessages[1]!,
+        ]);
+      }
+      response = local ?? await chatFn(flushMessages);
     } catch (err) {
       logger.debug('PrecompactionFlusher: LLM call failed', { err });
       return { flushed: false, factsCount: 0, writtenTo: null, suppressed: false };
     }
 
-    const trimmed = response.trim();
-
-    // Extract and persist decisions from the response (fire-and-forget)
-    this.extractAndPersistDecisions(trimmed);
-
-    // Detect NO_REPLY sentinel
-    if (
-      trimmed.startsWith(NO_REPLY_SENTINEL) &&
-      trimmed.length - NO_REPLY_SENTINEL.length <= ACK_MAX_CHARS
-    ) {
+    const lines = response.split(/\r\n|\n|\r/);
+    const first = lines.find(line => line.trim());
+    if (!first || /^ {0,3}NO_REPLY\b/.test(first)) {
       return { flushed: false, factsCount: 0, writtenTo: null, suppressed: true };
     }
 
-    // Strip NO_REPLY prefix if present with additional content
-    const content = trimmed.startsWith(NO_REPLY_SENTINEL)
-      ? trimmed.slice(NO_REPLY_SENTINEL.length).trim()
-      : trimmed;
-
-    if (!content) {
-      return { flushed: false, factsCount: 0, writtenTo: null, suppressed: true };
+    const prose = classifyLines(lines);
+    const decisions = prose.filter(line => line.decision);
+    if (decisions.length) {
+      await this.extractAndPersistDecisions(decisions.map(line => line.text).join('\n'));
     }
+    const plain = prose.filter(line => !line.decision).map(line => line.text);
+    if (withStructuredFacts) await this.persistStructuredFacts(plain);
 
-    // Save facts to MEMORY.md
-    const writtenTo = await this.saveFacts(content, workDir);
-    const factsCount = content.split('\n').filter(l => l.startsWith('-')).length;
+    const facts = plain.filter(text => /^ {0,3}[-*+][ \t]+\S/.test(text) &&
+      !/^[\s*_+-]+$/.test(text) && !/<fact\b/i.test(text) && text.trim().length <= FACT_MAX_CHARS);
+    const writtenTo = facts.length ? await this.saveFacts(facts.join('\n'), workDir) : null;
+    return { flushed: writtenTo !== null, factsCount: writtenTo ? facts.length : 0, writtenTo, suppressed: false };
+  }
 
-    return { flushed: true, factsCount, writtenTo, suppressed: false };
+  private async persistStructuredFacts(lines: string[]): Promise<void> {
+    const facts = lines.map(parseStructuredFact).filter(fact => fact !== null);
+    if (facts.length === 0) return;
+    try {
+      const { isKnownPredicate, isKnownCategory, normalizeFactPart } = await import('../memory/ckg-fact-reconciliation.js');
+      const { getCollectiveKnowledgeGraph } = await import('../memory/collective-knowledge-graph.js');
+      const graph = getCollectiveKnowledgeGraph();
+      for (const fact of facts) {
+        if (!isKnownPredicate(normalizeFactPart(fact.predicate)) ||
+            !isKnownCategory(normalizeFactPart(fact.category))) continue;
+        graph.rememberFact({ ...fact, source: 'precompaction-flush' });
+      }
+    } catch (error) {
+      logger.debug('PrecompactionFlusher: could not persist structured facts', { error });
+    }
   }
 
   /**
@@ -189,11 +287,7 @@ export class PrecompactionFlusher {
       return memoryPath;
     } catch (_err) {
       // Try global fallback
-      const globalPath = path.join(
-        process.env.HOME ?? process.env.USERPROFILE ?? '~',
-        '.codebuddy',
-        'MEMORY.md'
-      );
+      const globalPath = getCodeBuddyProfilePath('MEMORY.md');
       try {
         fs.mkdirSync(path.dirname(globalPath), { recursive: true });
         fs.appendFileSync(globalPath, block, 'utf-8');

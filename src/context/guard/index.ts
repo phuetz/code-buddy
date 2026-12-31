@@ -5,6 +5,7 @@
  * Provides token limit management with warnings and hard limits.
  */
 
+import { CONVERSATION_WINDOW } from '../../config/model-limits.js';
 import { EventEmitter } from 'events';
 
 // ============================================================================
@@ -18,7 +19,7 @@ export const CONTEXT_WINDOW_HARD_MIN_TOKENS = 16_000;
 export const CONTEXT_WINDOW_WARN_BELOW_TOKENS = 32_000;
 
 /** Default context window if not specified */
-export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128_000;
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = CONVERSATION_WINDOW;
 
 /** Safety margin for token estimation (1.2 = 20% buffer) */
 export const TOKEN_ESTIMATION_SAFETY_MARGIN = 1.2;

@@ -1,6 +1,8 @@
+import { ToolPreview, cleanPreviewValue } from './tool-preview.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
+import { assertWorkspaceFile, workspaceFileRefusal } from '../security/workspace-file-policy.js';
 
 const DEFAULT_IGNORES = new Set(['node_modules', '.git', 'dist']);
 const EXTENSION_LANGUAGES: Record<string, string> = {
@@ -25,6 +27,7 @@ export interface ProjectMapData {
   tree: string[];
   languages: Record<string, number>;
   entrypoints: string[];
+  depthLimited?: boolean;
   fileCount: number;
   directoryCount: number;
 }
@@ -59,6 +62,7 @@ async function findEntrypoints(root: string): Promise<string[]> {
   const packagePath = path.join(root, 'package.json');
   if (await exists(packagePath)) {
     try {
+      assertWorkspaceFile(packagePath, 'read', root);
       const pkg = JSON.parse(await fs.readFile(packagePath, 'utf8')) as { main?: unknown; bin?: unknown };
       if (typeof pkg.main === 'string') entrypoints.push(pkg.main);
       if (typeof pkg.bin === 'string') entrypoints.push(pkg.bin);
@@ -88,20 +92,31 @@ export class ProjectMapTool {
 
       const root = await assertSafeRoot(input.root);
       const tree: string[] = ['.'];
+      let depthLimited = false;
       const languages: Record<string, number> = {};
       let fileCount = 0;
       let directoryCount = 0;
 
       const walk = async (dir: string, depth: number, prefix: string): Promise<void> => {
-        if (depth >= maxDepth) return;
+        if (depth >= maxDepth) {
+          if (!depthLimited) {
+            const handle = await fs.opendir(dir);
+            for await (const entry of handle) {
+              if (!DEFAULT_IGNORES.has(entry.name)) { depthLimited = true; break; }
+            }
+          }
+          return;
+        }
         const entries = (await fs.readdir(dir, { withFileTypes: true }))
           .filter((entry) => !DEFAULT_IGNORES.has(entry.name))
           .sort((a, b) => a.name.localeCompare(b.name));
         for (const entry of entries) {
           const relative = path.relative(root, path.join(dir, entry.name));
           const line = `${prefix}${entry.isDirectory() ? '📁' : '📄'} ${relative}`;
-          tree.push(line);
+          const refused = workspaceFileRefusal(relative, 'read', root);
+          if (!refused) tree.push(cleanPreviewValue(line));
           if (entry.isDirectory()) {
+            if (refused) continue;
             directoryCount += 1;
             await walk(path.join(dir, entry.name), depth + 1, `${prefix}  `);
           } else if (entry.isFile()) {
@@ -113,8 +128,18 @@ export class ProjectMapTool {
       };
 
       await walk(root, 0, '');
-      const data: ProjectMapData = { root, tree, languages, entrypoints: await findEntrypoints(root), fileCount, directoryCount };
-      return { success: true, output: `Mapped ${fileCount} files and ${directoryCount} directories`, data };
+      const entrypoints = (await findEntrypoints(root)).filter(entry => !workspaceFileRefusal(entry, 'read', root));
+      const data: ProjectMapData = { root: cleanPreviewValue(root), tree, languages, entrypoints: entrypoints.map(cleanPreviewValue), fileCount, directoryCount, depthLimited };
+      const preview = new ToolPreview();
+      for (const [language, count] of Object.entries(languages)) preview.add(`${language}: ${count}`);
+      for (const entry of entrypoints) preview.add(`Entrypoint: ${entry}`);
+      for (const line of tree.slice(1, ToolPreview.maxRows + 2)) preview.add(line);
+      const output = preview.render(
+        `Mapped ${fileCount} files and ${directoryCount} directories (depth ${maxDepth})`,
+        'Counts cover only the mapped depth. Narrow root, increase maxDepth or use list_directory.',
+        depthLimited,
+      );
+      return { success: true, output, data };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }

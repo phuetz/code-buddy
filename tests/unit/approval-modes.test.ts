@@ -18,6 +18,7 @@ import * as path from 'path';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  lstatSync: jest.fn(),
   readFileSync: jest.fn(),
   writeFileSync: jest.fn(),
   mkdirSync: jest.fn(),
@@ -45,6 +46,10 @@ import {
   type OperationType,
   type OperationRequest,
 } from '../../src/security/approval-modes.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les fichiers d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 describe('ApprovalModeManager', () => {
   let manager: ApprovalModeManager;
@@ -52,6 +57,7 @@ describe('ApprovalModeManager', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     (fs.existsSync as jest.Mock).mockReturnValue(false);
+    (fs.lstatSync as jest.Mock).mockImplementation((file: fs.PathLike) => fs.existsSync(file) ? {} : undefined);
     manager = new ApprovalModeManager();
   });
 

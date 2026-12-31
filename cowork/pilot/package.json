@@ -15,6 +15,6 @@
     "./mcp": "./mcp-server.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.23.4"
   }
 }

@@ -263,6 +263,20 @@ describe('catalogue HTTP partie A', () => {
     expect(asObject(lessons[0], 'leçon').content).toBe('Le catalogue HTTP a enregistre cette lecon.');
   });
 
+  it('POST /api/lessons refuse un contenu qui casserait le format par 400 explicite', async () => {
+    const refused = await httpCall(ctx.baseUrl, ctx.token, 'POST', '/api/lessons', {
+      content: 'Lecon refusee <!-- commentaire -->',
+      category: 'INSIGHT',
+    });
+    expect(refused.status).toBe(400);
+    const body = asObject(parseJson(refused.text, 'refus'), 'refus');
+    expect(body.message).toContain('HTML comment markers');
+
+    const after = await httpCall(ctx.baseUrl, ctx.token, 'GET', '/api/lessons');
+    const lessons = asArray(asObject(parseJson(after.text, 'leçons'), 'leçons').lessons, 'lessons');
+    expect(lessons.some((lesson) => String(asObject(lesson, 'leçon').content).includes('refusee'))).toBe(false);
+  });
+
   it('GET /api/runs répond une liste vide', async () => {
     const refused = await httpCall(ctx.baseUrl, ctx.token, 'GET', '/api/runs', undefined, false);
     expect(refused.status).toBe(401);

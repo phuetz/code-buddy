@@ -1,23 +1,26 @@
+import { CATALOGUE_MAXIMUM } from './model-limits.js';
+import { guardedModelFetch } from '../providers/address-key.js';
 /**
  * Best-effort context discovery for inference runtimes.
  *
  * Local runtimes (Ollama, LM Studio, vLLM) expose what they actually serve;
  * hosted OpenAI-compatible gateways (OpenRouter, GMI Cloud, Together, vLLM
  * behind a domain…) publish a `context_length` in their `/v1/models`
- * catalogue. Both feed the same synchronous cache, while the cache retains
- * which source supplied the value so a hosted placeholder cannot override a
- * nominative declaration.
+ * catalogue. Both feed the same facts, keyed by address and model.
  *
  * Network I/O stays out of `getModelToolConfig()` itself: startup awaits this
- * probe once, then primes the synchronous model-config cache. Every error is a
- * cacheable `null`, so an offline workstation only pays the bounded timeout and
- * keeps the historical fallback.
+ * probe once, then primes the synchronous model-config cache. Failed probes return
+ * `null` and leave the next call free to retry.
  */
 
+import { isLocalRuntimeURL, parseRuntimeURL as normalizeRuntimeURL } from '../utils/base-url.js';
+export { isLocalRuntimeURL } from '../utils/base-url.js';
 import { logger } from '../utils/logger.js';
-import { bareModelName, cacheRuntimeModelContextWindow } from './model-tools.js';
-
-const DEFAULT_PROBE_TIMEOUT_MS = 2_000;
+import { findRuntimeProviderByBaseURL } from '../providers/provider-catalog.js';
+import { factsOfCatalogue, readCatalogueBody } from '../providers/model-discovery.js';
+import { findModelFacts, rememberContextWindow, rememberModelFacts } from './model-facts.js';
+import { bareModelName } from './model-tools.js';
+import { CLIENT_RUNTIME } from './client-runtime.js';
 
 export type LocalRuntimeKind = 'ollama' | 'lmstudio' | 'vllm' | 'catalog';
 
@@ -38,17 +41,13 @@ export interface LocalRuntimeContextProbeOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   runtimeHint?: LocalRuntimeKind;
-}
-
-interface JsonResponse {
-  ok: boolean;
-  json(): Promise<unknown>;
+  refresh?: boolean;
 }
 
 const probeCache = new Map<string, Promise<LocalRuntimeContextInfo | null>>();
 
 function positiveInteger(value: unknown): number | null {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return null;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > CATALOGUE_MAXIMUM.contextWindow) return null;
   return value;
 }
 
@@ -88,16 +87,6 @@ function collectNumericFields(
   return output;
 }
 
-function normalizeRuntimeURL(baseURL: string | undefined): URL | null {
-  const raw = baseURL?.trim();
-  if (!raw) return null;
-  try {
-    return new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
-  } catch {
-    return null;
-  }
-}
-
 function runtimeRoot(url: URL): string {
   const path = url.pathname
     .replace(/\/+$/, '')
@@ -107,53 +96,6 @@ function runtimeRoot(url: URL): string {
 
 function endpoint(root: string, path: string): string {
   return `${root}${path.startsWith('/') ? path : `/${path}`}`;
-}
-
-function isPrivateIPv4(hostname: string): boolean {
-  const parts = hostname.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-    return false;
-  }
-  const [a, b] = parts;
-  return a === 10
-    || a === 127
-    || (a === 169 && b === 254)
-    || (a === 172 && b !== undefined && b >= 16 && b <= 31)
-    || (a === 192 && b === 168)
-    || (a === 100 && b !== undefined && b >= 64 && b <= 127);
-}
-
-function configuredLocalHosts(): Set<string> {
-  const hosts = new Set<string>();
-  for (const name of [
-    'OLLAMA_HOST',
-    'LMSTUDIO_BASE_URL',
-    'LM_STUDIO_BASE_URL',
-    'CODEBUDDY_LMSTUDIO_BASE_URL',
-    'VLLM_BASE_URL',
-  ]) {
-    const parsed = normalizeRuntimeURL(process.env[name]);
-    if (parsed) hosts.add(parsed.host.toLowerCase());
-  }
-  return hosts;
-}
-
-/** Limit probing to loopback/LAN/Tailscale hosts or explicitly configured runtimes. */
-export function isLocalRuntimeURL(baseURL: string | undefined): boolean {
-  const url = normalizeRuntimeURL(baseURL);
-  if (!url || !['http:', 'https:'].includes(url.protocol)) return false;
-  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  return configuredLocalHosts().has(url.host.toLowerCase())
-    || hostname === 'localhost'
-    || hostname.endsWith('.localhost')
-    || hostname.endsWith('.local')
-    || hostname.endsWith('.lan')
-    || !hostname.includes('.')
-    || isPrivateIPv4(hostname)
-    || hostname === '::1'
-    || hostname.startsWith('fc')
-    || hostname.startsWith('fd')
-    || hostname.startsWith('fe80:');
 }
 
 function runtimeHintFromURL(url: URL): LocalRuntimeKind | null {
@@ -181,9 +123,9 @@ async function fetchJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, { ...init, signal: controller.signal }) as JsonResponse;
+    const response = await guardedModelFetch(fetchImpl)(url, { ...init, signal: controller.signal });
     if (!response.ok) return null;
-    return await response.json();
+    return response.body ? await readCatalogueBody(response) : await response.json();
   } catch {
     return null;
   } finally {
@@ -410,7 +352,13 @@ async function probeCatalog(
   };
   let record: Record<string, unknown> | null = null;
   for (const url of catalogURLs) {
-    record = findCatalogRecord(await fetchJson(fetchImpl, url, timeoutMs, init), model);
+    const document = await fetchJson(fetchImpl, url, timeoutMs, init);
+    const facts = factsOfCatalogue(document);
+    if (facts.length > 0) {
+      const baseURL = url.replace(/\/models$/, '');
+      rememberModelFacts(findRuntimeProviderByBaseURL(baseURL)?.id ?? 'custom', baseURL, facts);
+    }
+    record = findCatalogRecord(document, model);
     if (record) break;
   }
   if (!record) return null;
@@ -434,7 +382,7 @@ export async function probeLocalRuntimeContext(
   if (!url || !options.model.trim() || !['http:', 'https:'].includes(url.protocol)) return null;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') return null;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? CLIENT_RUNTIME.defaults.runtimeContextTimeoutMs;
   const root = runtimeRoot(url);
 
   // A hosted gateway only gets the read-only catalogue GET — never the
@@ -461,6 +409,27 @@ export async function probeLocalRuntimeContext(
   return results.find((result) => result !== null) ?? null;
 }
 
+/** Vendors whose catalogue has its own address, authentication or format. */
+const DESCRIBED_BY_VENDOR = new Set(['chatgpt', 'anthropic', 'gemini']);
+
+/**
+ * What the vendor announces for this model, from its cache (60 minutes) or from one
+ * read of its own catalogue, with its own login. `null` when it says nothing.
+ */
+async function readVendorFacts(options: LocalRuntimeContextProbeOptions): Promise<LocalRuntimeContextInfo | null> {
+  const provider = findRuntimeProviderByBaseURL(options.baseURL)?.id;
+  if (!provider || !DESCRIBED_BY_VENDOR.has(provider) || !options.baseURL) return null;
+  const { refreshModels } = await import('./model-discovery-cache.js');
+  await refreshModels({
+    provider,
+    baseURL: options.baseURL,
+    ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+    timeoutMs: options.timeoutMs ?? CLIENT_RUNTIME.defaults.runtimeContextTimeoutMs,
+  });
+  const contextWindow = findModelFacts(options.model, options.baseURL)?.facts.contextWindow;
+  return contextWindow ? { runtime: 'catalog', advertisedContextWindow: contextWindow, contextWindow } : null;
+}
+
 /** Probe once per runtime/model and prime `getModelToolConfig()` on success. */
 export async function primeLocalRuntimeModelConfig(
   options: LocalRuntimeContextProbeOptions,
@@ -468,18 +437,21 @@ export async function primeLocalRuntimeModelConfig(
   const url = normalizeRuntimeURL(options.baseURL);
   if (!url || !options.model.trim()) return null;
   const cacheKey = `${url.origin}${url.pathname}|${options.model.trim().toLowerCase()}`;
-  let pending = probeCache.get(cacheKey);
+  let pending = options.refresh ? undefined : probeCache.get(cacheKey);
   if (!pending) {
-    pending = probeLocalRuntimeContext(options);
+    const vendor = findRuntimeProviderByBaseURL(options.baseURL)?.id;
+    pending = vendor && DESCRIBED_BY_VENDOR.has(vendor) && !options.fetchImpl
+      ? readVendorFacts(options)
+      : probeLocalRuntimeContext(options);
     probeCache.set(cacheKey, pending);
   }
   const info = await pending;
+  if (probeCache.get(cacheKey) !== pending) return info;
   if (info) {
-    cacheRuntimeModelContextWindow(
-      options.model,
-      info.contextWindow,
-      info.runtime === 'catalog' ? 'catalog' : 'local',
-    );
+    const baseURL = options.baseURL!;
+    if (info.runtime !== 'catalog' || !findModelFacts(options.model, baseURL)?.facts.contextWindow) {
+      rememberContextWindow(info.runtime, baseURL, options.model, info.contextWindow);
+    }
     logger.debug('Runtime context detected', {
       model: options.model,
       runtime: info.runtime,
@@ -487,6 +459,8 @@ export async function primeLocalRuntimeModelConfig(
       served: info.servedContextWindow,
       effective: info.contextWindow,
     });
+  } else if (probeCache.get(cacheKey) === pending) {
+    probeCache.delete(cacheKey);
   }
   return info;
 }

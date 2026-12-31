@@ -535,15 +535,22 @@ export class ToolHooksManager extends EventEmitter {
       return promise;
     }
 
-    return Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        setTimeout(() => {
-          this.emit('hook:timeout', 'unknown', hookId);
-          reject(new Error(`Hook ${hookId} timed out after ${this.config.hookTimeoutMs}ms`));
-        }, this.config.hookTimeoutMs);
-      }),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            this.emit('hook:timeout', 'unknown', hookId);
+            reject(new Error(`Hook ${hookId} timed out after ${this.config.hookTimeoutMs}ms`));
+          }, this.config.hookTimeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
   }
 
   /**

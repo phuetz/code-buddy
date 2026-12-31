@@ -24,7 +24,6 @@ Lister et filtrer les outils disponibles.
 
 Attendu : Liste des outils disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/tools/terminal.txt)
 
 ## Invocation prévue
 

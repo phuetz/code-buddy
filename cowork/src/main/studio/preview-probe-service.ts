@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
 /**
  * Preview probe for App Studio (main process).
  *
@@ -147,6 +148,7 @@ export async function runViteBuild(cwd: string, options: ViteBuildOptions = {}):
   try {
     return await new Promise<BuildRunResult>((resolve) => {
       const output: string[] = [];
+      assertHostLaunch();
       const child = spawn(vite, ['build', '--outDir', outDir, '--emptyOutDir', '--logLevel', 'error'], {
         cwd,
         shell: process.platform === 'win32',

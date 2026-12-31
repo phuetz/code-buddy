@@ -197,9 +197,17 @@ function applyRateLimit(
  * Create rate limiting middleware with route-based configuration
  */
 export function createRateLimitMiddleware(config: ServerConfig) {
+  const configured = {
+    maxRequests: Number.isFinite(config.rateLimitMax) && config.rateLimitMax > 0
+      ? config.rateLimitMax : DEFAULT_ROUTE_LIMITS['/api/']!.maxRequests,
+    windowMs: Number.isFinite(config.rateLimitWindow) && config.rateLimitWindow > 0
+      ? config.rateLimitWindow : DEFAULT_ROUTE_LIMITS['/api/']!.windowMs,
+  };
   // Merge default route limits with any custom configuration
   const routeLimits: Record<string, RateLimitOptions> = {
     ...DEFAULT_ROUTE_LIMITS,
+    '/api/': { ...DEFAULT_ROUTE_LIMITS['/api/']!, ...configured },
+    '/v1/': { ...DEFAULT_ROUTE_LIMITS['/v1/']!, ...configured },
     ...(config.routeRateLimits || {}),
   };
 
@@ -214,8 +222,7 @@ export function createRateLimitMiddleware(config: ServerConfig) {
 
     // Use route-specific limits or fall back to global config
     const options: RateLimitOptions = routeConfig || {
-      maxRequests: config.rateLimitMax,
-      windowMs: config.rateLimitWindow,
+      ...configured,
       keyPrefix: 'global',
     };
 

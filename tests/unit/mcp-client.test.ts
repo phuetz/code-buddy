@@ -19,6 +19,7 @@ jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
   readFileSync: jest.fn(),
+  readdirSync: jest.fn(() => []), // No imported skills in the fixture profile.
   writeFileSync: jest.fn(),
   mkdirSync: jest.fn(),
 };
@@ -311,6 +312,13 @@ describe('MCPClient', () => {
       args: ['mcp-server.js'],
       env: { DEBUG: 'true' },
     };
+
+    it('refuses to start a server when the skill inventory is unreadable', async () => {
+      vi.mocked(fs.readdirSync).mockImplementationOnce(() => { throw new Error('unreadable'); });
+      await expect(client.connect(testConfig)).rejects.toThrow(/imported skills/);
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(client.isConnected(testConfig.name)).toBe(false);
+    });
 
     it('should spawn process with correct arguments', async () => {
       const connectPromise = client.connect(testConfig);

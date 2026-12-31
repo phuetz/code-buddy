@@ -4,9 +4,8 @@
  * must not close the prompt block, must not reach the system role as an
  * instruction, and an existing memory file with chevrons is purged on read.
  */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { buildCompanionChannelPrompt } from '../../src/channels/companion-channel-profile.js';
 import {
   buildUserText,
@@ -51,16 +50,14 @@ function fakeMemory(initial: Record<string, string> = {}): PhotoMemoryPort & {
   };
 }
 
-const QA_ROOT = path.join(process.cwd(), '_qa', 'inj', 'photo-poc');
 let albumDir = '';
 
 beforeEach(() => {
-  mkdirSync(QA_ROOT, { recursive: true });
-  albumDir = mkdtempSync(path.join(QA_ROOT, 'album-'));
+  albumDir = makeTmpDir('photo-poc-album-');
 });
 
 afterEach(() => {
-  rmSync(albumDir, { recursive: true, force: true });
+  removeTestDir(albumDir);
 });
 
 function photo(description: string): PreparedCompanionPhoto {

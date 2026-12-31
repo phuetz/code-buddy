@@ -9,6 +9,9 @@
  *
  * @module renderer/components/studio/auto-build-model
  */
+import type { BuildNote } from './build-notes.js';
+import { bodyLang, type PromptLang } from './prompt-lang.js';
+
 
 /** Hard cap on automatic fix attempts before handing control back to the user. */
 export const MAX_FIX_ATTEMPTS = 3;
@@ -49,23 +52,50 @@ export function canRetry(attempts: number): boolean {
  * Build the message handed back to the agent session when install/build/preview
  * fails, so it repairs the project files (no shell — the runner owns install).
  */
-export function buildFixPrompt(error: string, logTail: readonly string[]): string {
-  const logs = logTail.filter(Boolean).slice(-40).join('\n');
-  const parts = [
-    "The app failed to install, build, or start its dev server, so the preview can't render.",
-    error ? `\nError: ${error}` : '',
-    logs ? `\nRecent build output:\n${logs}` : '',
-    '',
-    'Diagnose and FIX the cause by editing the project files — for example a missing or ' +
+const FIX_COPY = {
+  en: {
+    lead: "The app failed to install, build, or start its dev server, so the preview can't render.",
+    error: 'Error',
+    output: 'Recent build output:',
+    instructions:
+      'Diagnose and FIX the cause by editing the project files — for example a missing or ' +
       'incorrect dependency/version in package.json, a syntax or import error, or a wrong ' +
       'dev script. Do NOT run shell commands (App Studio runs the install/build for you). ' +
       'When you are done, briefly state what you changed so the build can be retried.',
+  },
+  fr: {
+    lead: "L'application n'a pas pu installer ses dépendances, se construire ou démarrer son serveur de dev : l'aperçu ne peut pas s'afficher.",
+    error: 'Erreur',
+    output: 'Dernière sortie de construction :',
+    instructions:
+      'Diagnostique et CORRIGE la cause en éditant les fichiers du projet — par exemple une dépendance ou une version ' +
+      'absente ou incorrecte dans package.json, une erreur de syntaxe ou d’import, ou un script dev erroné. ' +
+      "N'exécute AUCUNE commande shell (App Studio lance l'installation et la construction lui-même). " +
+      'Quand tu as fini, dis brièvement ce que tu as changé pour que la construction soit relancée.',
+  },
+} as const;
+
+/**
+ * Corps de la consigne de correction après un échec d'installation/de démarrage, dans la langue de
+ * l'interface (le chinois reprend l'anglais). L'en-tête d'action (`autoFix` / `fixRequested`) est ajouté
+ * par l'appelant. `error` et `logTail` sont des diagnostics techniques : jamais traduits.
+ */
+export function buildFixPrompt(error: string, logTail: readonly string[], lang: PromptLang = 'en'): string {
+  const copy = FIX_COPY[bodyLang(lang)];
+  const logs = logTail.filter(Boolean).slice(-40).join('\n');
+  const sep = bodyLang(lang) === 'fr' ? ' : ' : ': ';
+  const parts = [
+    copy.lead,
+    error ? `\n${copy.error}${sep}${error}` : '',
+    logs ? `\n${copy.output}\n${logs}` : '',
+    '',
+    copy.instructions,
   ];
   return parts.filter((line) => line !== '').join('\n');
 }
 
-/** Human-readable status pill for the build strip during auto-fix. */
-export function autoFixNote(attempt: number | null): string | null {
+/** Status pill case for the build strip during auto-fix (rendered by `describeBuildNote`, in the active language). */
+export function autoFixNote(attempt: number | null): BuildNote | null {
   if (attempt === null) return null;
-  return `Fixing… (attempt ${attempt}/${MAX_FIX_ATTEMPTS})`;
+  return { kind: 'autoFix', attempt, max: MAX_FIX_ATTEMPTS };
 }

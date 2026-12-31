@@ -67,7 +67,7 @@ Cette cadence ne doit pas être confondue avec les 60 fps du rendu de la scène.
 Le transport recommandé reste un tunnel Tailscale/SSH vers le serveur lié à la boucle locale :
 
 ```powershell
-ssh -N -L 3055:127.0.0.1:3055 patrice@203.0.113.10
+ssh -N -L 3055:127.0.0.1:3055 user@203.0.113.10
 $env:CODEBUDDY_AVATAR_TOKEN = '<jwt-court-avatar-read-write>'
 ```
 

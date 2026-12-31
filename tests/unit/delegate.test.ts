@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 /**
  * Tests for Delegate Command
  *
@@ -16,6 +17,9 @@ import crypto from 'crypto';
 // Mock child_process
 jest.mock('child_process', () => ({
   execFile: jest.fn(),
+  // Fusion contestés-suite : withGitSafety découvre les pilotes de filtre
+  // (git config --get-regexp ^filter.) ; le statut 1 signifie « aucun pilote ».
+  execFileSync: jest.fn(() => { throw Object.assign(new Error('no filter driver'), { status: 1 }); }),
 }));
 
 // Mock crypto
@@ -43,6 +47,10 @@ function mockExec(responses: Record<string, { stdout?: string; stderr?: string; 
     optionsOrCallback: unknown,
     maybeCallback?: unknown
   ) => {
+    if (file === 'git' && Array.isArray(args)) {
+      expect(args.slice(0, GIT_SAFETY_ARGS.length)).toEqual([...GIT_SAFETY_ARGS]);
+      args = args.slice(GIT_SAFETY_ARGS.length);
+    }
     const command = [
       String(file),
       ...(Array.isArray(args) ? args.map((arg) => String(arg)) : []),
@@ -75,13 +83,17 @@ function mockExec(responses: Record<string, { stdout?: string; stderr?: string; 
 
 function execFileCalls(): Array<[string, string[]]> {
   const mock = execFile as unknown as { mock: { calls: unknown[][] } };
-  return mock.mock.calls.map((call) => [String(call[0]), Array.isArray(call[1]) ? call[1].map(String) : []]);
+  return mock.mock.calls.map((call) => {
+    const args = Array.isArray(call[1]) ? call[1].map(String) : [];
+    if (call[0] === 'git') expect(args.slice(0, GIT_SAFETY_ARGS.length)).toEqual([...GIT_SAFETY_ARGS]);
+    return [String(call[0]), call[0] === 'git' ? args.slice(GIT_SAFETY_ARGS.length) : args];
+  });
 }
 
 function expectCommand(file: string, args: string[]): void {
   expect(execFile).toHaveBeenCalledWith(
     file,
-    args,
+    file === 'git' ? [...GIT_SAFETY_ARGS, ...args] : args,
     expect.objectContaining({ windowsHide: true }),
     expect.any(Function)
   );

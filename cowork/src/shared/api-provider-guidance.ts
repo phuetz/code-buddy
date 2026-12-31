@@ -1,4 +1,5 @@
 import type { SharedCustomProtocolType, SharedProviderType } from './api-model-presets';
+import { setupExampleOf } from './model-data';
 
 export type CommonProviderSetupId =
   | 'openrouter'
@@ -51,7 +52,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'openrouter',
     recommendedProtocol: 'anthropic',
     recommendedBaseUrl: 'https://openrouter.ai/api/v1',
-    exampleModel: 'anthropic/claude-sonnet-4-6',
+    exampleModel: setupExampleOf('openrouter'),
     protocolLabel: 'OpenRouter',
     preferProviderTab: 'openrouter',
     matcher: {
@@ -66,7 +67,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'openai',
     recommendedBaseUrl: 'https://api.deepseek.com/v1',
-    exampleModel: 'deepseek-chat',
+    exampleModel: setupExampleOf('deepseek'),
     matcher: {
       hosts: ['api.deepseek.com'],
       pathPrefixes: ['/v1'],
@@ -79,7 +80,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'anthropic',
     recommendedBaseUrl: 'https://api.kimi.com/coding',
-    exampleModel: 'kimi-k2-thinking',
+    exampleModel: setupExampleOf('kimi-coding'),
     matcher: {
       hosts: ['api.kimi.com'],
       pathPrefixes: ['/coding', '/coding/v1'],
@@ -92,7 +93,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'anthropic',
     recommendedBaseUrl: 'https://open.bigmodel.cn/api/anthropic',
-    exampleModel: 'glm-5',
+    exampleModel: setupExampleOf('zai'),
     matcher: {
       hosts: ['open.bigmodel.cn'],
       pathIncludes: ['/api/anthropic'],
@@ -105,7 +106,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'ollama',
     recommendedProtocol: 'openai',
     recommendedBaseUrl: 'http://localhost:11434/v1',
-    exampleModel: 'qwen3.5:0.8b',
+    exampleModel: setupExampleOf('ollama'),
     protocolLabel: 'Ollama',
     preferProviderTab: 'ollama',
     matcher: {
@@ -121,7 +122,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'lmstudio',
     recommendedProtocol: 'openai',
     recommendedBaseUrl: 'http://localhost:1234/v1',
-    exampleModel: 'local-model',
+    exampleModel: setupExampleOf('lmstudio'),
     protocolLabel: 'LM Studio',
     preferProviderTab: 'lmstudio',
     matcher: {
@@ -137,7 +138,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'gemini',
     recommendedBaseUrl: 'https://generativelanguage.googleapis.com',
-    exampleModel: 'gemini-2.5-flash',
+    exampleModel: setupExampleOf('gemini'),
     matcher: {
       hosts: ['generativelanguage.googleapis.com'],
     },
@@ -149,7 +150,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'openai',
     recommendedBaseUrl: 'https://api.minimax.chat/v1',
-    exampleModel: 'MiniMax-M2.5',
+    exampleModel: setupExampleOf('minimax'),
     matcher: {
       hosts: ['api.minimax.chat'],
       hostContains: ['minimax'],
@@ -163,7 +164,7 @@ export const COMMON_PROVIDER_SETUPS: CommonProviderSetup[] = [
     applyProvider: 'custom',
     recommendedProtocol: 'openai',
     recommendedBaseUrl: 'https://your-provider.example/v1',
-    exampleModel: 'deepseek-chat',
+    exampleModel: setupExampleOf('deepseek'),
   },
 ];
 

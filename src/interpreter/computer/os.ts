@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Computer OS Module
  *
@@ -6,12 +7,18 @@
  * Inspired by Open Interpreter's computer.os capabilities.
  */
 
-import { exec, execSync, spawn } from 'child_process';
+import { exec, execFile, execSync, spawn } from 'child_process';
 import { promisify } from 'util';
 import * as os from 'os';
 import * as path from 'path';
+import { powershellArgs } from '../../utils/windows-powershell.js';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+function appleScriptString(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
 
 // ============================================================================
 // Types
@@ -188,9 +195,10 @@ export class ComputerOS {
     switch (this.platform) {
       case 'darwin': {
         const child = spawn('pbcopy');
-        child.stdin.write(text);
-        child.stdin.end();
         await new Promise<void>((resolve, reject) => {
+          child.on('error', reject);
+          child.stdin.on('error', reject);
+          child.stdin.end(text);
           child.on('close', code => code === 0 ? resolve() : reject(new Error('pbcopy failed')));
         });
         break;
@@ -198,24 +206,27 @@ export class ComputerOS {
       case 'linux': {
         try {
           const child = spawn('xclip', ['-selection', 'clipboard']);
-          child.stdin.write(text);
-          child.stdin.end();
           await new Promise<void>((resolve, reject) => {
+            child.on('error', reject);
+            child.stdin.on('error', reject);
+            child.stdin.end(text);
             child.on('close', code => code === 0 ? resolve() : reject(new Error('xclip failed')));
           });
         } catch {
           try {
             const child = spawn('xsel', ['--clipboard', '--input']);
-            child.stdin.write(text);
-            child.stdin.end();
             await new Promise<void>((resolve, reject) => {
+              child.on('error', reject);
+              child.stdin.on('error', reject);
+              child.stdin.end(text);
               child.on('close', code => code === 0 ? resolve() : reject(new Error('xsel failed')));
             });
           } catch {
             const child = spawn('wl-copy');
-            child.stdin.write(text);
-            child.stdin.end();
             await new Promise<void>((resolve, reject) => {
+              child.on('error', reject);
+              child.stdin.on('error', reject);
+              child.stdin.end(text);
               child.on('close', code => code === 0 ? resolve() : reject(new Error('wl-copy failed')));
             });
           }
@@ -549,13 +560,15 @@ export class ComputerOS {
   async open(target: string): Promise<void> {
     switch (this.platform) {
       case 'darwin':
-        await execAsync(`open "${target}"`);
+        await execFileAsync('open', [target]);
         break;
       case 'linux':
-        await execAsync(`xdg-open "${target}"`);
+        await execFileAsync('xdg-open', [target]);
         break;
       case 'win32':
-        await execAsync(`start "" "${target}"`);
+        await execFileAsync('powershell', powershellArgs('Start-Process -FilePath $env:OPEN_TARGET'), {
+          windowsHide: true, env: { ...process.env, OPEN_TARGET: target },
+        });
         break;
       default:
         throw new Error(`Unsupported platform: ${this.platform}`);
@@ -568,7 +581,7 @@ export class ComputerOS {
   async launchApp(appName: string, args: string[] = []): Promise<void> {
     switch (this.platform) {
       case 'darwin':
-        await execAsync(`open -a "${appName}" ${args.map(a => `"${a}"`).join(' ')}`);
+        await execFileAsync('open', ['-a', appName, ...args]);
         break;
       case 'linux':
         spawn(appName, args, { detached: true, stdio: 'ignore' }).unref();
@@ -589,6 +602,7 @@ export class ComputerOS {
    * Execute a shell command
    */
   async exec(command: string, options: { timeout?: number; cwd?: string } = {}): Promise<{ stdout: string; stderr: string }> {
+    assertHostLaunch();
     return execAsync(command, {
       timeout: options.timeout || 30000,
       cwd: options.cwd || process.cwd(),
@@ -599,6 +613,7 @@ export class ComputerOS {
    * Execute a shell command synchronously
    */
   execSync(command: string, options: { cwd?: string } = {}): string {
+    assertHostLaunch();
     return execSync(command, {
       cwd: options.cwd || process.cwd(),
       encoding: 'utf-8',
@@ -625,24 +640,30 @@ export class ComputerOS {
   async notify(title: string, message: string): Promise<void> {
     switch (this.platform) {
       case 'darwin':
-        await execAsync(`osascript -e 'display notification "${message}" with title "${title}"'`);
+        await execFileAsync('osascript', [
+          '-e',
+          `display notification ${appleScriptString(message)} with title ${appleScriptString(title)}`,
+        ]);
         break;
       case 'linux':
-        await execAsync(`notify-send "${title}" "${message}"`);
+        await execFileAsync('notify-send', ['--', title, message]);
         break;
-      case 'win32':
+      case 'win32': {
         const script = `
-          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
           $template = [Windows.UI.Notifications.ToastTemplateType]::ToastText02
           $xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent($template)
           $text = $xml.GetElementsByTagName("text")
-          $text[0].AppendChild($xml.CreateTextNode("${title}"))
-          $text[1].AppendChild($xml.CreateTextNode("${message}"))
+          $text[0].AppendChild($xml.CreateTextNode($env:TOAST_TITLE)) > $null
+          $text[1].AppendChild($xml.CreateTextNode($env:TOAST_BODY)) > $null
           $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
           [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("CodeBuddy").Show($toast)
         `;
-        await execAsync(`powershell -Command "${script.replace(/\n/g, ' ')}"`);
+        await execFileAsync('powershell', powershellArgs(script), {
+          windowsHide: true, env: { ...process.env, TOAST_TITLE: title, TOAST_BODY: message },
+        });
         break;
+      }
     }
   }
 }

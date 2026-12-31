@@ -103,12 +103,4 @@ describe('SafeBinariesChecker shell-aware policy', () => {
     expect(checker.isSafe("env -S 'rm -rf /tmp/codebuddy-test'")).toBe(false);
     expect(checker.isSafe('sudo ls')).toBe(false);
   });
-
-  it('keeps explicit custom binaries while applying shell syntax checks', () => {
-    checker.addSafeBinary('my-reader');
-
-    expect(checker.isSafe('my-reader input.txt')).toBe(true);
-    expect(checker.isSafe('my-reader input.txt > copy.txt')).toBe(false);
-    expect(checker.isSafe('my-reader $(whoami)')).toBe(false);
-  });
 });

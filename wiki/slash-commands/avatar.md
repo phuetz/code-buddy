@@ -24,7 +24,6 @@ Changer les avatars de conversation.
 
 Attendu : Liste des presets d'avatars
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/avatar/terminal.txt)
 
 ## Invocation prévue
 

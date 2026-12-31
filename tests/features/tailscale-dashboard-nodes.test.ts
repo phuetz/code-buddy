@@ -29,6 +29,7 @@ const mockTransport = {
   getCapabilities: jest.fn().mockResolvedValue(['system_run']),
   execute: jest.fn().mockResolvedValue({ stdout: 'stub: executed', stderr: '', exitCode: 0 }),
   getCalendarEvents: jest.fn().mockResolvedValue([]),
+  downloadFile: jest.fn(async (_remote: string, local: string) => nodeFs.writeFileSync(local, 'capture fixture')),
 };
 
 jest.mock('../../src/nodes/transports/ssh-transport.js', () => ({
@@ -53,8 +54,8 @@ jest.mock('../../src/utils/atomic-write.js', () => ({
 // Every test runs against a private, empty profile. DeviceNodeManager resolves
 // ~/.codebuddy/devices.json when its module loads (each describe re-imports it
 // after jest.resetModules), reads it with readFileSync and saves under a lock
-// directory next to it: none of that may touch the profile of the user running
-// the tests. writeJsonAtomicSync stays mocked, so devices.json is never written.
+// directory next to it. The device tests delegate the write spy to the real
+// writer so a new read sees exactly what the manager persisted.
 let testHome = '';
 
 beforeEach(() => {
@@ -336,7 +337,8 @@ describe('DeviceNodeManager', () => {
   beforeEach(async () => {
     jest.resetModules();
     mockReadJsonAtomicSync.mockReset().mockReturnValue(null);
-    mockWriteJsonAtomicSync.mockReset();
+    const atomic = await vi.importActual<typeof import('../../src/utils/atomic-write.js')>('../../src/utils/atomic-write.js');
+    mockWriteJsonAtomicSync.mockReset().mockImplementation(atomic.writeJsonAtomicSync);
     mockTransport.execute.mockReset();
     mockTransport.execute.mockResolvedValue({ stdout: 'stub: executed', stderr: '', exitCode: 0 });
     mockTransport.getCalendarEvents.mockReset();
@@ -346,11 +348,9 @@ describe('DeviceNodeManager', () => {
     DeviceNodeManager.resetInstance();
   });
 
-  // Helper: pair device and set capabilities directly (bypasses transport auto-detect)
   async function pairWithCaps(mgr: InstanceType<typeof DeviceNodeManager>, id: string, name: string, transport: 'ssh' | 'adb' | 'local', caps: string[]) {
-    const device = await mgr.pairDevice(id, name, transport);
-    device.capabilities = caps as typeof device.capabilities;
-    return device;
+    mockTransport.getCapabilities.mockResolvedValueOnce(caps);
+    return mgr.pairDevice(id, name, transport);
   }
 
   it('should be a singleton', () => {
@@ -466,11 +466,12 @@ describe('DeviceNodeManager', () => {
 
   it('should take camera snap', async () => {
     const mgr = DeviceNodeManager.getInstance();
-    await pairWithCaps(mgr, 'cam1', 'Camera Phone', 'adb', ['camera']);
+    await pairWithCaps(mgr, 'cam1', 'Camera Device', 'ssh', ['camera']);
     const snapPath = await mgr.cameraSnap('cam1');
     expect(snapPath).not.toBeNull();
     expect(snapPath).toContain('snap-cam1-');
     expect(snapPath).toContain('.jpg');
+    expect(nodeFs.readFileSync(snapPath!, 'utf8')).toBe('capture fixture');
   });
 
   it('should return null for camera snap without capability', async () => {

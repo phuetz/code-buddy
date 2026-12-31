@@ -7,6 +7,9 @@ import {
 } from '../../src/agent/subagents';
 import { CodeBuddyClient, CodeBuddyToolCall } from '../../src/codebuddy/client';
 import { ToolResult } from '../../src/types/index';
+import { setSessionLlmRoute } from '../../src/providers/session-llm-route.js';
+
+afterEach(() => setSessionLlmRoute(null));
 
 // Mock CodeBuddyClient
 jest.mock('../../src/codebuddy/client', () => {
@@ -38,6 +41,7 @@ describe('Subagents Module', () => {
       name: 'test-agent',
       description: 'Test Description',
       systemPrompt: 'You are a test agent',
+      model: 'modele-choisi',
       maxRounds: 5,
       timeout: 1000,
     };
@@ -46,7 +50,7 @@ describe('Subagents Module', () => {
       const agent = new Subagent(apiKey, config, baseURL);
       expect(agent).toBeDefined();
       expect(agent.getConfig().name).toBe(config.name);
-      expect(CodeBuddyClient).toHaveBeenCalledWith(apiKey, 'grok-code-fast-1', baseURL);
+      expect(CodeBuddyClient).toHaveBeenCalledWith(apiKey, 'modele-choisi', baseURL, { enableFallbacks: false });
     });
 
     it('should run a task successfully without tool calls', async () => {
@@ -218,6 +222,7 @@ describe('Subagents Module', () => {
     let manager: SubagentManager;
 
     beforeEach(() => {
+      setSessionLlmRoute({ apiKey, model: 'modele-session', baseURL });
       manager = new SubagentManager(apiKey, baseURL);
     });
 
@@ -274,6 +279,7 @@ describe('Subagents Module', () => {
     let runner: ParallelSubagentRunner;
 
     beforeEach(() => {
+      setSessionLlmRoute({ apiKey, model: 'modele-session', baseURL });
       manager = new SubagentManager(apiKey, baseURL);
       runner = new ParallelSubagentRunner(manager, 2);
     });

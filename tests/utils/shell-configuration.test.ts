@@ -68,14 +68,20 @@ describe('getShellConfiguration', () => {
   });
 
   it('falls back to Windows PowerShell 5.1 when PowerShell 7 is absent', async () => {
-    resolution.resolveExecutable.mockReturnValue(undefined);
+    resolution.resolveExecutable.mockReturnValueOnce(undefined).mockReturnValueOnce('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
     const { getShellConfiguration } = await loadShellConfiguration();
 
     expect(getShellConfiguration('win32')).toEqual({
-      executable: 'powershell.exe',
+      executable: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       argsPrefix: ['-NoProfile', '-NonInteractive', '-Command'],
       shell: 'powershell',
     });
+  });
+
+  it('requires an absolute Windows shell selected by the operator or the search path', async () => {
+    process.env.ComSpec = 'pwsh.exe';
+    const { getShellConfiguration } = await loadShellConfiguration();
+    expect(() => getShellConfiguration('win32')).toThrow(/PowerShell/);
   });
 
   it('caches executable resolution per platform', async () => {

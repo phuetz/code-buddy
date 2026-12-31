@@ -22,8 +22,14 @@ const xaiState = vi.hoisted(() => ({
 
 vi.mock('../../src/utils/settings-manager.js', () => ({
   getSettingsManager: () => ({
-    loadUserSettings: () => ({ provider: settingsState.provider }),
+    // The saved model is read where a real profile has it.
+    loadUserSettings: () => ({ ...settingsState }),
+    readUserSettingsIfPresent: () => ({ ...settingsState }),
+    getProjectModel: () => undefined,
     getCurrentModel: () => settingsState.model,
+    // No key is saved on this machine.
+    getUserSetting: () => undefined,
+    getSavedBaseURL: () => 'https://api.x.ai/v1',
   }),
 }));
 

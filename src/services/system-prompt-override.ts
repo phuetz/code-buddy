@@ -89,3 +89,49 @@ export class SystemPromptOverride {
     return fs.readFileSync(filePath, 'utf-8');
   }
 }
+
+// ============================================================================
+// CLI wiring
+// ============================================================================
+
+/** The root-command options, as Commander names them. */
+export interface CliSystemPromptOptions {
+  systemPromptOverride?: string;
+  systemPromptFile?: string;
+  appendSystemPrompt?: string;
+  appendSystemPromptFile?: string;
+}
+
+/** What the agent constructor takes: a full replacement, or a runtime append. */
+export interface ResolvedCliSystemPrompt {
+  replace?: string;
+  append?: string;
+}
+
+/**
+ * Turn --system-prompt-override / --system-prompt-file / --append-system-prompt /
+ * --append-system-prompt-file into the agent's replacement or append text.
+ * Throws on a missing file or on replace and append used together, so a run
+ * never proceeds silently without the instructions it was given.
+ */
+export function resolveCliSystemPrompt(options: CliSystemPromptOptions): ResolvedCliSystemPrompt {
+  const overrideOptions: OverrideOptions = {};
+  if (options.systemPromptOverride !== undefined) overrideOptions.systemPrompt = options.systemPromptOverride;
+  if (options.systemPromptFile !== undefined) overrideOptions.systemPromptFile = options.systemPromptFile;
+  if (options.appendSystemPrompt !== undefined) overrideOptions.appendSystemPrompt = options.appendSystemPrompt;
+  if (options.appendSystemPromptFile !== undefined) overrideOptions.appendSystemPromptFile = options.appendSystemPromptFile;
+
+  const hasReplace = overrideOptions.systemPrompt !== undefined || overrideOptions.systemPromptFile !== undefined;
+  const hasAppend = overrideOptions.appendSystemPrompt !== undefined || overrideOptions.appendSystemPromptFile !== undefined;
+  if (!hasReplace && !hasAppend) return {};
+
+  const text = new SystemPromptOverride().apply('', overrideOptions).trim();
+  if (!text) return {};
+  return hasReplace ? { replace: text } : { append: text };
+}
+
+/** Join several runtime appends (strategy directives, CLI text), skipping empty ones. */
+export function joinSystemPromptAppends(...parts: Array<string | undefined>): string | undefined {
+  const kept = parts.map((part) => part?.trim()).filter((part): part is string => !!part);
+  return kept.length > 0 ? kept.join('\n\n') : undefined;
+}

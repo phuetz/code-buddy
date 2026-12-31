@@ -7,13 +7,10 @@
  * pour le coût seulement, puis la constante.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
 import { DEFAULT_SESSION_COST_USD, DEFAULT_YOLO_SESSION_COST_USD, YOLO_SESSION_COST_HARD_CAP_USD } from './session-cost-defaults.js';
 
 import { getRequestedProfile } from '../cli/requested-profile.js';
-import { getConfigManager, parseTOML, resolveProfileEntry, resolveUserConfigFile } from './toml-config.js';
+import { getConfigManager, readTomlConfigLayer, readTrustedProjectToml, resolveProfileEntry, resolveUserConfigFile } from './toml-config.js';
 
 /** Tours d'outils hors YOLO, quand rien n'est écrit. */
 export const HISTORICAL_MAX_TOOL_ROUNDS = 50;
@@ -89,16 +86,6 @@ function overlay(target: ExplicitMiddlewareLimits, table: unknown): void {
   }
 }
 
-function readDocument(file: string): Record<string, unknown> | undefined {
-  if (!existsSync(file)) return undefined;
-  try {
-    const parsed = parseTOML(readFileSync(file, 'utf8'));
-    return isRecord(parsed) ? parsed : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 function profileTable(document: Record<string, unknown> | undefined, name: string): unknown {
   // Même repli des sous-tables aplaties que ConfigManager.applyProfile.
   return resolveProfileEntry(document?.profiles, name)?.middleware;
@@ -141,9 +128,8 @@ export function loadExplicitMiddlewareLimits(
   const argv = options.argv ?? process.argv;
   const limits: ExplicitMiddlewareLimits = {};
   const userFile = allowUserFile(env) ? resolveUserConfigFile(env) : undefined;
-  const projectFile = join(cwd, '.codebuddy', 'config.toml');
-  const userDoc = userFile ? readDocument(userFile) : undefined;
-  const projectDoc = readDocument(projectFile);
+  const userDoc = userFile ? readTomlConfigLayer(userFile).document : undefined;
+  const projectDoc = readTrustedProjectToml(cwd);
   overlay(limits, userDoc?.middleware);
   overlay(limits, projectDoc?.middleware);
   for (const name of options.profiles ?? activeProfileNames(argv)) {

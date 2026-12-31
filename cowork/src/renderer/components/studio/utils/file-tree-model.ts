@@ -1,3 +1,5 @@
+import { isPathLocked } from '../iteration-prompt.js';
+
 export interface TreeNode {
   name: string;
   path: string;
@@ -6,6 +8,59 @@ export interface TreeNode {
 }
 
 const IGNORED_DIRS = new Set(['node_modules', '.git']);
+
+/** Dossiers techniques à la racine du projet (versions et verrous du Studio, état de Code Buddy). */
+const TECHNICAL_DIRS = new Set(['.codebuddy']);
+
+/**
+ * Fichiers de verrouillage des dépendances, écrits par les gestionnaires de paquets (noms en minuscules).
+ * `package.json` n'en fait pas partie : c'est une source du projet.
+ */
+const DEPENDENCY_LOCKFILES = new Set([
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+  'yarn.lock',
+  'pnpm-lock.yaml',
+  'bun.lock',
+  'bun.lockb',
+  'deno.lock',
+  'cargo.lock',
+  'poetry.lock',
+  'pipfile.lock',
+  'uv.lock',
+  'composer.lock',
+  'gemfile.lock',
+  'go.sum',
+  'flake.lock',
+  'packages.lock.json',
+  'pubspec.lock',
+  'mix.lock',
+  'podfile.lock',
+]);
+
+/** Entrée de la racine que l'arbre range dans « Fichiers techniques » (sans tenir compte des verrous). */
+export function isTechnicalEntry(node: TreeNode): boolean {
+  return node.type === 'directory' ? TECHNICAL_DIRS.has(node.name) : DEPENDENCY_LOCKFILES.has(node.name.toLowerCase());
+}
+
+/**
+ * Sépare la racine de l'arbre en entrées principales et entrées techniques (groupe repliable de
+ * l'affichage). Rien n'est retiré ni renommé : mêmes nœuds, mêmes chemins. Une entrée verrouillée par
+ * l'utilisateur, ou qui contient un chemin verrouillé, reste dans la liste principale avec son cadenas.
+ */
+export function partitionTechnical(
+  nodes: readonly TreeNode[],
+  lockedPaths: readonly string[] = [],
+): { main: TreeNode[]; technical: TreeNode[] } {
+  const main: TreeNode[] = [];
+  const technical: TreeNode[] = [];
+  for (const node of nodes) {
+    const touchesLock = isPathLocked(node.path, lockedPaths) || lockedPaths.some((lock) => isPathLocked(lock, [node.path]));
+    if (isTechnicalEntry(node) && !touchesLock) technical.push(node);
+    else main.push(node);
+  }
+  return { main, technical };
+}
 
 // Preference order for the file a bolt.new-style workbench opens on load.
 const DEFAULT_FILE_SUFFIXES = [

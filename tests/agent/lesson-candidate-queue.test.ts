@@ -122,11 +122,11 @@ describe('LessonCandidateQueue', () => {
       });
 
       const { candidate: approved, lesson } = await queue.approve(candidate.id, {
-        reviewedBy: 'Patrice',
+        reviewedBy: 'Auteur',
       });
 
       expect(approved.status).toBe('approved');
-      expect(approved.reviewedBy).toBe('Patrice');
+      expect(approved.reviewedBy).toBe('Auteur');
       expect(approved.approvedLessonId).toBe(lesson.id);
 
       // The lesson is now persisted in lessons.md and visible via the tracker.

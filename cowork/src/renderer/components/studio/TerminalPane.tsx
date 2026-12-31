@@ -3,15 +3,22 @@ import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { Trash2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
 import { navigate, pushCommand } from './terminal-input-model';
 
 export interface TerminalPaneProps {
   output: string[];
   onInput?: (line: string) => void;
   onClear?: () => void;
+  /**
+   * Faux tant que le tiroir qui le contient est replié (le terminal reste monté : son historique
+   * survit). Au passage à vrai, xterm est remis à la taille de son hôte.
+   */
+  visible?: boolean;
 }
 
-export function TerminalPane({ output, onInput, onClear }: TerminalPaneProps) {
+export function TerminalPane({ output, onInput, onClear, visible = true }: TerminalPaneProps) {
+  const { t } = useTranslation();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -84,8 +91,12 @@ export function TerminalPane({ output, onInput, onClear }: TerminalPaneProps) {
       }
     });
 
-    const resizeObserver = new ResizeObserver(() => fit.fit());
-    resizeObserver.observe(hostRef.current);
+    const host = hostRef.current;
+    // Hôte masqué (tiroir replié) : aucune mesure, sinon xterm se réduirait à deux colonnes.
+    const resizeObserver = new ResizeObserver(() => {
+      if (host.clientWidth > 0 && host.clientHeight > 0) fit.fit();
+    });
+    resizeObserver.observe(host);
     terminalRef.current = terminal;
     fitRef.current = fit;
 
@@ -97,6 +108,16 @@ export function TerminalPane({ output, onInput, onClear }: TerminalPaneProps) {
       fitRef.current = null;
     };
   }, []);
+
+  // Tiroir déplié : remise à taille après la mise en page (l'hôte vient de retrouver ses dimensions).
+  useEffect(() => {
+    if (!visible) return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      const host = hostRef.current;
+      if (host && host.clientWidth > 0 && host.clientHeight > 0) fitRef.current?.fit();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [visible]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -114,14 +135,14 @@ export function TerminalPane({ output, onInput, onClear }: TerminalPaneProps) {
   return (
     <section className="flex h-full min-h-0 flex-col overflow-hidden border border-border bg-surface">
       <header className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-muted px-3">
-        <span className="text-xs font-medium text-muted-foreground">Terminal</span>
+        <span className="text-xs font-medium text-muted-foreground">{t('studio.terminal', 'Terminal')}</span>
         {onClear && (
           <button
             type="button"
             onClick={onClear}
             className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-background hover:text-foreground"
-            title="Clear"
-            aria-label="Clear the terminal"
+            title={t('studio.terminalPane.clear', 'Clear')}
+            aria-label={t('studio.terminalPane.clearLabel', 'Clear the terminal')}
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
           </button>

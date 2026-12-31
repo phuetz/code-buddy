@@ -1,3 +1,6 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
+import { withGitSafety } from '../../utils/git-safety.js';
+import { resolveRipgrepPath } from '../../utils/ripgrep-path.js';
 /**
  * Extra Slash Command Handlers
  *
@@ -16,6 +19,7 @@ import fs from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import path from 'path';
 import { failureFlag } from '../slash-failure.js';
+import { resolveNpmLaunch } from '../../tools/local-binary-launch.js';
 
 export interface CommandHandlerResult {
   handled: boolean;
@@ -31,6 +35,42 @@ export interface CommandHandlerResult {
 
 export async function handleUndo(_args: string[]): Promise<CommandHandlerResult> {
   try {
+    // File-editing tools checkpoint into the in-process manager
+    // (tool-handler -> service container -> getCheckpointManager()); the
+    // persistent manager below is only a fallback for older checkpoints.
+    const { getCheckpointManager, describeConflictReason } = await import('../../checkpoints/checkpoint-manager.js');
+    const toolCheckpoints = getCheckpointManager();
+    const lastToolCheckpoint = toolCheckpoints.getCheckpoints().at(-1);
+    if (lastToolCheckpoint) {
+      const result = toolCheckpoints.undoLast();
+      const files = (list: string[]) => list.map((f) => `  - ${path.relative(process.cwd(), f)}`).join('\n');
+      const headerLines = [
+        'Reverting to checkpoint:',
+        `  ID: ${lastToolCheckpoint.id}`,
+        `  Description: ${lastToolCheckpoint.description}`,
+        `  Time: ${new Date(lastToolCheckpoint.timestamp).toLocaleString()}`,
+      ];
+      if (result.safetyCheckpointId) {
+        headerLines.push(`  Safety checkpoint: ${result.safetyCheckpointId}`);
+      }
+      headerLines.push('');
+      const header = headerLines.join('\n');
+      if (result.success) {
+        // undoLast consumes this checkpoint and preserves its redo snapshot.
+        const content = `${header}\nUndo successful. Files restored:\n${files(result.restored)}`;
+        return { handled: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+      }
+      if (result.conflicts && result.conflicts.length > 0) {
+        const conflictLines = result.conflicts
+          .map(c => `  - ${c.relativePath} (${describeConflictReason(c.reason)})`)
+          .join('\n');
+        const content = `${header}\nUndo rejected: conflict with external changes.\nConflicting files (preserved untouched):\n${conflictLines}`;
+        return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+      }
+      const content = `${header}\nUndo failed: ${result.errors.join(', ')}`;
+      return { handled: true, failed: true, entry: { type: 'assistant', content, timestamp: new Date() } };
+    }
+
     const { getPersistentCheckpointManager } = await import('../../checkpoints/persistent-checkpoint-manager.js');
     const checkpointManager = getPersistentCheckpointManager();
     const checkpoints = checkpointManager.getCheckpoints();
@@ -97,6 +137,7 @@ export async function handleUndo(_args: string[]): Promise<CommandHandlerResult>
     } else {
       return {
         handled: true,
+        failed: true,
         entry: {
           type: 'assistant',
           content: previewLines.join('\n') +
@@ -128,7 +169,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
 
     // Check if we're in a git repository
     try {
-      execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: 'pipe' });
+      execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree'], cwd), { cwd, stdio: 'pipe' });
     } catch {
       return {
         handled: true,
@@ -144,7 +185,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get unstaged changes
     let unstagedDiff = '';
     try {
-      unstagedDiff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      unstagedDiff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -152,7 +193,7 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get staged changes
     let stagedDiff = '';
     try {
-      stagedDiff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      stagedDiff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
     } catch {
       // Ignore errors
     }
@@ -182,8 +223,8 @@ export async function handleDiff(_args: string[]): Promise<CommandHandlerResult>
     // Get summary stats
     let statsSummary = '';
     try {
-      const shortStat = execFileSync('git', ['diff', '--stat'], { cwd, encoding: 'utf-8' });
-      const cachedStat = execFileSync('git', ['diff', '--cached', '--stat'], { cwd, encoding: 'utf-8' });
+      const shortStat = execFileSync('git', withGitSafety(['diff', '--stat'], cwd), { cwd, encoding: 'utf-8' });
+      const cachedStat = execFileSync('git', withGitSafety(['diff', '--cached', '--stat'], cwd), { cwd, encoding: 'utf-8' });
       if (shortStat.trim() || cachedStat.trim()) {
         const statsLines: string[] = [];
         if (cachedStat.trim()) statsLines.push('Staged:\n' + cachedStat.trim());
@@ -422,18 +463,24 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
   try {
     const cwd = process.cwd();
     let output = '';
+    let cut = false;
 
     // Explicit `.` path: without one, ripgrep searches stdin whenever stdin is
     // not a TTY (every non-interactive spawn), so real matches were reported as
     // "No matches" (status 1).
     const rgResult = runCommand(
-      'rg',
+      resolveRipgrepPath() ?? 'rg',
       ['--line-number', '--no-heading', '--color=never', '--max-count=20', '--', query, '.'],
       { cwd, timeoutMs: 10000 }
     );
 
     if (rgResult.success) {
       output = rgResult.output;
+    } else if (rgResult.partial) {
+      // A common word in a large repository overflows the buffer: the lines
+      // already received are valid results, not an error.
+      output = rgResult.partial;
+      cut = true;
     } else if (rgResult.status === 1) {
       return {
         handled: true,
@@ -447,12 +494,15 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
     } else {
       const gitGrepResult = runCommand(
         'git',
-        ['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'],
+        withGitSafety(['grep', '-n', '-I', '-m', '20', '-e', query, '--', '.'], cwd),
         { cwd, timeoutMs: 10000 }
       );
 
       if (gitGrepResult.success) {
         output = gitGrepResult.output;
+      } else if (gitGrepResult.partial) {
+        output = gitGrepResult.partial;
+        cut = true;
       } else if (gitGrepResult.status === 1) {
         return {
           handled: true,
@@ -489,7 +539,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
       return line;
     });
 
-    const totalLabel = lines.length > 20 ? ` (showing first 20 of ${lines.length})` : '';
+    const totalLabel = lines.length > 20 ? ` (showing first 20 of ${cut ? 'more than ' : ''}${lines.length})` : '';
 
     return {
       handled: true,
@@ -525,8 +575,15 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
 
     // Detect test framework
     let output = '';
-    const testArgs = file ? ['test', '--', file] : ['test'];
-    const result = spawnSync('npm', testArgs, {
+    const launch = resolveNpmLaunch(['test']);
+    // A filename must remain a single argv element, including on Windows.
+    if (file && launch.windowsVerbatimArguments) {
+      throw new Error('Cannot find npm-cli.js to pass the test filename without a shell.');
+    }
+    const testArgs = file ? [...launch.args, '--', file] : launch.args;
+    assertHostLaunch();
+    const result = spawnSync(launch.file, testArgs, {
+      windowsVerbatimArguments: launch.windowsVerbatimArguments,
       cwd,
       encoding: 'utf-8',
       maxBuffer: 5 * 1024 * 1024,
@@ -541,7 +598,7 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
       output += `${output ? '\n' : ''}${result.stderr}`;
     }
     if (!output && result.error) {
-      output = result.error.message;
+      throw result.error;
     }
 
     const truncated = truncateOutput(output.trim(), 5000);
@@ -576,25 +633,21 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
   try {
     const cwd = process.cwd();
     const results: string[] = [];
-    const targets = collectFixTargets(cwd);
+    const { projectFile, runProjectTool } = await import('../../security/project-tool.js');
+    const targets = collectFixTargets(cwd, projectFile);
 
     if (targets.length === 0) {
       results.push('ESLint: No changed JS/TS files found. Pass files explicitly or stage changes first.');
     } else {
       const limitedTargets = targets.slice(0, 25);
-      const eslintResult = runCommand(
-        getNpxCommand(),
-        ['eslint', '--fix', '--cache', '--', ...limitedTargets],
-        {
-          cwd,
-          timeoutMs: 15000,
-          env: { ...process.env, FORCE_COLOR: '0' },
-        }
-      );
+      const eslintResult = await runProjectTool(cwd, ['npx', 'eslint', '--fix', '--cache'], limitedTargets,
+        { timeout: 15000, env: { FORCE_COLOR: '0' } });
+      const output = [eslintResult.stdout, eslintResult.stderr, eslintResult.error ?? '']
+        .map(text => text.trim()).filter(Boolean).join('\n');
 
-      if (eslintResult.success) {
-        if (eslintResult.output) {
-          results.push('ESLint auto-fix:\n```\n' + truncateOutput(eslintResult.output, 2000) + '\n```');
+      if (eslintResult.status === 0) {
+        if (output) {
+          results.push('ESLint auto-fix:\n```\n' + truncateOutput(output, 2000) + '\n```');
         } else {
           results.push(`ESLint: Auto-fix completed for ${limitedTargets.length} file(s).`);
         }
@@ -603,8 +656,8 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
           `ESLint: Timed out after 15s while checking ${limitedTargets.length} file(s). ` +
           'Run `npm run lint:fix` for a full repository pass.'
         );
-      } else if (eslintResult.output) {
-        results.push('ESLint results:\n```\n' + truncateOutput(eslintResult.output, 2000) + '\n```');
+      } else if (output) {
+        results.push('ESLint results:\n```\n' + truncateOutput(output, 2000) + '\n```');
       } else {
         results.push('ESLint: Not available or no configuration found.');
       }
@@ -659,7 +712,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
     let diffSource = '';
 
     try {
-      diff = execFileSync('git', ['diff', '--cached'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+      diff = execFileSync('git', withGitSafety(['diff', '--cached'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
       if (diff.trim()) {
         diffSource = 'staged changes';
       }
@@ -669,7 +722,7 @@ export async function handleReview(_args: string[]): Promise<CommandHandlerResul
 
     if (!diff.trim()) {
       try {
-        diff = execFileSync('git', ['diff'], { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
+        diff = execFileSync('git', withGitSafety(['diff'], cwd), { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
         if (diff.trim()) {
           diffSource = 'unstaged changes';
         }
@@ -742,28 +795,30 @@ function createProgressBar(percent: number, width: number): string {
 interface RunCommandOptions {
   cwd: string;
   timeoutMs: number;
-  env?: NodeJS.ProcessEnv;
 }
 
 interface RunCommandResult {
   output: string;
+  stdout: string;
   status: number | null;
   success: boolean;
   timedOut: boolean;
+  /** Complete stdout lines received before the output exceeded the buffer. */
+  partial?: string;
 }
 
 function runCommand(
   command: string,
   args: string[],
-  { cwd, timeoutMs, env }: RunCommandOptions
+  { cwd, timeoutMs }: RunCommandOptions
 ): RunCommandResult {
+  assertHostLaunch();
   const result = spawnSync(command, args, {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
     maxBuffer: 5 * 1024 * 1024,
     timeout: timeoutMs,
-    env,
     windowsHide: true,
   });
 
@@ -776,27 +831,27 @@ function runCommand(
     (result.error instanceof Error &&
       'code' in result.error &&
       (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
+  const overflowed = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
+  const partial = overflowed ? stdout.slice(0, stdout.lastIndexOf('\n') + 1).trim() : '';
 
   return {
     output,
+    stdout,
     status: result.status,
     success: result.status === 0 && !result.error,
     timedOut,
+    ...(partial ? { partial } : {}),
   };
 }
 
-function getNpxCommand(): string {
-  return process.platform === 'win32' ? 'npx.cmd' : 'npx';
-}
-
-function collectFixTargets(cwd: string): string[] {
+function collectFixTargets(cwd: string, projectFile: (cwd: string, file: string) => string): string[] {
   const supportedExtensions = new Set(['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx']);
   const changedFiles = new Set<string>();
 
   const commands: Array<[string, string[]]> = [
-    ['git', ['diff', '--name-only', '--cached', '--diff-filter=ACMRTUXB']],
-    ['git', ['diff', '--name-only', '--diff-filter=ACMRTUXB']],
-    ['git', ['ls-files', '--others', '--exclude-standard']],
+    ['git', withGitSafety(['diff', '--name-only', '-z', '--cached', '--diff-filter=ACMRTUXB'], cwd)],
+    ['git', withGitSafety(['diff', '--name-only', '-z', '--diff-filter=ACMRTUXB'], cwd)],
+    ['git', withGitSafety(['ls-files', '--others', '-z', '--exclude-standard'], cwd)],
   ];
 
   for (const [command, args] of commands) {
@@ -809,22 +864,23 @@ function collectFixTargets(cwd: string): string[] {
       continue;
     }
 
-    for (const line of result.output.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) {
+    // With -z, Git neither quotes a name nor ends it with a line break.
+    for (const file of result.stdout.split('\0')) {
+      if (!file) {
         continue;
       }
 
-      const fullPath = path.resolve(cwd, trimmed);
-      if (!fs.existsSync(fullPath)) {
+      try {
+        projectFile(cwd, file);
+      } catch {
+        continue; // Missing, a folder, or a link which leaves the project.
+      }
+
+      if (!supportedExtensions.has(path.extname(file).toLowerCase())) {
         continue;
       }
 
-      if (!supportedExtensions.has(path.extname(trimmed).toLowerCase())) {
-        continue;
-      }
-
-      changedFiles.add(trimmed);
+      changedFiles.add(file);
     }
   }
 

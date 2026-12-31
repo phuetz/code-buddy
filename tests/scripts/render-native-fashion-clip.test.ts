@@ -51,7 +51,7 @@ function interpolateGraph(): ComfyWorkflowGraph {
   };
 }
 
-async function fixture(writeTemplates = true): Promise<{ root: string; options: NativeFashionRenderOptions }> {
+async function fixture(): Promise<{ root: string; options: NativeFashionRenderOptions }> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'native-fashion-render-'));
   roots.push(root);
   const workflowsDir = path.join(root, 'workflows');
@@ -59,13 +59,11 @@ async function fixture(writeTemplates = true): Promise<{ root: string; options: 
   const keyframe = path.join(root, 'approved-keyframe.png');
   await fs.mkdir(workflowsDir, { recursive: true });
   await fs.writeFile(keyframe, 'approved keyframe');
-  if (writeTemplates) {
-    await Promise.all([
-      fs.writeFile(path.join(workflowsDir, 'i2v-wan-lightx2v.json'), JSON.stringify(i2vGraph())),
-      fs.writeFile(path.join(workflowsDir, 'upscale-seedvr2.json'), JSON.stringify(upscaleGraph())),
-      fs.writeFile(path.join(workflowsDir, 'interpolate-rife.json'), JSON.stringify(interpolateGraph())),
-    ]);
-  }
+  await Promise.all([
+    fs.writeFile(path.join(workflowsDir, 'i2v-wan-lightx2v.json'), JSON.stringify(i2vGraph())),
+    fs.writeFile(path.join(workflowsDir, 'upscale-seedvr2.json'), JSON.stringify(upscaleGraph())),
+    fs.writeFile(path.join(workflowsDir, 'interpolate-rife.json'), JSON.stringify(interpolateGraph())),
+  ]);
   return {
     root,
     options: {
@@ -131,7 +129,8 @@ function fakeDependencies(calls: string[]): NativeFashionRenderDependencies {
 
 describe('native fashion clip render orchestrator', () => {
   it('fails preflight explicitly when required exported templates are missing', async () => {
-    const value = await fixture(false);
+    const value = await fixture();
+    await fs.rm(path.join(value.options.workflowsDir, 'i2v-wan-lightx2v.json'));
     await expect(renderNativeFashionClip(value.options, {
       probeComfy: async () => ({ ok: true, devices: [] }),
     })).rejects.toThrow(/Required ComfyUI API template is missing.*i2v-wan-lightx2v\.json/u);

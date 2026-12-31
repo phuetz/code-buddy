@@ -1,12 +1,14 @@
+import { withGitSafety } from '../../utils/git-safety.js';
 import * as fs from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { getRipgrepPath } from '../../utils/ripgrep-path.js';
 
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool } from '../../codebuddy/client.js';
-import { detectProviderFromEnv } from '../../utils/provider-detector.js';
+import { createAuxiliaryClient } from '../../providers/auxiliary-llm.js';
 import {
   isPathAllowedByContract,
-  resolveRepoPath,
+  resolveScopedFile,
+  resolveScopeRoots,
 } from './agentic-coding-paths.js';
 import {
   AgenticCodingEditProposal,
@@ -110,7 +112,7 @@ function buildProducerTools(allowedToolNames: Set<string>): CodeBuddyTool[] {
       type: 'function',
       function: {
         name: 'rg',
-        description: 'Run ripgrep (rg) to search for a query or regex pattern in the repository files.',
+        description: 'Run ripgrep (rg) to search for a query or regex pattern in the files allowed by the contract.',
         parameters: {
           type: 'object',
           properties: {
@@ -286,16 +288,20 @@ function toolResultToText(result: {
 
 export async function generateEditProposalWithTrace(
   dispatch: AgenticCodingEditProposalProducerDispatch,
-  customClient?: CodeBuddyClient
+  customClient?: CodeBuddyClient,
+  contractPaths?: string[],
 ): Promise<AgenticCodingGeneratedEditProposal> {
   const repo = dispatch.input.repo;
-  let allowedPaths: string[] = [];
-  try {
-    const taskContent = await fs.readFile(dispatch.input.taskFile, 'utf8');
-    const parsedTask = JSON.parse(taskContent);
-    allowedPaths = parsedTask.allowedPaths || [];
-  } catch (err) {
-    throw new Error(`Failed to read allowedPaths from taskFile: ${err instanceof Error ? err.message : String(err)}`);
+  let allowedPaths = contractPaths;
+  if (!allowedPaths) {
+    try {
+      const taskContent = await fs.readFile(dispatch.input.taskFile, 'utf8');
+      const parsedTask = JSON.parse(taskContent);
+      const scopes: unknown = parsedTask.allowedPaths;
+      allowedPaths = Array.isArray(scopes) ? scopes.filter((scope): scope is string => typeof scope === 'string') : [];
+    } catch (err) {
+      throw new Error(`Failed to read allowedPaths from taskFile: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   const maxToolRounds = dispatch.runPolicy.maxToolRounds ?? 50;
 
@@ -304,11 +310,11 @@ export async function generateEditProposalWithTrace(
   if (customClient) {
     client = customClient;
   } else {
-    const detected = detectProviderFromEnv();
-    if (!detected) {
+    const resolved = createAuxiliaryClient('edit_proposal');
+    if (!resolved) {
       throw new Error('No LLM provider configuration found in environment.');
     }
-    client = new CodeBuddyClient(detected.apiKey, detected.defaultModel, detected.baseURL);
+    client = resolved;
   }
 
   // 2. Expose only the data-only tools authorized by the dispatch artifact.
@@ -348,14 +354,9 @@ export async function generateEditProposalWithTrace(
               resultStr = `Error: Path "${filePath}" is outside the allowed contract paths: ${allowedPaths.join(', ')}`;
               toolError = resultStr;
             } else {
-              const resolved = resolveRepoPath(repo, filePath);
-              if (resolved.reason || !resolved.path) {
-                resultStr = `Error: Cannot resolve path "${filePath}": ${resolved.reason || 'Unknown error'}`;
-                toolError = resultStr;
-              } else {
-                resultStr = await fs.readFile(resolved.path, 'utf8');
-                toolSuccess = true;
-              }
+              const { real } = await resolveScopedFile(repo, filePath, allowedPaths);
+              resultStr = await fs.readFile(real, 'utf8');
+              toolSuccess = true;
             }
           } else if (toolName === 'rg') {
             const args = parseToolArguments(toolCall.function.arguments);
@@ -365,22 +366,28 @@ export async function generateEditProposalWithTrace(
               resultStr = 'Error: rg requires a non-empty string query.';
               toolError = resultStr;
             } else {
+              // Links are not followed, and only paths of the contract are searched.
+              const roots = await resolveScopeRoots(repo, allowedPaths);
               const rgArgs = [
+                '--no-config',
                 '--json',
                 '--no-require-git',
-                '--follow',
                 '--glob',
                 '!.git/**',
                 '--glob',
                 '!node_modules/**',
                 '--glob',
                 '!*.log',
+                '--regexp',
                 query,
-                '.'
+                '--',
+                ...roots,
               ];
               const rgBinary = getRipgrepPath().replace(/\.asar([\\/])/, '.asar.unpacked$1');
-              const rgProcResult = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
-                const proc = spawn(rgBinary, rgArgs, { cwd: repo });
+              // Without a path, rg would search the whole repository.
+              const rgProcResult = !roots.length ? { stdout: '', stderr: '', code: 1 }
+                : await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
+                const proc = spawn(rgBinary, rgArgs, { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
                 let stdout = '';
                 let stderr = '';
                 proc.stdout.on('data', (d) => { if (stdout.length < 2_000_000) stdout += d.toString(); });
@@ -397,6 +404,7 @@ export async function generateEditProposalWithTrace(
                     const parsed = JSON.parse(line);
                     if (parsed.type === 'match') {
                       const data = parsed.data;
+                      if (!isPathAllowedByContract(data.path.text, allowedPaths)) continue;
                       parsedResults.push({
                         file: data.path.text,
                         line: data.line_number,
@@ -420,7 +428,7 @@ export async function generateEditProposalWithTrace(
           } else if (toolName === 'git_status') {
             argsForTrace = parseToolArguments(toolCall.function.arguments);
             const gitResult = await new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve) => {
-              const proc = spawn('git', ['status', '--short', '--branch'], { cwd: repo });
+              const proc = spawn('git', withGitSafety(['status', '--short', '--branch'], repo), { cwd: repo });
               let stdout = '';
               let stderr = '';
               proc.stdout.on('data', (d) => { stdout += d.toString(); });
@@ -546,8 +554,9 @@ export async function generateEditProposalWithTrace(
 
 export async function generateEditProposal(
   dispatch: AgenticCodingEditProposalProducerDispatch,
-  customClient?: CodeBuddyClient
+  customClient?: CodeBuddyClient,
+  contractPaths?: string[],
 ): Promise<AgenticCodingEditProposal> {
-  const generated = await generateEditProposalWithTrace(dispatch, customClient);
+  const generated = await generateEditProposalWithTrace(dispatch, customClient, contractPaths);
   return generated.proposal;
 }

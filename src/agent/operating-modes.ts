@@ -11,8 +11,10 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'events';
+import { PLAN_POSTURE_TOOLS } from '../config/plan-posture-tools.js';
 import { loadAgentProfiles, mergeProfileWithMode } from './profiles/index.js';
 import type { AgentProfile } from './profiles/index.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 
 // ============================================================================
 // Types
@@ -72,8 +74,8 @@ const QUALITY_MODE: ModeConfig = {
   name: 'Quality',
   description: 'Best quality, thorough analysis, higher cost',
 
-  preferredModel: 'grok-3',
-  fallbackModel: 'grok-2-latest',
+  preferredModel: fallbackData.operatingModes.quality.preferred,
+  fallbackModel: fallbackData.operatingModes.quality.fallback,
 
   maxInputTokens: 128000,
   maxOutputTokens: 16000,
@@ -105,8 +107,8 @@ const BALANCED_MODE: ModeConfig = {
   name: 'Balanced',
   description: 'Good balance of quality, speed, and cost',
 
-  preferredModel: 'grok-2-latest',
-  fallbackModel: 'grok-2-mini',
+  preferredModel: fallbackData.operatingModes.balanced.preferred,
+  fallbackModel: fallbackData.operatingModes.balanced.fallback,
 
   maxInputTokens: 64000,
   maxOutputTokens: 8000,
@@ -138,7 +140,7 @@ const FAST_MODE: ModeConfig = {
   name: 'Fast',
   description: 'Speed optimized, lower cost, for simple tasks',
 
-  preferredModel: 'grok-2-mini',
+  preferredModel: fallbackData.operatingModes.fast.preferred,
   fallbackModel: undefined,
 
   maxInputTokens: 32000,
@@ -167,11 +169,18 @@ const FAST_MODE: ModeConfig = {
   eagerExecution: true,
 };
 
+/** Interactions that do not edit the workspace while /plan is active.
+ * submit_plan returns its approval signal in memory in this operating mode.
+ */
+export const OPERATING_PLAN_INTERACTION_TOOLS: ReadonlySet<string> = new Set([
+  'mixture_of_agents', 'ask_human', 'exit_plan_mode', 'submit_plan',
+]);
+
 const PLAN_MODE: ModeConfig = {
   ...BALANCED_MODE,
   name: 'Plan',
   description: 'Planning mode - AI explains approach without making changes',
-  allowedTools: ['view_file', 'search', 'web_search', 'web_fetch', 'mixture_of_agents'],
+  allowedTools: ['view_file', 'search', 'restore_context', 'get_todo_list', ...PLAN_POSTURE_TOOLS, ...OPERATING_PLAN_INTERACTION_TOOLS],
   systemPromptAddition: `
 CURRENT MODE: PLANNING MODE
 In this mode, you should:
@@ -181,8 +190,9 @@ In this mode, you should:
 - Describe the changes you would make
 - DO NOT execute any file modifications or bash commands
 - Use mixture_of_agents for consequential architecture, security, research, or decision plans when diverse independent review materially improves confidence
-- Only use read/search tools and mixture_of_agents to understand the codebase
-- When ready to implement, tell the user to switch to /code mode`
+- Use read/search tools and mixture_of_agents to understand the codebase
+- Use ask_human for clarification, submit_plan for approval without saving a file, or exit_plan_mode to request leaving plan mode
+- When ready to implement, tell the user to switch to code mode with /mode code`
 };
 
 const ASK_MODE: ModeConfig = {
@@ -195,7 +205,7 @@ CURRENT MODE: ASK MODE
 In this mode, you should:
 - Only answer questions based on your knowledge
 - DO NOT use any tools
-- If the user asks to make changes, tell them to switch to /code mode
+- If the user asks to make changes, tell them to switch to code mode with /mode code
 - Provide explanations, suggestions, and guidance without executing actions`
 };
 

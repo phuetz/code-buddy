@@ -76,15 +76,16 @@ describe('frame budget (auto-scaled by duration)', () => {
     expect(parsePtsTimes(stderr)).toEqual([0, 12.34, 25.6]);
   });
 
-  it('builds scene-detect and interval ffmpeg args with -vsync vfr', () => {
+  it('builds scene-detect and interval ffmpeg args with -fps_mode vfr', () => {
     const scene = buildSceneDetectArgs('/v.mp4', '/out/frame_%04d.jpg', 0.4);
-    expect(scene).toContain('-vsync');
-    expect(scene[scene.indexOf('-vsync') + 1]).toBe('vfr');
+    expect(scene).toContain('-fps_mode');
+    expect(scene[scene.indexOf('-fps_mode') + 1]).toBe('vfr');
     expect(scene.some((a) => a.includes("select='gt(scene,0.4)'"))).toBe(true);
     expect(scene.some((a) => a.includes('showinfo'))).toBe(true);
 
     const interval = buildIntervalArgs('/v.mp4', '/out/frame_%04d.jpg', '100/1200');
     expect(interval.some((a) => a.includes('fps=100/1200'))).toBe(true);
+    expect(interval.slice(-5, -3)).toEqual(['-fps_mode', 'vfr']);
   });
 });
 
@@ -568,8 +569,12 @@ describe('sampleFrames (real ffmpeg smoke)', () => {
         '-f', 'lavfi', '-i', 'testsrc=duration=6:size=160x120:rate=10',
         '-pix_fmt', 'yuv420p', clip,
       ]);
-      const frames = await sampleFrames(clip, { outDir: dir, minSceneFrames: 1 });
-      expect(frames.length).toBeGreaterThan(0);
+      const attempts: string[] = [];
+      const frames = await sampleFrames(clip, {
+        outDir: dir, minSceneFrames: 1,
+        onExtraction: (code, stderr) => attempts.push('ffmpeg exit ' + code + '\n' + stderr.slice(-2000)),
+      });
+      expect(frames.length, attempts.join('\n')).toBeGreaterThan(0);
       expect(frames.length).toBeLessThanOrEqual(30); // ≤30 s → budget 30
       for (const f of frames) {
         expect(typeof f.t).toBe('number');
@@ -579,4 +584,26 @@ describe('sampleFrames (real ffmpeg smoke)', () => {
       await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {});
     }
   }, 60_000);
+});
+
+it.each(['legacy', 'modern', 'bad input'])('selects supported ffmpeg sync options for both passes (%s)', async mode => {
+  const tried: string[] = [];
+  const spawn = ((_cmd: string, args: string[]) => {
+    const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    const modern = args.includes('-fps_mode');
+    tried.push(modern ? 'modern' : args.includes('-vsync') ? 'legacy' : 'missing');
+    setImmediate(() => {
+      const bad = mode === 'bad input';
+      const unsupported = mode === 'legacy' && modern;
+      child.stderr.emit('data', bad ? 'Invalid data found' : unsupported
+        ? "Unrecognized option 'fps_mode'.\nOption not found" : 'pts_time:2.5');
+      child.emit('close', bad || unsupported ? 1 : 0);
+    });
+    return child;
+  }) as never;
+  const frames = await sampleFrames('fixture.mp4', {
+    spawn, durationSec: 60, readdir: async () => ['frame_0001.jpg'],
+  });
+  expect(tried).toEqual(mode === 'legacy' ? ['modern', 'legacy', 'modern', 'legacy'] : ['modern', 'modern']);
+  expect(frames.map(f => f.t)).toEqual(mode === 'bad input' ? [] : [2.5]);
 });

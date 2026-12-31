@@ -11,9 +11,9 @@ export const SELF_DESCRIBE_TOOL: CodeBuddyTool = {
     parameters: {
       type: 'object',
       properties: {
-        operation: { type: 'string', enum: ['list', 'read', 'search'], description: 'Omit for runtime settings and overview. Use list/read/search for deeper code research.' },
+        operation: { type: 'string', enum: ['list', 'read', 'search'], description: 'Omit for runtime settings, features and the setting that enables each one (use focus). list/read/search are for source code only; read requires path.' },
         path: { type: 'string', maxLength: 160, description: 'Relative core implementation path. Default src/ in a checkout, dist/ in an installed package.' },
-        query: { type: 'string', maxLength: 160, description: 'Literal text for search, never a shell command or regex.' },
+        query: { type: 'string', maxLength: 160, description: 'Exact text to find in source for search, never a question, shell command or regex.' },
         offset: { type: 'integer', description: 'Zero-based list offset. Use returned nextOffset to continue a truncated directory listing.' },
         line: { type: 'integer', description: 'First line to read; returns at most 120 lines.' },
         focus: {

@@ -38,6 +38,17 @@ function appendContentParts(acc: Record<string, unknown>, parts: unknown[]): voi
 }
 
 /**
+ * Fields that identify a message or a tool call rather than carry streamed
+ * text. A provider may repeat them in EVERY delta — Anthropic's OpenAI-
+ * compatible endpoint sends `"type":"function"` with each tool_calls fragment
+ * (measured 2026-10-08, tests/fixtures/anthropic-5-5/stream-tool-call.sse) —
+ * and concatenating them gave `"type":"functionfunctionfunction"`, which the
+ * next request then answered with 400 `tool_calls.0.type: Input should be
+ * 'function'`. They keep their first value.
+ */
+const IDENTITY_KEYS = new Set(['id', 'type', 'role']);
+
+/**
  * Reduces a new streaming chunk into the previous accumulated message.
  *
  * @param previous - The previously accumulated message state
@@ -48,7 +59,7 @@ export function reduceStreamChunk(
   previous: Record<string, unknown>,
   chunk: unknown
 ): Record<string, unknown> {
-  const reduce = (acc: Record<string, unknown>, delta: unknown): Record<string, unknown> => {
+  const reduce = (acc: Record<string, unknown>, delta: unknown, toolCall = false): Record<string, unknown> => {
     if (!delta || typeof delta !== 'object') {
       return acc;
     }
@@ -57,6 +68,20 @@ export function reduceStreamChunk(
     acc = { ...acc };
     
     for (const [key, value] of Object.entries(delta)) {
+      // Some compatible APIs repeat this discriminator on every tool delta.
+      // It is a complete value, while function names/arguments remain fragments.
+      if (toolCall && key === 'type' && typeof value === 'string') {
+        acc[key] = value;
+        continue;
+      }
+      if (key === 'anthropic_advisor_state' && value && typeof value === 'object') {
+        acc[key] = structuredClone(value);
+        continue;
+      }
+      if (key === 'anthropic_content' && Array.isArray(value)) {
+        acc[key] = structuredClone(value);
+        continue;
+      }
       if (key === 'content' && Array.isArray(value)) {
         appendContentParts(acc, value);
         continue;
@@ -99,7 +124,7 @@ export function reduceStreamChunk(
               ? ((elem as Record<string, unknown>).index as number)
               : i;
           const current = accArray[elemIndex] ?? {};
-          const merged = reduce(current, elem);
+          const merged = reduce(current, elem, key === 'tool_calls');
           // Clean up the index property from tool calls (standardized format)
           if (merged && typeof merged === 'object' && 'index' in merged) {
             delete (merged as Record<string, unknown>).index;
@@ -109,6 +134,10 @@ export function reduceStreamChunk(
       } else if (acc[key] === undefined || acc[key] === null) {
         acc[key] = value;
       } else if (typeof acc[key] === "string" && typeof value === "string") {
+        // A tool name is normally sent once; a provider that repeats the whole
+        // name in each delta must not double it, while a name genuinely split
+        // across deltas ("get_" + "weather") is still joined.
+        if (IDENTITY_KEYS.has(key) || (key === 'name' && value === acc[key])) continue;
         (acc[key] as string) += value;
       } else if (typeof acc[key] === "object" && typeof value === "object" && acc[key] !== null && value !== null) {
         acc[key] = reduce(acc[key] as Record<string, unknown>, value);

@@ -21,6 +21,8 @@ export interface HermesParityManifest {
     docs: string;
     inspectedCommit: string;
     latestTagObserved: string;
+    auditDate: string;
+    openClawVersion: string;
     auditDocument: string;
   };
   summary: {
@@ -275,8 +277,8 @@ const FEATURES: HermesParityFeature[] = [
       'cd cowork && npm test -- --run tests/hermes-browser-backends-bridge.test.ts tests/hermes-browser-backends-strip.test.ts',
       'npm test -- tests/tools/vision-analyze-real.test.ts --run',
     ],
-    notes: 'Local Playwright (Chromium) is the validated working path: `buddy hermes browser-smoke local-playwright` was run end-to-end against a real Chromium launch (status=passed, trace artifact written). Remote CDP, Browserbase/Stagehand, Firecrawl, and session recording are operational. Camofox: first found (2026-06-13) that the shipped --cdp-port/CDP path was wrong — real Camoufox is Firefox and serves no Chrome DevTools Protocol. REWORKED + VALIDATED (2026-06-14): the runner now uses the correct `camoufox server` + playwright.firefox.connect() path and works END-TO-END here — a real page round-trip (OK-HERMES-CAMOFOX) was driven through the production runner against the repo-pinned Playwright 1.58.2 (server launched by camoufox bundled pw 1.58.0; same minor, version-guard tolerant). A camoufox 0.4.11 server bug (null proxy) is worked around via an inline launcher; a wider version mismatch surfaces an honest error, never a fake success. Browser Use now runs LOCALLY too (2026-06-14): when no key/gateway is configured the runner spawns a local browser-use (pip) + local Ollama + Chromium — installed and validated end-to-end here (real navigation to example.com; fixed a CDP watchdog + multimodal-400 along the way). The managed gateway/key (BROWSER_USE_API_KEY / CODEBUDDY_NOUS_TOOL_GATEWAY_URL) stays as an optional faster path. Browserbase/Stagehand still need a paid account.',
-    nextWork: 'Camofox works end-to-end (2026-06-14). Browser Use now runs locally (pip browser-use + Ollama + Chromium, validated) in addition to the managed gateway. Only Browserbase/Stagehand still needs a paid account.',
+    notes: 'Local Playwright (Chromium) is the validated working path: `buddy hermes browser-smoke local-playwright` was run end-to-end against a real Chromium launch (status=passed, trace artifact written). Remote CDP, Browserbase/Stagehand, Firecrawl, and session recording are operational. Camofox: first found (2026-06-13) that the shipped --cdp-port/CDP path was wrong — real Camoufox is Firefox and serves no Chrome DevTools Protocol. REWORKED + VALIDATED (2026-06-14): the runner now uses the correct `camoufox server` + playwright.firefox.connect() path and works END-TO-END here — a real page round-trip (OK-HERMES-CAMOFOX) was driven through the production runner against the repo-pinned Playwright 1.58.2 (server launched by camoufox bundled pw 1.58.0; same minor, version-guard tolerant). A camoufox 0.4.11 server bug (null proxy) is worked around via an inline launcher; a wider version mismatch surfaces an honest error, never a fake success. Browser Use now runs LOCALLY too (2026-06-14): when no key/gateway is configured the runner spawns a local browser-use (pip) + local Ollama + Chromium — installed and validated end-to-end here (real navigation to example.com; fixed a CDP watchdog + multimodal-400 along the way). The managed gateway/key (BROWSER_USE_API_KEY / CODEBUDDY_NOUS_TOOL_GATEWAY_URL) stays as an optional faster path. Browserbase/Stagehand still need a paid account, and Stagehand is an optional peer dependency installed on demand (npm install -g "@browserbasehq/stagehand@^3.6.0").',
+    nextWork: 'Camofox works end-to-end (2026-06-14). Browser Use now runs locally (pip browser-use + Ollama + Chromium, validated) in addition to the managed gateway. Only Browserbase/Stagehand still needs a paid account (Stagehand itself is an optional peer dependency since 2.3.0).',
   },
   {
     id: 'nous-portal',
@@ -578,16 +580,20 @@ const FEATURES: HermesParityFeature[] = [
       'src/server/channel-a2a-bridge.ts',
       'src/protocols/acp/acp-stdio-server.ts',
       'src/protocols/acp/acp-agentic-runner.ts',
+      'src/protocols/acp/acp-engine-runner.ts',
+      'src/protocols/acp/acp-permission-bridge.ts',
       'src/commands/cli/acp-command.ts',
       'tests/agent/hermes-protocol-gateways.test.ts',
       'tests/mcp/mcp-stdio-real-fixture.test.ts',
-      'tests/protocols/acp-stdio-server-real.test.ts',
+      'tests/protocols/acp-stdio-server.test.ts',
       'tests/protocols/acp/acp-agentic-turn.test.ts',
+      'tests/protocols/acp/acp-engine-runner.test.ts',
+      'tests/protocols/acp/acp-cli-binary.test.ts',
       'tests/server/',
     ],
     status: 'covered',
     verificationCommands: [
-      'npm test -- tests/protocols/acp/acp-agentic-turn.test.ts tests/protocols/acp-stdio-server-real.test.ts --run',
+      'npm test -- tests/protocols/acp tests/protocols/acp-stdio-server.test.ts --run',
       'npm test -- tests/agent/hermes-protocol-gateways.test.ts tests/mcp/mcp-stdio-real-fixture.test.ts tests/server/a2a-protocol.test.ts tests/server/acp-routes.test.ts --run',
       'npx tsx src/index.ts hermes protocols status --json',
       'npx tsx src/index.ts hermes protocols-smoke local --json',
@@ -595,12 +601,12 @@ const FEATURES: HermesParityFeature[] = [
     notes:
       'MCP client/server, A2A HTTP, ACP HTTP, channel-to-A2A bridge, and a Hermes-scoped readiness/smoke surface are present. ' +
       '`buddy acp` implements the Agent Client Protocol over newline-delimited JSON-RPC on stdio ' +
-      '(initialize / session.new / session.list / session.load / session.prompt / session.cancel), and now runs FULL agentic ' +
-      'tool-using turns (src/protocols/acp/acp-agentic-runner.ts): a bounded tool loop streams ACP ' +
-      'tool_call / tool_call_update updates, routes file reads through the client `fs/read_text_file` primitive when advertised, and edits ' +
-      'through `fs/write_text_file` (both gated by `session/request_permission`). Proven by a real protocol round-trip integration test ' +
-      'that simulates the editor. ' +
-      'Durable cross-process session storage and MCP server passthrough from the editor have been successfully implemented and validated.',
+      '(initialize with version negotiation / session.new / session.list / session.load / session.set_mode / session.prompt / session.cancel). ' +
+      'By default it runs the full CodeBuddyAgent turn loop (src/protocols/acp/acp-engine-runner.ts): streamed messages, thoughts and ' +
+      'tool calls, engine confirmations relayed to `session/request_permission` through ConfirmationService, the session mode applied ' +
+      'as the permission posture of the turn, and the conversation restored by session/load in a new process. Proven on the spawned ' +
+      'binary against a scripted local model (tests/protocols/acp/acp-cli-binary.test.ts). The earlier bounded mini loop ' +
+      '(acp-agentic-runner.ts) stays available with `buddy acp --runner lite`. Validated once in a live Zed 1.22.0 (permission prompt, edit through the editor buffer); JetBrains and Neovim not validated.',
   },
   {
     id: 'openclaw-migration',
@@ -702,6 +708,8 @@ export function buildHermesParityManifest(generatedAt: string = new Date().toISO
       // (see notes dated 2026-07-03). Prior anchor: 5921d667 / v2026.5.29.2.
       inspectedCommit: '1c4cc00f7',
       latestTagObserved: 'v2026.7.1',
+      auditDate: '2026-07-06',
+      openClawVersion: '2026.6.11',
       auditDocument: 'docs/hermes-openclaw-parity.md',
     },
     summary,
@@ -790,8 +798,11 @@ export function buildHermesParityTodo(options: {
 }
 
 export function renderHermesParityManifestMarkdown(manifest: HermesParityManifest): string {
+  const { auditDate, latestTagObserved, openClawVersion } = manifest.officialSource;
   const lines = [
     '# Hermes Official Parity Manifest',
+    '',
+    `> **Frozen audit (${auditDate}) · Hermes ${latestTagObserved} · OpenClaw ${openClawVersion}**`,
     '',
     `- Schema version: \`${manifest.schemaVersion}\``,
     `- Generated: \`${manifest.generatedAt}\``,

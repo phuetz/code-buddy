@@ -1,3 +1,4 @@
+import { getTrustFolderManager, resetTrustFolderManager } from '../../src/security/trust-folders.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,6 +14,10 @@ import {
   getToolHooksManager,
   resetToolHooksManager,
 } from '../../src/tools/hooks/tool-hooks.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-hooks-test-'));
@@ -29,11 +34,14 @@ describe('Hermes lifecycle hook contract', () => {
 
   beforeEach(() => {
     tmpDir = makeTmpDir();
+    resetTrustFolderManager();
+    getTrustFolderManager().trustFolder(tmpDir);
     resetUserHooksManager();
     resetToolHooksManager();
   });
 
   afterEach(() => {
+    resetTrustFolderManager();
     resetUserHooksManager();
     resetToolHooksManager();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

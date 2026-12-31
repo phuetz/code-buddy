@@ -4,15 +4,15 @@ This file is automatically loaded by Code Buddy to provide project context.
 
 ## Project Overview
 
-Open-source multi-provider AI coding agent for the terminal. Supports Grok, Claude, ChatGPT, Gemini, Ollama and LM Studio with 52+ tools, multi-channel messaging, skills system, and OpenClaw-inspired architecture.
+Source-available multi-provider AI coding agent for the terminal. Supports Grok, Claude, ChatGPT, Gemini, Ollama and LM Studio with repository tools, multi-channel messaging, skills system, and OpenClaw-inspired architecture.
 
 - **Languages:** TypeScript, JavaScript
 - **Framework:** Ink (terminal UI)
 - **Module system:** ESM
 - **Package manager:** npm
 - **Test framework:** Vitest
-- **Node.js:** >=18.0.0
-- **License:** MIT
+- **Node.js:** >=22.23.4
+- **License:** BUSL-1.1
 - **CI:** GitHub Actions
 - **Containerized:** Docker
 - **Databases:** SQLite

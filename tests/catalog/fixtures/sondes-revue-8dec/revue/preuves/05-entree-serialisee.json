@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-acp",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.112128+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/05-entree-serialisee.txt",
+  "sourceDigest": "23554979585bb59dc73c46dad8cb085f530b99708e9123d8d337b908041b06cc",
+  "summary": "Le client répond « PROPOSITION-SEULE-841 ».",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "bbd7b33510bc9b110d690c2268225de2ee64b7d8f67c6d7ebabd71ce8b90f4e2",
+  "observed": [
+    "PROPOSITION-SEULE-841"
+  ]
+}

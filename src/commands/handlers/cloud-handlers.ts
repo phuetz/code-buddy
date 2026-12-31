@@ -22,7 +22,7 @@ function textResult(text: string): CommandHandlerResult {
  */
 export async function handleCloud(
   args: string | string[],
-  _context?: Record<string, unknown>,
+  context?: Record<string, unknown>,
 ): Promise<CommandHandlerResult> {
   const parts = Array.isArray(args) ? args : args.trim().split(/\s+/);
   const subcommand = parts[0]?.toLowerCase() || 'list';
@@ -30,7 +30,9 @@ export async function handleCloud(
 
   switch (subcommand) {
     case 'submit':
-      return handleCloudSubmit(rest);
+      return handleCloudSubmit(rest, context?.waitForCompletion === true);
+    case 'resume':
+      return handleCloudResume(rest);
     case 'status':
       return handleCloudStatus(rest);
     case 'list':
@@ -45,7 +47,7 @@ export async function handleCloud(
     case 'rm':
       return handleCloudDelete(rest);
     default:
-      return textResult(formatHelp());
+      return subcommand === 'help' ? textResult(formatHelp()) : textResult(`Unknown cloud subcommand: ${subcommand}\n\n${formatHelp()}`);
   }
 }
 
@@ -53,7 +55,7 @@ export async function handleCloud(
 // Subcommand Handlers
 // ──────────────────────────────────────────────────────────────────
 
-async function handleCloudSubmit(args: string[]): Promise<CommandHandlerResult> {
+async function handleCloudSubmit(args: string[], waitForCompletion: boolean): Promise<CommandHandlerResult> {
   const goal = args.join(' ').trim();
   if (!goal) {
     return {
@@ -67,6 +69,10 @@ async function handleCloudSubmit(args: string[]): Promise<CommandHandlerResult> 
     const { getCloudAgentRunner } = await import('../../cloud/cloud-agent-runner.js');
     const runner = getCloudAgentRunner();
     const taskId = await runner.submitTask({ goal });
+    if (waitForCompletion) {
+      await runner.waitForTask(taskId);
+      return handleCloudStatus([taskId]);
+    }
 
     return textResult([
       `Task submitted successfully.`,
@@ -81,6 +87,18 @@ async function handleCloudSubmit(args: string[]): Promise<CommandHandlerResult> 
     const msg = err instanceof Error ? err.message : String(err);
     logger.error('Cloud submit failed', { error: msg });
     return textResult(`Failed to submit task: ${msg}`);
+  }
+}
+
+async function handleCloudResume(args: string[]): Promise<CommandHandlerResult> {
+  const taskId = args[0];
+  if (!taskId) return textResult('Usage: cloud resume <taskId>');
+  try {
+    const { getCloudAgentRunner } = await import('../../cloud/cloud-agent-runner.js');
+    await getCloudAgentRunner().resumeTask(taskId);
+    return handleCloudStatus([taskId]);
+  } catch (error) {
+    return textResult(`Failed to resume task: ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
@@ -109,6 +127,7 @@ async function handleCloudStatus(args: string[]): Promise<CommandHandlerResult> 
 
     const lines = [
       `${statusIcon} Task ${task.id}`,
+      `  ID:      ${task.id}`,
       `  Status:  ${task.status}`,
       `  Goal:    ${task.goal.length > 100 ? task.goal.slice(0, 100) + '...' : task.goal}`,
     ];
@@ -135,7 +154,7 @@ async function handleCloudStatus(args: string[]): Promise<CommandHandlerResult> 
       lines.push('', '  Result:', '  ' + resultPreview.replace(/\n/g, '\n  '));
     }
 
-    return textResult(lines.join('\n'));
+    return { ...textResult(lines.join('\n')), failed: task.status === 'failed' || task.status === 'cancelled' };
   } catch (err) {
     return {
       handled: true,
@@ -198,7 +217,7 @@ async function handleCloudCancel(args: string[]): Promise<CommandHandlerResult> 
     if (cancelled) {
       return textResult(`Task ${taskId} cancelled.`);
     } else {
-      return textResult(`Task ${taskId} is not in a cancellable state.`);
+      return { ...textResult(`Task ${taskId} is not in a cancellable state.`), failed: true };
     }
   } catch (err) {
     return {
@@ -263,6 +282,7 @@ function formatHelp(): string {
     '',
     'Subcommands:',
     '  submit "<goal>"    Submit a new background task',
+    '  resume <taskId>    Retry a failed task with its saved configuration',
     '  status <taskId>    Check task status and result',
     '  list               List all tasks',
     '  cancel <taskId>    Cancel a running task',

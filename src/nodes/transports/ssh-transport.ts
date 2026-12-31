@@ -5,7 +5,7 @@
  * Uses spawn('ssh', ...) and spawn('scp', ...) for operations.
  */
 
-import { spawn } from 'child_process';
+import { TransportProcessRunner } from './process-runner.js';
 import type {
   DeviceTransport,
   DeviceCapability,
@@ -18,6 +18,7 @@ import { logger } from '../../utils/logger.js';
 export class SSHTransport implements DeviceTransport {
   readonly type = 'ssh' as const;
   private connected = false;
+  private readonly processes = new TransportProcessRunner();
   private config: TransportConfig;
 
   constructor(config: TransportConfig) {
@@ -36,6 +37,7 @@ export class SSHTransport implements DeviceTransport {
 
   async disconnect(): Promise<void> {
     this.connected = false;
+    await this.processes.stopAll();
     logger.info('SSH transport disconnected', { device: this.config.deviceId });
   }
 
@@ -56,22 +58,9 @@ export class SSHTransport implements DeviceTransport {
 
     sshArgs.push(command);
 
-    return new Promise<ExecuteResult>((resolve) => {
-      const proc = spawn('ssh', sshArgs, { timeout });
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-
-      proc.on('close', (code) => {
-        resolve({ exitCode: code ?? 1, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-      });
-
-      proc.on('error', (err) => {
-        resolve({ exitCode: 1, stdout: '', stderr: err.message });
-      });
-    });
+    const result = await this.processes.run('ssh', sshArgs, timeout);
+    if (result.exitCode === 255) this.connected = false;
+    return result;
   }
 
   async uploadFile(localPath: string, remotePath: string): Promise<void> {
@@ -105,13 +94,14 @@ export class SSHTransport implements DeviceTransport {
 
     // Detect platform
     const uname = await this.execute('uname -s');
+    if (uname.exitCode !== 0) throw new Error(`SSH platform check failed: ${uname.stderr}`);
     const platform = uname.stdout.trim().toLowerCase();
 
     if (platform === 'darwin') {
       caps.push('camera', 'screenshot', 'screen_record');
     } else if (platform === 'linux') {
       // Check for screenshot tools
-      const scrot = await this.execute('which scrot 2>/dev/null || which gnome-screenshot 2>/dev/null');
+      const scrot = await this.execute('command -v scrot || command -v gnome-screenshot || command -v import');
       if (scrot.exitCode === 0) caps.push('screenshot');
       // Check for ffmpeg (camera/screen recording)
       const ffmpeg = await this.execute('which ffmpeg 2>/dev/null');
@@ -159,21 +149,6 @@ export class SSHTransport implements DeviceTransport {
   }
 
   private spawnAndWait(cmd: string, args: string[]): Promise<ExecuteResult> {
-    return new Promise<ExecuteResult>((resolve) => {
-      const proc = spawn(cmd, args, { timeout: 60000 });
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-
-      proc.on('close', (code) => {
-        resolve({ exitCode: code ?? 1, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-      });
-
-      proc.on('error', (err) => {
-        resolve({ exitCode: 1, stdout: '', stderr: err.message });
-      });
-    });
+    return this.processes.run(cmd, args, 60_000);
   }
 }

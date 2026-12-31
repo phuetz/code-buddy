@@ -153,6 +153,7 @@ const DEFAULT_PERSIST_PATH = path.join(homedir(), '.codebuddy', 'triggers', 'web
 export class WebhookTriggerManager extends EventEmitter {
   private triggers: Map<string, WebhookTriggerConfig> = new Map();
   private persistPath: string;
+  private fireWrites: Promise<void> = Promise.resolve();
 
   constructor(persistPath?: string) {
     super();
@@ -183,6 +184,29 @@ export class WebhookTriggerManager extends EventEmitter {
     } catch (err) {
       logger.error(`Failed to persist webhook triggers: ${(err as Error).message}`);
     }
+  }
+
+  /**
+   * Persist one accepted delivery. Re-reads the file so that a trigger removed
+   * meanwhile is not written back, and serializes concurrent deliveries.
+   */
+  recordFire(id: string, firedAt: string = new Date().toISOString()): Promise<void> {
+    this.fireWrites = this.fireWrites.then(async () => {
+      try {
+        const configs = await readJsonAtomic<WebhookTriggerConfig[]>(this.persistPath, [], {
+          mode: 0o600,
+          isValid: (value): value is WebhookTriggerConfig[] => Array.isArray(value),
+        });
+        const stored = configs.find((config) => config?.id === id);
+        if (!stored) return;
+        stored.fireCount = (stored.fireCount ?? 0) + 1;
+        stored.lastFiredAt = firedAt;
+        await writeJsonAtomic(this.persistPath, configs, { mode: 0o600 });
+      } catch (err) {
+        logger.warn(`Failed to record webhook trigger delivery: ${(err as Error).message}`);
+      }
+    });
+    return this.fireWrites;
   }
 
   /**
@@ -237,6 +261,7 @@ export class WebhookTriggerManager extends EventEmitter {
     source: string,
     headers: Record<string, string>,
     body: unknown,
+    rawBody?: string,
   ): Promise<TriggerResult> {
     const webhookSource = normalizeSource(source);
 
@@ -267,7 +292,8 @@ export class WebhookTriggerManager extends EventEmitter {
 
     // Verify signature if trigger has a secret
     if (trigger.secret) {
-      const valid = verifyWebhookSignature(webhookSource, headers, body, trigger.secret);
+      // Senders sign the bytes they transmit, not our re-serialization of them.
+      const valid = verifyWebhookSignature(webhookSource, headers, rawBody ?? body, trigger.secret);
       if (!valid) {
         logger.warn(`Webhook signature verification failed for trigger ${trigger.id}`);
         return { fired: false, error: 'Signature verification failed', triggerId: trigger.id };
@@ -335,6 +361,13 @@ export class WebhookTriggerManager extends EventEmitter {
 // Webhook Signature Verification
 // ============================================================================
 
+function constantTimeSecretEqual(supplied: string | undefined, expected: string): boolean {
+  if (supplied === undefined) return false;
+  // Hash to fixed-size buffers so even length differences use timingSafeEqual.
+  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(digest(supplied), digest(expected));
+}
+
 /**
  * Verify webhook signature based on source type.
  */
@@ -362,7 +395,7 @@ export function verifyWebhookSignature(
 
     case 'gitlab': {
       const token = headers['x-gitlab-token'] || headers['X-Gitlab-Token'];
-      return token === secret;
+      return constantTimeSecretEqual(token, secret);
     }
 
     case 'slack': {
@@ -420,10 +453,12 @@ export function verifyWebhookSignature(
       // Generic: check Authorization header or custom X-Webhook-Secret
       const authHeader = headers['authorization'] || headers['Authorization'];
       if (authHeader) {
-        return authHeader === `Bearer ${secret}` || authHeader === secret;
+        const bearerMatches = constantTimeSecretEqual(authHeader, `Bearer ${secret}`);
+        const rawMatches = constantTimeSecretEqual(authHeader, secret);
+        return bearerMatches || rawMatches;
       }
       const webhookSecret = headers['x-webhook-secret'] || headers['X-Webhook-Secret'];
-      return webhookSecret === secret;
+      return constantTimeSecretEqual(webhookSecret, secret);
     }
 
     default:

@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Code Evolution Graphs
  *
@@ -126,7 +127,7 @@ function getCommitsSampled(
 
   const output = execFileSync(
     'git',
-    ['log', `--since=${sinceStr}`, '--format=%H|%aI', '--no-merges'],
+    withGitSafety(['log', `--since=${sinceStr}`, '--format=%H|%aI', '--no-merges'], repoPath),
     { cwd: repoPath, encoding: 'utf-8' }
   );
 
@@ -175,7 +176,7 @@ function getStatsAtCommit(
   exclude: string[]
 ): Omit<EvolutionDataPoint, 'date' | 'commit'> {
   // Get file list at commit
-  const filesOutput = execFileSync('git', ['ls-tree', '-r', '--name-only', commit], {
+  const filesOutput = execFileSync('git', withGitSafety(['ls-tree', '-r', '--name-only', commit], repoPath), {
     cwd: repoPath,
     encoding: 'utf-8',
   });
@@ -202,7 +203,7 @@ function getStatsAtCommit(
 
   for (const file of files) {
     try {
-      const content = execFileSync('git', ['show', `${commit}:${file}`], {
+      const content = execFileSync('git', withGitSafety(['show', `${commit}:${file}`], repoPath), {
         cwd: repoPath,
         encoding: 'utf-8',
         maxBuffer: 10 * 1024 * 1024,

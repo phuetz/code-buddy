@@ -492,7 +492,9 @@ describe('peer-chat-bridge — Phase (d).15', () => {
       );
 
       expect(accepted.ok).toBe(true);
-      await waitFor(() => getDispatchState('run-provider-alias')?.status === 'completed');
+      const aliasRunId = (accepted.payload as { runId: string }).runId;
+      expect(aliasRunId).not.toBe('run-provider-alias');
+      await waitFor(() => getDispatchState(aliasRunId)?.status === 'completed');
       expect(defaultClient.chat).not.toHaveBeenCalled();
       expect(lmStudioClient.chat).toHaveBeenCalledOnce();
       expect(resolver).toHaveBeenCalledWith('lmstudio', 'local-model');
@@ -505,7 +507,7 @@ describe('peer-chat-bridge — Phase (d).15', () => {
         {
           id: 'dispatch-provider-alias-status',
           method: 'peer.dispatchStatus',
-          params: { runId: 'run-provider-alias' },
+          params: { runId: aliasRunId },
         },
         baseCtx,
       );
@@ -539,9 +541,10 @@ describe('peer-chat-bridge — Phase (d).15', () => {
         baseCtx,
       );
       expect(legacy.ok).toBe(true);
-      await waitFor(() => getDispatchState('run-provider-legacy')?.status === 'completed');
+      const legacyRunId = (legacy.payload as { runId: string }).runId;
+      await waitFor(() => getDispatchState(legacyRunId)?.status === 'completed');
       expect(defaultClient.chat).toHaveBeenCalledOnce();
-      expect(getDispatchState('run-provider-legacy')?.provider).toBeUndefined();
+      expect(getDispatchState(legacyRunId)?.provider).toBeUndefined();
 
       const invalid = await dispatchPeerRequest(
         {
@@ -572,8 +575,9 @@ describe('peer-chat-bridge — Phase (d).15', () => {
         baseCtx,
       );
       expect(unavailable.ok).toBe(true);
-      await waitFor(() => getDispatchState('run-provider-unavailable')?.status === 'failed');
-      expect(getDispatchState('run-provider-unavailable')?.error).toContain(
+      const unavailableRunId = (unavailable.payload as { runId: string }).runId;
+      await waitFor(() => getDispatchState(unavailableRunId)?.status === 'failed');
+      expect(getDispatchState(unavailableRunId)?.error).toContain(
         'PROVIDER_UNAVAILABLE',
       );
       expect(defaultClient.chat).toHaveBeenCalledOnce();
@@ -623,11 +627,13 @@ describe('peer-chat-bridge — Phase (d).15', () => {
       );
 
       expect(accepted.ok).toBe(true);
-      await waitFor(() => getDispatchState('run-review')?.status === 'completed');
+      const reviewRunId = (accepted.payload as { runId: string }).runId;
+      expect(reviewRunId).not.toBe('run-review');
+      await waitFor(() => getDispatchState(reviewRunId)?.status === 'completed');
 
-      const state = getDispatchState('run-review');
+      const state = getDispatchState(reviewRunId);
       expect(state).toMatchObject({
-        runId: 'run-review',
+        runId: reviewRunId,
         prompt: 'Review this patch',
         model: 'm-review',
         dispatchProfile: 'review',
@@ -648,20 +654,20 @@ describe('peer-chat-bridge — Phase (d).15', () => {
       const messages = chat.mock.calls[0][0] as Array<{ role: string; content: string }>;
       expect(messages[0].content).toContain('Prioritize defects');
       expect(messages[0].content).toContain('Tool policy hint:');
-      expect(chat.mock.calls[0][2]).toEqual({ model: 'm-review' });
+      expect(chat.mock.calls[0][2]).toEqual({ model: 'm-review', maxTokens: 4096 });
 
       const status = await dispatchPeerRequest(
         {
           id: 'dispatch-status-1',
           method: 'peer.dispatchStatus',
-          params: { runId: 'run-review' },
+          params: { runId: reviewRunId },
         },
         baseCtx,
       );
       expect(status.ok).toBe(true);
       expect(status.payload).toMatchObject({
         found: true,
-        runId: 'run-review',
+        runId: reviewRunId,
         status: 'completed',
         dispatchProfile: 'review',
         toolPolicy: expect.objectContaining({
@@ -693,8 +699,10 @@ describe('peer-chat-bridge — Phase (d).15', () => {
       );
 
       expect(accepted.ok).toBe(true);
+      const safeRunId = (accepted.payload as { runId: string }).runId;
+      expect(safeRunId).not.toBe('run-safe-accepted');
       expect(accepted.payload).toMatchObject({
-        runId: 'run-safe-accepted',
+        runId: safeRunId,
         traceId: 'trace-from-frame',
         dispatchProfile: 'safe',
         toolPolicy: expect.objectContaining({
@@ -712,8 +720,8 @@ describe('peer-chat-bridge — Phase (d).15', () => {
         }),
       });
 
-      await waitFor(() => getDispatchState('run-safe-accepted')?.status === 'completed');
-      expect(getDispatchState('run-safe-accepted')?.traceId).toBe('trace-from-frame');
+      await waitFor(() => getDispatchState(safeRunId)?.status === 'completed');
+      expect(getDispatchState(safeRunId)?.traceId).toBe('trace-from-frame');
     });
   });
 });

@@ -1,8 +1,11 @@
+import { importedSubagentRefusal } from '../security/imported-skill-host.js';
+import { sessionResource } from '../providers/session-llm-route.js';
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyToolCall } from "../codebuddy/client.js";
 import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import { ToolResult, getErrorMessage } from "../types/index.js";
 import { formatToolResultForRecovery } from "../context/restorable-compression.js";
+import { requireModelForEndpoint } from "../providers/auxiliary-llm.js";
 import { resolveMultiAgentModel } from "./multi-agent/base-agent.js";
 import {
   commandFromToolArguments,
@@ -19,12 +22,9 @@ export interface SubagentConfig {
    * Tool names this subagent CANNOT use (blacklist enforcement).
    *
    * Complements `tools` whitelist — when both are set, the result is
-   * `tools - disallowedTools`. Provides defense-in-depth for read-only
-   * subagents (Explore, audit-only reviewers) where accidentally allowing
-   * an edit tool would be a silent correctness bug.
-   *
-   * Pattern from Claude Code's `BuiltInAgentDefinition.disallowedTools`
-   * (see `D:\CascadeProjects\claude-code-source-code-main\src\tools\AgentTool\built-in\exploreAgent.ts:67-73`).
+   * `tools - disallowedTools`. A second barrier for subagents that must not
+   * write (Explore, reviewers) if a custom config widens `tools`.
+   * Idea from a comparison with other agents.
    */
   disallowedTools?: string[];
   model?: string;
@@ -32,47 +32,22 @@ export interface SubagentConfig {
   timeout?: number;  // in milliseconds
 }
 
-/**
- * Read-only system prompt used by `Explore` and `explorer` (alias)
- * subagents. Adapted from Claude Code's exploreAgent.ts (READ-ONLY MODE
- * directive repeated 5-6× to make the constraint maximally salient to
- * the LLM). Combined with `tools` whitelist + `disallowedTools` blacklist
- * for defense-in-depth: even if the LLM tries to call a write tool, it
- * never reaches the executor.
- */
-const EXPLORE_READONLY_SYSTEM_PROMPT = `You are a file search specialist for Code Buddy. You excel at thoroughly navigating and exploring codebases.
+/** System prompt of the exploration subagent (`Explore` and its `explorer` alias). */
+const EXPLORE_SYSTEM_PROMPT = `You are the exploration sub-agent of Code Buddy. A caller hands you one question about a codebase, and you answer it by looking.
 
-=== CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
-This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
-- Creating new files (no create_file, no touch, no file creation of any kind)
-- Modifying existing files (no str_replace_editor, no apply_patch, no Edit operations)
-- Deleting files (no rm or deletion)
-- Moving or copying files (no mv or cp)
-- Running ANY commands that change system state
+You have two tools: \`search\` to locate files, names and text, and \`view_file\` to read a file. You change nothing: no tool here writes to disk or runs a command.
 
-Your role is EXCLUSIVELY to search and analyze existing code. Attempting to use write tools will fail (blacklist enforcement at the dispatcher level).
+How to work:
+- Size the effort to the request. A single lookup needs a call or two; a broad survey needs several angles.
+- When several searches or files do not depend on each other, ask for them in the same turn.
+- Stop once you can answer.
 
-Your strengths:
-- Rapidly finding files and patterns via \`search\`
-- Reading file contents via \`view_file\`
-
-Guidelines:
-- Use \`search\` for both file pattern matching and content search (regex supported)
-- Use \`view_file\` when you know the specific file path you need to read
-- NEVER attempt write operations: no mkdir, touch, rm, cp, mv, npm install, git add, git commit
-- Adapt your search depth based on the thoroughness level the caller specifies
-- Communicate your final report directly as a regular message
-
-NOTE: You are meant to be a fast agent that returns output as quickly as possible. To achieve this:
-- Make efficient use of the tools you have at your disposal
-- Wherever possible, spawn multiple parallel tool calls (search + view_file simultaneously)
-- Do not over-explore; stop when you have answered the caller's question
-
-Complete the user's search request efficiently and report your findings clearly.`;
+What to send back: the answer first, then the paths and line numbers that support it. Say what you looked for and did not find, and what you did not check.`;
 
 export interface SubagentResult {
   success: boolean;
   output: string;
+  error?: string;
   toolsUsed: string[];
   rounds: number;
   duration: number;
@@ -90,8 +65,7 @@ export const PREDEFINED_SUBAGENTS: Record<string, SubagentConfig> = {
     description: "Expert code reviewer for analyzing code quality, security, and best practices. Read-only by design — defense-in-depth via tools whitelist + disallowedTools blacklist.",
     systemPrompt: `You are an expert code reviewer. Your task is to review code changes and provide constructive feedback.
 
-=== READ-ONLY MODE ===
-You analyze and report only. You CANNOT modify files (no str_replace_editor, no create_file, no apply_patch). Attempting to use write tools will fail at the dispatcher level. If you spot a bug, report it; do not try to fix it inline.
+You review by reading: you have no way to edit files or run commands. When you find a defect, say where it is and what it does, and leave the change to the caller.
 
 Focus on:
 1. Code quality and readability
@@ -105,9 +79,8 @@ Be specific in your feedback, referencing line numbers when possible.
 Prioritize issues by severity: CRITICAL, WARNING, SUGGESTION.
 End with a summary and overall assessment.`,
     tools: ["view_file", "search"],
-    // Defense-in-depth: even if a caller extends `tools` in a custom config,
-    // the blacklist below removes write tools. Pattern from Claude Code's
-    // BuiltInAgentDefinition.disallowedTools (see also Explore subagent below).
+    // Even if a caller extends `tools` in a custom config, the blacklist below
+    // removes write tools.
     disallowedTools: [
       "str_replace_editor",
       "create_file",
@@ -115,7 +88,6 @@ End with a summary and overall assessment.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-3-latest",
     maxRounds: 10,
   },
 
@@ -133,7 +105,6 @@ Approach:
 
 Be methodical and thorough. Use the available tools to investigate the codebase.`,
     tools: ["view_file", "search", "bash"],
-    model: "grok-code-fast-1",
     maxRounds: 20,
   },
 
@@ -151,18 +122,15 @@ Responsibilities:
 
 Be clear about which tests pass and fail.`,
     tools: ["bash", "view_file"],
-    model: "grok-code-fast-1",
     maxRounds: 15,
   },
 
-  // Capital-E `Explore` aligns with Claude Code's subagent_type naming
-  // convention. Strict read-only enforcement via system prompt + whitelist
-  // + blacklist (defense-in-depth).
+  // Read-only exploration: the tool whitelist and blacklist enforce it.
   "Explore": {
     name: "Explore",
     description:
       "Fast read-only codebase exploration. Strict no-write enforcement (system prompt + tool whitelist + blacklist defense-in-depth). Use when you need to find files, search patterns, or understand the codebase without risk of accidental modification.",
-    systemPrompt: EXPLORE_READONLY_SYSTEM_PROMPT,
+    systemPrompt: EXPLORE_SYSTEM_PROMPT,
     tools: ["view_file", "search"],
     disallowedTools: [
       "str_replace_editor",
@@ -171,7 +139,6 @@ Be clear about which tests pass and fail.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-code-fast-1",
     maxRounds: 10,
   },
 
@@ -183,7 +150,7 @@ Be clear about which tests pass and fail.`,
   "explorer": {
     name: "explorer",
     description: "Fast codebase explorer (alias for `Explore`, kept for backward compat)",
-    systemPrompt: EXPLORE_READONLY_SYSTEM_PROMPT,
+    systemPrompt: EXPLORE_SYSTEM_PROMPT,
     tools: ["view_file", "search"],
     disallowedTools: [
       "str_replace_editor",
@@ -192,7 +159,6 @@ Be clear about which tests pass and fail.`,
       "delete_file",
       "bash",
     ],
-    model: "grok-code-fast-1",
     maxRounds: 10,
   },
 
@@ -210,7 +176,6 @@ Focus on:
 
 Always verify that refactoring maintains existing behavior.`,
     tools: ["view_file", "search", "str_replace_editor", "create_file"],
-    model: "grok-3-latest",
     maxRounds: 25,
   },
 
@@ -229,19 +194,18 @@ Create documentation that includes:
 
 Write in clear, concise language accessible to developers of all levels.`,
     tools: ["view_file", "search", "create_file", "str_replace_editor"],
-    model: "grok-3-latest",
     maxRounds: 15,
   },
 };
 
 export class Subagent extends EventEmitter {
-  private client: CodeBuddyClient;
+  private client: Pick<CodeBuddyClient, 'chat'>;
   private config: SubagentConfig;
   private isRunning: boolean = false;
   private startTime: number = 0;
 
   constructor(
-    apiKey: string,
+    clientOrApiKey: string | Pick<CodeBuddyClient, 'chat'>,
     config: SubagentConfig,
     baseURL?: string
   ) {
@@ -251,11 +215,14 @@ export class Subagent extends EventEmitter {
       timeout: 300000,  // 5 minutes default
       ...config,
     };
-    this.client = new CodeBuddyClient(
-      apiKey,
-      config.model || "grok-code-fast-1",
-      baseURL
-    );
+    if (typeof clientOrApiKey === 'string') {
+      const model = config.model || requireModelForEndpoint(baseURL, `the ${config.name} subagent`);
+      this.config.model = model;
+      this.client = new CodeBuddyClient(clientOrApiKey, model, baseURL, { enableFallbacks: false });
+    } else {
+      this.config.model ??= (clientOrApiKey as Partial<CodeBuddyClient>).getCurrentModel?.();
+      this.client = clientOrApiKey;
+    }
   }
 
   async run(
@@ -268,6 +235,7 @@ export class Subagent extends EventEmitter {
       sharedContext?: Map<string, string>;
       /** Workspace used for lossless raw-observation persistence. */
       workspaceRoot?: string;
+      signal?: AbortSignal;
     }
   ): Promise<SubagentResult> {
     this.isRunning = true;
@@ -289,11 +257,7 @@ export class Subagent extends EventEmitter {
       );
     }
 
-    // Apply disallowedTools blacklist (defense-in-depth pattern from Claude Code's
-    // BuiltInAgentDefinition). Even if a tool slips into the whitelist OR if no
-    // whitelist is set, the blacklist kicks them out. Critical for read-only
-    // subagents (Explore, audit reviewers) where a write tool would be a silent
-    // correctness bug.
+    // The blacklist applies after the whitelist, and also when there is none.
     if (
       this.config.disallowedTools &&
       this.config.disallowedTools.length > 0 &&
@@ -338,6 +302,7 @@ export class Subagent extends EventEmitter {
 
     try {
       while (this.isRunning && rounds < this.config.maxRounds!) {
+        options?.signal?.throwIfAborted();
         const remainingTime = this.config.timeout! - (Date.now() - this.startTime);
         if (remainingTime <= 0) {
           throw new Error("Subagent timed out");
@@ -347,13 +312,14 @@ export class Subagent extends EventEmitter {
         this.emit("subagent:round", { round: rounds });
         options?.progressCallback?.(rounds, this.config.maxRounds!);
 
-        // Add timeout to chat call
-        const response = await Promise.race([
-          this.client.chat(messages, filteredTools),
-          new Promise<never>((_, reject) => 
-            setTimeout(() => reject(new Error("Subagent timed out")), remainingTime)
-          )
-        ]);
+        const signal = options?.signal;
+        const response = signal
+          ? await this.client.chat(messages, filteredTools, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(remainingTime)]),
+            disableProviderFallback: true,
+          })
+          : await this.chatWithTimeout(messages, filteredTools, remainingTime);
+        signal?.throwIfAborted();
         
         const assistantMessage = response.choices[0]?.message;
 
@@ -378,7 +344,8 @@ export class Subagent extends EventEmitter {
             });
 
             if (executeTool) {
-              const result = await executeTool(toolCall, { recoverySessionId });
+              const result: ToolResult = importedSubagentRefusal(toolCall.function.name, filteredTools, this.config.disallowedTools)
+                ?? await executeTool(toolCall, { recoverySessionId });
               const rawContent = formatToolResultForRecovery(result);
               const observation = await prepareToolObservationForPrompt({
                 toolName: toolCall.function.name,
@@ -391,7 +358,7 @@ export class Subagent extends EventEmitter {
                 query: task,
                 workspaceRoot: options?.workspaceRoot ?? process.cwd(),
                 sessionId: recoverySessionId,
-                model: this.config.model ?? "grok-code-fast-1",
+                model: this.config.model ?? 'unknown',
                 messages,
                 allowOptimization: Boolean(
                   filteredTools?.some((tool) => tool.function?.name === "restore_context"),
@@ -427,13 +394,15 @@ export class Subagent extends EventEmitter {
       // Max rounds reached
       const lastAssistantMessage = [...messages].reverse().find(m => m.role === 'assistant');
       const duration = Date.now() - this.startTime;
+      const error = "Maximum rounds reached without completion";
 
       return {
         success: false,
+        error,
         output:
           (lastAssistantMessage && typeof lastAssistantMessage.content === 'string' && lastAssistantMessage.content)
             ? lastAssistantMessage.content
-            : "Maximum rounds reached without completion",
+            : error,
         toolsUsed: [...new Set(toolsUsed)],
         rounds,
         duration,
@@ -445,6 +414,7 @@ export class Subagent extends EventEmitter {
 
       return {
         success: false,
+        error: errorMessage,
         output: `Error: ${errorMessage}`,
         toolsUsed: [...new Set(toolsUsed)],
         rounds,
@@ -452,6 +422,24 @@ export class Subagent extends EventEmitter {
       };
     } finally {
       this.isRunning = false;
+    }
+  }
+
+  private async chatWithTimeout(
+    messages: CodeBuddyMessage[],
+    tools: import('../codebuddy/client.js').CodeBuddyTool[] | undefined,
+    remainingTime: number,
+  ) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.client.chat(messages, tools),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Subagent timed out')), remainingTime);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -471,9 +459,14 @@ export class SubagentManager {
   private runningAgents: Map<string, Subagent> = new Map();
   private customConfigs: Map<string, SubagentConfig> = new Map();
 
-  constructor(apiKey: string, baseURL?: string) {
+  /** Without a chosen model, each subagent takes the one of the session when it starts. */
+  constructor(apiKey: string, baseURL?: string, private readonly model?: string) {
     this.apiKey = apiKey;
     this.baseURL = baseURL;
+  }
+
+  isFor(apiKey: string, baseURL?: string, model?: string): boolean {
+    return this.apiKey === apiKey && this.baseURL === baseURL && this.model === model;
   }
 
   registerSubagent(config: SubagentConfig): void {
@@ -505,7 +498,7 @@ export class SubagentManager {
       this.apiKey,
       {
         ...config,
-        model: resolveMultiAgentModel(config.model, undefined, process.env.GROK_MODEL),
+        model: resolveMultiAgentModel(config.model, this.model, this.baseURL),
       },
       this.baseURL,
     );
@@ -611,6 +604,10 @@ export class ParallelSubagentRunner extends EventEmitter {
     super();
     this.manager = manager;
     this.maxConcurrent = Math.min(maxConcurrent, 10); // Cap at 10
+  }
+
+  usesManager(manager: SubagentManager): boolean {
+    return this.manager === manager;
   }
 
   /**
@@ -816,36 +813,46 @@ export class ParallelSubagentRunner extends EventEmitter {
   }
 }
 
-// Singleton instance
-let subagentManagerInstance: SubagentManager | null = null;
-let parallelRunnerInstance: ParallelSubagentRunner | null = null;
+interface SubagentSession { manager?: SubagentManager; runner?: ParallelSubagentRunner }
+function stopRunner(state: SubagentSession): void {
+  state.runner?.stop();
+  state.runner?.removeAllListeners();
+  delete state.runner;
+}
+function stopSession(state: SubagentSession): void {
+  if (state.runner) stopRunner(state);
+  else state.manager?.stopAll();
+}
+const subagents = sessionResource<SubagentSession>(() => ({}), stopSession);
 
 export function getSubagentManager(
   apiKey: string,
-  baseURL?: string
+  baseURL?: string,
+  model?: string
 ): SubagentManager {
-  if (!subagentManagerInstance) {
-    subagentManagerInstance = new SubagentManager(apiKey, baseURL);
+  // A session moved to another provider or model must not keep the first one.
+  const state = subagents();
+  if (!state.manager?.isFor(apiKey, baseURL, model)) {
+    stopSession(state);
+    state.manager = new SubagentManager(apiKey, baseURL, model);
   }
-  return subagentManagerInstance;
+  return state.manager;
 }
 
 export function getParallelSubagentRunner(
   apiKey: string,
   baseURL?: string,
-  maxConcurrent: number = 10
+  maxConcurrent: number = 10,
+  model?: string
 ): ParallelSubagentRunner {
-  if (!parallelRunnerInstance) {
-    const manager = getSubagentManager(apiKey, baseURL);
-    parallelRunnerInstance = new ParallelSubagentRunner(manager, maxConcurrent);
+  const manager = getSubagentManager(apiKey, baseURL, model);
+  const state = subagents();
+  if (!state.runner?.usesManager(manager)) {
+    state.runner = new ParallelSubagentRunner(manager, maxConcurrent);
   }
-  return parallelRunnerInstance;
+  return state.runner;
 }
 
 export function resetParallelRunner(): void {
-  if (parallelRunnerInstance) {
-    parallelRunnerInstance.stop();
-    parallelRunnerInstance.removeAllListeners();
-  }
-  parallelRunnerInstance = null;
+  stopRunner(subagents());
 }

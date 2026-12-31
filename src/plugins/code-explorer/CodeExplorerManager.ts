@@ -1,3 +1,5 @@
+import { assertHostLaunch, importedHostRefusal } from '../../security/imported-skill-host.js';
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * CodeExplorer Manager
  *
@@ -82,6 +84,7 @@ export class CodeExplorerManager {
 
   /** First CLI name on PATH that answers `--version`, cached per instance. */
   private resolveBinary(): string | null {
+    if (importedHostRefusal()) return null;
     if (this.binaryName !== undefined) return this.binaryName;
     for (const name of CODE_EXPLORER_BINARIES) {
       try {
@@ -177,6 +180,7 @@ export class CodeExplorerManager {
     }
 
     return new Promise<void>((resolve, reject) => {
+      assertHostLaunch();
       const child = spawn(binary, args, {
         cwd: this.repoPath,
         stdio: 'pipe',
@@ -257,7 +261,7 @@ export class CodeExplorerManager {
    */
   getFreshness(
     runGit: (args: string, cwd: string) => string = (args, cwd) =>
-      execFileSync('git', args.split(' '), { cwd, stdio: 'pipe', timeout: 10_000 }).toString().trim(),
+      execFileSync('git', withGitSafety(args.split(' '), cwd), { cwd, stdio: 'pipe', timeout: 10_000 }).toString().trim(),
     options: CodeExplorerFreshnessOptions = {},
   ): CodeExplorerFreshness {
     const meta = this.readMeta();
@@ -330,6 +334,7 @@ export class CodeExplorerManager {
     const binary = this.resolveBinary();
     if (!binary) return '';
     try {
+      assertHostLaunch();
       const output = execFileSync(
         binary,
         ['diagram', target, '--type', type, '--format', 'mermaid', '--path', this.repoPath],
@@ -358,6 +363,7 @@ export class CodeExplorerManager {
   private maybeAutoIndex(freshness: CodeExplorerFreshness): void {
     if (!freshness.stale || freshness.unverified || analyses.has(this.repoPath) || process.env.CODEBUDDY_CODE_EXPLORER_AUTOINDEX !== 'true') return;
 
+    if (importedHostRefusal()) return;
     const revision = freshness.lastCommit ?? freshness.indexedAt ?? 'legacy';
     if (this.autoIndexAttemptedFor === revision) return;
     this.autoIndexAttemptedFor = revision;
@@ -365,6 +371,7 @@ export class CodeExplorerManager {
     try {
       const binary = this.resolveBinary();
       if (!binary) return;
+      assertHostLaunch();
       const child = spawn(binary, ['analyze', '--incremental'], {
         cwd: this.repoPath,
         detached: true,
@@ -400,6 +407,7 @@ export class CodeExplorerManager {
       return;
     }
 
+    assertHostLaunch();
     logger.info('CodeExplorer: starting MCP server');
 
     const binary = this.resolveBinary();
@@ -409,6 +417,7 @@ export class CodeExplorerManager {
       );
     }
 
+    assertHostLaunch();
     this.mcpProcess = spawn(binary, ['mcp'], {
       cwd: this.repoPath,
       stdio: ['pipe', 'pipe', 'pipe'],

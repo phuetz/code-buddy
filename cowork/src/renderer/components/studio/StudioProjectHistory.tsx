@@ -5,6 +5,7 @@
  * follows its cwd and cold-session hydration restores the conversation).
  */
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 import { FolderGit2 } from 'lucide-react';
 
 import { useAppStore } from '../../store';
@@ -31,7 +32,7 @@ export function recentProjects(sessions: ReadonlyArray<Session>, cap = 8): Proje
         sessionId: session.id,
         cwd,
         name: cwd.split('/').filter(Boolean).pop() ?? cwd,
-        title: session.title || 'Untitled',
+        title: session.title || '',
         updatedAt: session.updatedAt,
       });
     }
@@ -40,6 +41,7 @@ export function recentProjects(sessions: ReadonlyArray<Session>, cap = 8): Proje
 }
 
 export function StudioProjectHistory() {
+  const { t, i18n } = useTranslation();
   const sessions = useAppStore((s) => s.sessions);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const projects = useMemo(() => recentProjects(sessions), [sessions]);
@@ -49,7 +51,7 @@ export function StudioProjectHistory() {
   return (
     <div className="mx-auto mt-6 w-full max-w-4xl" data-testid="studio-project-history">
       <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        Recent projects
+        {t('studio.projectHistory.recent', 'Recent projects')}
       </h3>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {projects.map((project) => (
@@ -64,9 +66,9 @@ export function StudioProjectHistory() {
               <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">{project.name}</span>
             </div>
-            <p className="mt-1 line-clamp-1 text-[11px] text-muted-foreground">{project.title}</p>
+            <p className="mt-1 line-clamp-1 text-[11px] text-muted-foreground">{project.title || t('studio.projectHistory.untitled', 'Untitled')}</p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {new Date(project.updatedAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })}
+              {new Date(project.updatedAt).toLocaleDateString(i18n.language === 'en' ? 'en-US' : i18n.language, { day: 'numeric', month: 'short' })}
             </p>
           </button>
         ))}

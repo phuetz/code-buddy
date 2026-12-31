@@ -25,8 +25,9 @@
  *   GET    /api/workflows/:id/optimize — Run AFlow optimization
  */
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { logger } from '../../utils/logger.js';
+import { boundEntries, canUseResource, resourceOwner } from '../middleware/resource-access.js';
 import type { LobsterWorkflow, WorkflowRunResult } from '../../workflows/lobster-engine.js';
 import type { RouteHandler } from './canvas.js';
 
@@ -41,13 +42,18 @@ export interface StoredWorkflow {
   positions: Record<string, { x: number; y: number }>;
   createdAt: Date;
   updatedAt: Date;
+  /** Who created it (see resource-access.ts). */
+  owner?: string;
 }
+
+const MAX_WORKFLOWS = 500;
+const MAX_WORKFLOW_RUNS = 1000;
 
 class WorkflowStore {
   private workflows = new Map<string, StoredWorkflow>();
   private idCounter = 0;
 
-  save(workflow: LobsterWorkflow, positions: Record<string, { x: number; y: number }>, id?: string): StoredWorkflow {
+  save(workflow: LobsterWorkflow, positions: Record<string, { x: number; y: number }>, id?: string, owner?: string): StoredWorkflow {
     const now = new Date();
     const existing = id ? this.workflows.get(id) : undefined;
 
@@ -57,9 +63,11 @@ class WorkflowStore {
       positions,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
+      owner: existing ? existing.owner : owner,
     };
 
     this.workflows.set(stored.id, stored);
+    boundEntries(this.workflows, MAX_WORKFLOWS);
     return stored;
   }
 
@@ -338,6 +346,7 @@ class WorkflowRunTracker {
       startedAt: new Date(),
     };
     this.runs.set(record.runId, record);
+    boundEntries(this.runs, MAX_WORKFLOW_RUNS);
     return record;
   }
 
@@ -367,10 +376,15 @@ const runTracker = new WorkflowRunTracker();
 
 export function createWorkflowApiRouter(): Router {
   const router = Router();
+  /** Another user's workflow answers like a missing one. */
+  const find = (req: Request<{ id: string }>): StoredWorkflow | undefined => {
+    const stored = workflowStore.get(req.params.id);
+    return stored && canUseResource(req, stored.owner) ? stored : undefined;
+  };
 
   // GET /api/workflows — List all workflows
-  router.get('/', (_req, res) => {
-    const list = workflowStore.list().map(w => ({
+  router.get('/', (req, res) => {
+    const list = workflowStore.list().filter(w => canUseResource(req, w.owner)).map(w => ({
       id: w.id,
       name: w.workflow.name,
       version: w.workflow.version,
@@ -423,7 +437,7 @@ export function createWorkflowApiRouter(): Router {
       return;
     }
 
-    const stored = workflowStore.save(workflow, positions ?? {});
+    const stored = workflowStore.save(workflow, positions ?? {}, undefined, resourceOwner(req));
     logger.debug('Workflow created via REST API', { id: stored.id, name: workflow.name });
     res.status(201).json({
       id: stored.id,
@@ -437,7 +451,7 @@ export function createWorkflowApiRouter(): Router {
 
   // GET /api/workflows/:id — Get workflow details
   router.get('/:id', (req, res) => {
-    const stored = workflowStore.get(req.params.id);
+    const stored = find(req);
     if (!stored) {
       res.status(404).json({ error: 'Workflow not found' });
       return;
@@ -453,7 +467,7 @@ export function createWorkflowApiRouter(): Router {
 
   // PUT /api/workflows/:id — Update a workflow
   router.put('/:id', (req, res) => {
-    const existing = workflowStore.get(req.params.id);
+    const existing = find(req);
     if (!existing) {
       res.status(404).json({ error: 'Workflow not found' });
       return;
@@ -489,7 +503,7 @@ export function createWorkflowApiRouter(): Router {
 
   // DELETE /api/workflows/:id — Delete a workflow
   router.delete('/:id', (req, res) => {
-    const existing = workflowStore.get(req.params.id);
+    const existing = find(req);
     if (!existing) {
       res.status(404).json({ error: 'Workflow not found' });
       return;
@@ -501,7 +515,7 @@ export function createWorkflowApiRouter(): Router {
 
   // POST /api/workflows/:id/run — Execute a workflow
   router.post('/:id/run', async (req, res) => {
-    const stored = workflowStore.get(req.params.id);
+    const stored = find(req);
     if (!stored) {
       res.status(404).json({ error: 'Workflow not found' });
       return;
@@ -563,7 +577,7 @@ export function createWorkflowApiRouter(): Router {
 
   // GET /api/workflows/:id/status — Get execution status
   router.get('/:id/status', (req, res) => {
-    const stored = workflowStore.get(req.params.id);
+    const stored = find(req);
     if (!stored) {
       res.status(404).json({ error: 'Workflow not found' });
       return;
@@ -595,7 +609,7 @@ export function createWorkflowApiRouter(): Router {
 
   // GET /api/workflows/:id/optimize — Run AFlow optimization
   router.get('/:id/optimize', async (req, res) => {
-    const stored = workflowStore.get(req.params.id);
+    const stored = find(req);
     if (!stored) {
       res.status(404).json({ error: 'Workflow not found' });
       return;

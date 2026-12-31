@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, checkRequestAddress, EndpointRefusedError } from '../providers/model-egress.js';
 /**
  * Update Command
  *
@@ -64,6 +65,7 @@ export async function fetchNpmRelease(
 ): Promise<NpmRegistryRelease> {
   if (!fetchImpl) throw new Error('fetch is unavailable on this Node.js runtime.');
   const registryUrl = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
+  checkRequestAddress(registryUrl);
   const response = await fetchImpl(registryUrl, {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(5000),
@@ -141,7 +143,7 @@ export function createUpdateCommand(dependencies: UpdateCommandDependencies = {}
       if (opts.channel) {
         try {
           manager.setChannel(opts.channel);
-          console.log(`Update channel switched to: ${opts.channel}`);
+          console.log(`Update channel for this run only (not saved): ${opts.channel}`);
         } catch (err) {
           console.error((err as Error).message);
           process.exit(1);
@@ -197,13 +199,14 @@ export function createUpdateCommand(dependencies: UpdateCommandDependencies = {}
       console.log(`\nInstalling ${packageName}@${npmTag}...`);
 
       try {
+        checkAutomaticNetwork('npm update');
         execSync(`npm install -g ${packageName}@${npmTag}`, {
           stdio: 'inherit',
         });
         console.log(`\nUpdate complete. Restart your terminal to use the new version.`);
       } catch (err) {
         logger.error('Update failed', { err });
-        console.error('Update failed. Try running with sudo or check your npm permissions.');
+        console.error(err instanceof EndpointRefusedError ? err.message : 'Update failed. Try running with sudo or check your npm permissions.');
         process.exit(1);
       }
     });
@@ -232,11 +235,12 @@ async function performGitHubInstall(ref: string): Promise<void> {
   console.log(`  Command: ${installCmd}\n`);
 
   try {
+    checkAutomaticNetwork('GitHub update');
     execSync(installCmd, { stdio: 'inherit' });
     console.log('\nUpdate complete. Restart your terminal to use the new version.');
   } catch (err) {
     logger.error('GitHub install failed', { err });
-    console.error('GitHub install failed. Check your network and npm permissions.');
+    console.error(err instanceof EndpointRefusedError ? err.message : 'GitHub install failed. Check your network and npm permissions.');
     process.exit(1);
   }
 }

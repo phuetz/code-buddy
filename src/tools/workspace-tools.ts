@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyLines } from './tool-preview.js';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import type { ToolResult } from '../types/index.js';
@@ -340,10 +341,10 @@ export class WorkspaceReadTool implements ITool {
       } finally {
         await handle.close();
       }
-      const allLines = content.split('\n');
+      const allLines = maskKeyLines(content.split('\n'));
       const offset = (input.offset as number | undefined) ?? 0;
       const limit = (input.limit as number | undefined) ?? allLines.length;
-      const selected = allLines.slice(offset, offset + limit);
+      const selected = allLines.slice(offset, offset + limit).map(cleanPreviewValue);
       const output = selected.map((line, index) => `${offset + index + 1}: ${line}`).join('\n');
       const relative = path.relative(repo.path, canonical).split(path.sep).join('/');
       return {

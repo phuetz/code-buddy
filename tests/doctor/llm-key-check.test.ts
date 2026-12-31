@@ -55,6 +55,14 @@ describe('checkLlmKeysLive', () => {
     expect(quota!.message).toContain('quota');
   });
 
+  it('reports a refused redirect without sending the key again', async () => {
+    process.env.OPENAI_API_KEY = 'sk-test';
+    const f = fakeFetch(307);
+    const [check] = await checkLlmKeysLive(f);
+    expect(check).toMatchObject({ status: 'warn', message: 'unexpected HTTP 307 from models endpoint' });
+    expect(f).toHaveBeenCalledTimes(1);
+  });
+
   it('is offline-safe: network failure → warn, never throws', async () => {
     process.env.ANTHROPIC_API_KEY = 'sk-ant-test';
     const f = vi.fn(async () => {

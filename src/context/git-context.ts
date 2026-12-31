@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Git Context Utility
  *
@@ -240,7 +241,7 @@ function execGitTimeout(
     let stdout = '';
     let settled = false;
 
-    const proc = spawn('git', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn('git', withGitSafety(args, cwd), { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
 
     const timer = setTimeout(() => {
       if (!settled) {

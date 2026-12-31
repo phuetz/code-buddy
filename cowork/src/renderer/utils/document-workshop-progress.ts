@@ -471,25 +471,16 @@ export function getDocumentWorkshopProgress(
     bindingCount: countQuestionEvidenceBindings(corpus),
     artifactCount: visibleArtifactCount,
   };
-  const visible =
-    sourceDone ||
-    readDone ||
-    readActive ||
-    contextDone ||
-    contextActive ||
-    questionsDone ||
-    questionsActive ||
-    imagesDone ||
-    imagesActive ||
-    ocrDone ||
-    ocrActive ||
-    answersDone ||
-    answersActive ||
-    deliverableDone ||
-    deliverableMessageDone ||
-    deliverableActive ||
-    traceabilityDone ||
-    visibleArtifactCount > 0;
+  // Generic artifacts, questions and functional-analysis prose also occur in
+  // coding/chat sessions. Progress hints only apply once a document workflow
+  // is established; they must not open the Word workshop on their own.
+  const visible = sourceDone || hasStep(traceSteps, (step) =>
+    isDocumentImageExtractionStep(step) || isDocumentGenerationStep(step) ||
+    ['document', 'pdf'].includes(normalizeIdentifier(step.toolName))
+  ) || assistantMessageMatches(messages, [
+    /\bdocx\b/,
+    /\b(?:atelier word|document workshop|traceabilite atelier|workshop traceability)\b/,
+  ]);
 
   const steps: DocumentWorkshopStep[] = [
     { id: 'source', status: stepStatus(sourceDone, false) },

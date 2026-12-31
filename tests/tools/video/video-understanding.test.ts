@@ -279,6 +279,11 @@ describe('media-fetch YouTube player-client fallbacks', () => {
     ]);
   });
 
+  it('follows the decision of the caller rather than the text', () => {
+    expect(resolvePlayerClientChain('https://youtu.be/x', {}, false)).toEqual([undefined]);
+    expect(resolvePlayerClientChain('https://exemple.invalid/a', {}, true)).toEqual([undefined, ...YOUTUBE_CLIENT_FALLBACKS]);
+  });
+
   it('lets CODEBUDDY_YTDLP_PLAYER_CLIENTS override or disable the chain', () => {
     expect(
       resolvePlayerClientChain('https://youtu.be/x', { CODEBUDDY_YTDLP_PLAYER_CLIENTS: 'ios, web' }),

@@ -28,6 +28,10 @@ describe('reconcileModelForBackend', () => {
     expect(reconcileModelForBackend('codex-mini-latest', CODEX, 'gpt-5.5')).toBe('codex-mini-latest');
   });
 
+  it('preserves an explicit -m model absent from the offline Codex list', () => {
+    expect(reconcileModelForBackend('gpt-6.9-unlisted', CODEX, 'gpt-6-sol', true)).toBe('gpt-6.9-unlisted');
+  });
+
   it('is a no-op for non-Codex backends (never rewrites a legitimate model)', () => {
     expect(reconcileModelForBackend('grok-code-fast-1', 'https://api.x.ai/v1', 'grok-3-fast')).toBe(
       'grok-code-fast-1',
@@ -43,7 +47,7 @@ describe('reconcileModelForBackend', () => {
  * present the explicit login must win — mirroring the ChatGPT-login precedence
  * already documented in index.ts.
  *
- * Measured live on 2026-09-02: Patrice's API key was out of credits (403
+ * Measured live on 2026-09-02: Auteur's API key was out of credits (403
  * permission-denied) while his subscription token answered normally, and naming
  * a model on the command line was enough to swap the working credential for the
  * dead one.

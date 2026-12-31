@@ -145,14 +145,14 @@ export const SEED_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
     query: 'str_replace',
     expectIncludes: ['omission placeholder', 'rest of code'],
     description: 'Use str_replace with exact matching and never leave omission placeholders like rest of code.',
-    source: 'CLAUDE.md:210',
+    source: 'docs/agents-reference.md:70',
   },
   {
     id: 'verify-before-finishing',
     query: 'verificationenforcement',
     expectIncludes: ['verify before finishing', 'file changes'],
     description: 'Always verify changes with targeted test runs before considering a task finished.',
-    source: 'CLAUDE.md:99',
+    source: 'CLAUDE.md:31',
   },
   {
     id: 'report-before-inspection',
@@ -173,14 +173,14 @@ export const SEED_BENCHMARK_SCENARIOS: BenchmarkScenario[] = [
     query: 'self-improvement',
     expectIncludes: ['reversible learnable', 'never edits src'],
     description: 'Self-improvement engine operates strictly on reversible layers, never modifying src/ directly.',
-    source: 'CLAUDE.md:119',
+    source: '.claude/rules/architecture.md:20',
   },
   {
     id: 'peer-tool-fails-closed',
     query: 'peer.tool.invoke',
     expectIncludes: ['peer_workspace_not_configured', 'fails closed'],
     description: 'Peer tool invocation fails closed if peer tool workspace root is not configured.',
-    source: 'CLAUDE.md:139',
+    source: '.claude/rules/architecture.md:19',
   },
   {
     id: 'batch-anti-tautology-guard',

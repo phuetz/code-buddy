@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Browser backend readiness for the native Hermes-inspired profile.
  *
@@ -14,6 +16,7 @@ import { isAbsolute, join, resolve } from 'path';
 import type { Browser, BrowserContext } from 'playwright';
 import { executeBrowserUseAction } from '../browser-automation/browser-use-runner.js';
 import { closeCamofox, launchCamofox } from '../browser-automation/camofox-runner.js';
+import { importOptionalPeer, OptionalPeerMissingError, STAGEHAND_PEER } from '../utils/optional-peer.js';
 
 export type HermesBrowserBackendStatus = 'available' | 'configured' | 'missing' | 'unsupported';
 export type HermesBrowserSmokeStatus = 'passed' | 'failed' | 'blocked' | 'unsupported' | 'not-runnable';
@@ -244,12 +247,14 @@ function browserbaseBackend(env: NodeJS.ProcessEnv): HermesBrowserBackend {
     credentialSources,
     smokeCommand: runnable ? 'buddy hermes browser-smoke browserbase --json' : null,
     notes: [
-      'Stagehand is installed locally; managed Browserbase execution uses a real opt-in smoke runner when project credentials are present.',
+      stagehandVersion
+        ? 'Stagehand is installed locally; managed Browserbase execution uses a real opt-in smoke runner when project credentials are present.'
+        : 'Stagehand is an optional peer dependency, not installed with Code Buddy.',
     ],
     remediation: runnable
       ? []
       : configured
-        ? ['Install @browserbasehq/stagehand before selecting Browserbase smoke runs.']
+        ? [`Install ${STAGEHAND_PEER.packageName} before selecting Browserbase smoke runs: npm install -g "${STAGEHAND_PEER.packageName}@${STAGEHAND_PEER.versionRange}"`]
         : ['Set BROWSERBASE_API_KEY and BROWSERBASE_PROJECT_ID for managed browser sessions.'],
   };
 }
@@ -650,7 +655,9 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
   } | null = null;
 
   try {
-    const { Stagehand } = await import('@browserbasehq/stagehand');
+    checkAutomaticNetwork('Browserbase', env);
+    const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
+    assertHostLaunch();
     stagehand = new Stagehand({
       env: 'BROWSERBASE',
       apiKey,
@@ -669,6 +676,7 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
       page?: unknown;
     };
 
+    assertHostLaunch();
     await stagehand.init();
     const page = resolveStagehandActivePage(stagehand as {
       page?: unknown;
@@ -729,7 +737,7 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
       ok: false,
       output: message,
       startedAt: started.toISOString(),
-      status: 'failed',
+      status: error instanceof OptionalPeerMissingError ? 'not-runnable' : 'failed',
       stdout: '',
       stderr: message,
       session: stagehand
@@ -900,6 +908,7 @@ async function runLocalPlaywrightSmoke(
 
   try {
     const playwright = await import('playwright');
+    assertHostLaunch();
     browser = await playwright.chromium.launch({ headless: true });
     context = await browser.newContext();
     const artifactDir = await createBrowserSmokeArtifactDir(options.artifactsDir);
@@ -1066,6 +1075,11 @@ export async function runHermesBrowserBackendSmoke(
   }
 
   if (backend.id === 'browserbase') {
+    try {
+      checkAutomaticNetwork('Browserbase', env);
+    } catch (error) {
+      return blockedSmokeResult(backendId, 'blocked', errorMessage(error), { backend, now: timestamp });
+    }
     return runBrowserbaseSmoke(now, env);
   }
 

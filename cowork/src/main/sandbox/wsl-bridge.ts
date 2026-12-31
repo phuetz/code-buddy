@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 /**
  * WSL Bridge - Communication bridge between Windows and WSL2
  *
@@ -160,7 +161,7 @@ export class WSLBridge implements SandboxExecutor {
       // First, try a simple WSL command to check if it works at all
       try {
         await execFileAsync('wsl', ['--status'], { timeout: 5000 });
-      } catch (statusError) {
+      } catch {
         log('[WSL] WSL --status failed, WSL may not be properly configured');
         // Continue anyway, as --status might not be available on older versions
       }
@@ -221,7 +222,7 @@ export class WSLBridge implements SandboxExecutor {
           nodeVersion = output;
           log('[WSL] Node.js found:', nodeVersion);
         }
-      } catch (error) {
+      } catch {
         // Try alternative: check with nvm
         try {
           const nvmResult = await execFileAsync(
@@ -269,7 +270,7 @@ export class WSLBridge implements SandboxExecutor {
             claudeCodeAvailable = true;
             log('[WSL] claude-code found:', output);
           }
-        } catch (error) {
+        } catch {
           log('[WSL] claude-code not found');
           claudeCodeAvailable = false;
         }
@@ -305,7 +306,7 @@ export class WSLBridge implements SandboxExecutor {
             pipAvailable = false;
           }
         }
-      } catch (error) {
+      } catch {
         log('[WSL] Python not found');
         pythonAvailable = false;
       }
@@ -354,6 +355,7 @@ export class WSLBridge implements SandboxExecutor {
    * Note: Prefers nvm (no sudo required) over apt (requires sudo)
    */
   static async installNodeInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Node.js in WSL...');
 
@@ -385,7 +387,7 @@ export class WSLBridge implements SandboxExecutor {
       // Update package list and install Node.js via NodeSource
       const commands = [
         'sudo DEBIAN_FRONTEND=noninteractive apt-get update -y',
-        'curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -',
+        'curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -',
         'sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs',
       ];
 
@@ -414,6 +416,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Node.js via nvm (no sudo required)
    */
   static async installNodeViaNvm(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Node.js via nvm (no sudo required)...');
 
@@ -434,7 +437,7 @@ export class WSLBridge implements SandboxExecutor {
       );
 
       // Step 2: Install node using nvm
-      log('[WSL] Step 2: Installing Node.js 20 via nvm...');
+      log('[WSL] Step 2: Installing Node.js 22.23.4 via nvm...');
       await execFileAsync(
         'wsl',
         [
@@ -443,7 +446,7 @@ export class WSLBridge implements SandboxExecutor {
           '-e',
           'bash',
           '-c',
-          'source ~/.nvm/nvm.sh && nvm install 20 && nvm alias default 20',
+          'source ~/.nvm/nvm.sh && nvm install 22.23.4 && nvm alias default 22.23.4',
         ],
         { timeout: 180000, encoding: 'utf-8' }
       );
@@ -474,6 +477,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Python in WSL
    */
   static async installPythonInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing Python in WSL...');
 
@@ -552,6 +556,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install Python packages commonly needed by skills (PDF, PPTX, etc.)
    */
   static async installSkillDependencies(distro: string): Promise<void> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing skill dependencies (markitdown, pypdf, etc.)...');
 
@@ -598,6 +603,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install pip in WSL (when Python exists but pip doesn't)
    */
   static async installPipInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing pip in WSL...');
 
@@ -660,6 +666,7 @@ export class WSLBridge implements SandboxExecutor {
    * Install claude-code in WSL
    */
   static async installClaudeCodeInWSL(distro: string): Promise<boolean> {
+    checkAutomaticNetwork('sandbox installation');
     WSLBridge.validateDistroName(distro);
     log('[WSL] Installing claude-code in WSL...');
 
@@ -845,6 +852,7 @@ export class WSLBridge implements SandboxExecutor {
 
     // Handle stdout (JSON-RPC responses)
     const MAX_BUFFER_SIZE = 10 * 1024 * 1024; // 10MB limit
+    this.wslProcess.stdin?.on?.('error', () => {});
     this.wslProcess.stdout?.on('data', (data: Buffer) => {
       try {
         this.buffer += data.toString();
@@ -1121,6 +1129,7 @@ export class WSLBridge implements SandboxExecutor {
       env?: Record<string, string>;
     } = {}
   ): Promise<AsyncIterable<unknown>> {
+    checkAutomaticNetwork('Claude CLI');
     if (!this.isInitialized) {
       throw new Error('WSL bridge not initialized');
     }

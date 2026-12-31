@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,20 @@ function fixture(): Catalog {
   };
 }
 
+// Un seul catalogue réel pour les tests qui portent sur le dépôt. Sa génération prend 3 à 4 s
+// au repos mais dépasse 20 s sous gel cyclique (2,5 s / 0,4 s) ou sous la charge de la suite
+// complète : elle se fait donc une fois, dans un hook au délai explicite, et non deux fois
+// dans le délai de 20 s de chaque test. Un test qui modifie le catalogue travaille sur une copie.
+const LIVE_CATALOG_TIMEOUT_MS = 180_000;
+let liveCatalogCache: Catalog | undefined;
+const liveCatalog = (): Catalog => {
+  if (!liveCatalogCache) throw new Error('catalogue réel absent : le hook beforeAll a échoué');
+  return liveCatalogCache;
+};
+
 describe('DGM catalogue coverage', () => {
+  beforeAll(() => { liveCatalogCache = generateCatalog(checkout); }, LIVE_CATALOG_TIMEOUT_MS);
+
   it('keeps technical descriptions and real representative paths for the new domains', () => {
     for (const id of ['computer-use', 'messaging-channels', 'http-api', 'configuration', 'cowork-gui']) {
       const area = CURATED_FEATURES.find((feature) => feature.id === id);
@@ -66,7 +79,7 @@ describe('DGM catalogue coverage', () => {
   });
 
   it('calculates coverage from the real generated catalogue without losing or duplicating an ID', () => {
-    const catalog = generateCatalog(checkout);
+    const catalog = liveCatalog();
     const coverage = buildCatalogCoverage(catalog, CURATED_FEATURES);
     expect(coverage.total).toBe(catalog.entries.length);
     expect(coverage.assigned + coverage.unassigned).toBe(coverage.total);
@@ -81,7 +94,8 @@ describe('DGM catalogue coverage', () => {
   });
 
   it('keeps complete coverage when a new environment reader extends the generated catalogue', () => {
-    const catalog = generateCatalog(checkout);
+    const shared = liveCatalog();
+    const catalog: Catalog = { ...shared, entries: [...shared.entries] };
     catalog.entries.push({
       id: 'environment:CODEBUDDY_FUTURE_OPTION', family: 'environment', name: 'CODEBUDDY_FUTURE_OPTION',
       sources: [{ file: 'src/config/config-schema.ts', line: 1, commit: 'fixture' }],
@@ -89,6 +103,7 @@ describe('DGM catalogue coverage', () => {
     const coverage = buildCatalogCoverage(catalog, CURATED_FEATURES);
     expect(coverage.total).toBe(catalog.entries.length);
     expect(coverage.unmatched).toEqual([]);
+    expect(shared.entries.some((entry) => entry.id === 'environment:CODEBUDDY_FUTURE_OPTION')).toBe(false);
   });
 
   it('uses reader paths for environment variables and configuration for unknown readers', () => {

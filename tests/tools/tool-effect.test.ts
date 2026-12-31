@@ -98,7 +98,7 @@ const EMISSION_JUSTIFICATION: Record<string, string> = {
   device_manage: 'ssh/adb',
   spawn_parallel_agents: 'spawn agents',
   task_verify: 'may execute tests',
-  terminate: 'process kill',
+  terminate: 'signals agent loop termination',
   verify: 'may execute tests',
   delegate_agent: 'spawn agent',
   peer_delegate: 'fleet network',

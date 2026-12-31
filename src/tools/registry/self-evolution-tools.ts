@@ -11,6 +11,7 @@ import type {
 } from './types.js';
 import {
   formatEvolutionNotesSummary,
+  PRODUCT_CHANGELOG_PATH,
   queryEvolutionNotes,
   readEvolutionNotes,
 } from '../../self-model/evolution-notes.js';
@@ -29,10 +30,7 @@ export class SelfEvolutionTool implements ITool {
   readonly description =
     "Read documented changes in Code Buddy's own CHANGELOG, filtered by recency or subject. Read-only, local, and never fleet-safe.";
 
-  async execute(
-    input: Record<string, unknown>,
-    context?: IToolExecutionContext,
-  ): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, _context?: IToolExecutionContext): Promise<ToolResult> {
     const since = stringInput(input.since);
     const subject = stringInput(input.subject);
     const limit = typeof input.limit === 'number' && Number.isFinite(input.limit)
@@ -40,7 +38,7 @@ export class SelfEvolutionTool implements ITool {
       : 5;
     try {
       const notes = queryEvolutionNotes(
-        await readEvolutionNotes({ workDir: context?.cwd }),
+        await readEvolutionNotes(),
         {
           ...(since ? { since } : {}),
           ...(subject ? { subject } : {}),
@@ -49,8 +47,8 @@ export class SelfEvolutionTool implements ITool {
       );
       return {
         success: true,
-        output: formatEvolutionNotesSummary(notes),
-        data: { notes },
+        output: `Source: ${PRODUCT_CHANGELOG_PATH}\n${formatEvolutionNotesSummary(notes)}`,
+        data: { notes, source: PRODUCT_CHANGELOG_PATH },
       };
     } catch (error) {
       return {
@@ -67,7 +65,7 @@ export class SelfEvolutionTool implements ITool {
       parameters: {
         type: 'object',
         properties: {
-          since: { type: 'string', description: 'Inclusive YYYY-MM-DD start date.', maxLength: 10 },
+          since: { type: 'string', description: 'Inclusive YYYY-MM-DD start date. Excludes undated notes.', maxLength: 10 },
           subject: { type: 'string', description: 'Subject filter, for example voice or memory.', maxLength: 120 },
           limit: { type: 'number', description: 'Maximum number of notes (1–20).', minimum: 1, maximum: 20 },
         },

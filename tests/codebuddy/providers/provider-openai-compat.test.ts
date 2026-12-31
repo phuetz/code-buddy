@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const providerMocks = vi.hoisted(() => ({
   create: vi.fn(),
   getModelInfo: vi.fn(() => ({ provider: 'xai' })),
+  explicitlyConfigured: false,
 }));
 
 vi.mock('openai', () => {
@@ -24,7 +25,8 @@ vi.mock('../../../src/utils/retry.js', () => ({
 }));
 
 vi.mock('../../../src/agent/extended-thinking.js', () => ({
-  getExtendedThinking: () => ({ getThinkingConfig: () => ({}) }),
+  getExtendedThinking: () => ({ getThinkingConfig: () => ({}), isExplicitlyConfigured: () => providerMocks.explicitlyConfigured }),
+  THINKING_LEVEL_BUDGETS: { high: 8192, xhigh: 16384 },
 }));
 
 import { OpenAICompatProvider } from '../../../src/codebuddy/providers/provider-openai-compat.js';
@@ -69,6 +71,7 @@ async function* emptyStream() {
 }
 
 beforeEach(() => {
+  providerMocks.explicitlyConfigured = false;
   providerMocks.create.mockReset();
   providerMocks.getModelInfo.mockReset().mockReturnValue({ provider: 'xai' });
 });
@@ -78,6 +81,26 @@ afterEach(() => {
 });
 
 describe('OpenAICompatProvider request payloads', () => {
+  it('sends the per-turn automatic thinking budget on xAI requests', async () => {
+    providerMocks.create.mockResolvedValueOnce(successResponse()).mockResolvedValueOnce(successStream());
+    const provider = createProvider();
+    const options = { autoThinkingLevel: 'high' } as never;
+    await provider.chat([{ role: 'user', content: 'complex' }], [], options);
+    for await (const _chunk of provider.chatStream([{ role: 'user', content: 'complex' }], [], options)) { /* drain */ }
+    expect(providerMocks.create.mock.calls[0]?.[0].thinking).toEqual({ type: 'enabled', budget_tokens: 8192 });
+    expect(providerMocks.create.mock.calls[1]?.[0].thinking).toEqual({ type: 'enabled', budget_tokens: 8192 });
+  });
+
+  it('respects an explicit off setting and does not send the hint to other providers', async () => {
+    providerMocks.explicitlyConfigured = true;
+    providerMocks.create.mockResolvedValueOnce(successResponse()).mockResolvedValueOnce(successResponse());
+    await createProvider().chat([{ role: 'user', content: 'complex' }], [], { autoThinkingLevel: 'xhigh' });
+    providerMocks.explicitlyConfigured = false;
+    await createProvider('https://api.openai.com/v1', 'other-model').chat([{ role: 'user', content: 'complex' }], [], { autoThinkingLevel: 'xhigh' });
+    expect(providerMocks.create.mock.calls[0]?.[0].thinking).toBeUndefined();
+    expect(providerMocks.create.mock.calls[1]?.[0].thinking).toBeUndefined();
+  });
+
   it('measures from request send to the first token-bearing chunk and complete message', async () => {
     const now = vi.fn()
       .mockReturnValueOnce(100)
@@ -132,6 +155,31 @@ describe('OpenAICompatProvider request payloads', () => {
       outputTokens: 3,
     });
     expect(now).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not record a failed stream as a completed latency sample', async () => {
+    const recorder = new TurnMetricsRecorder({ persist: false });
+    const end = vi.spyOn(recorder, 'endTurn');
+    providerMocks.create.mockRejectedValueOnce(new Error('fetch failed'));
+    const drain = async () => {
+      for await (const _chunk of createProvider().chatStream([{ role: 'user', content: 'hello' }], [], { turnMetrics: { recorder } })) { /* drain */ }
+    };
+    await expect(drain()).rejects.toThrow();
+    expect(end).not.toHaveBeenCalled();
+  });
+
+  it.each(['response', 'fallback'])('records successful %s adaptation as a completed latency sample', async (mode) => {
+    const recorder = new TurnMetricsRecorder({ persist: false });
+    const end = vi.spyOn(recorder, 'endTurn');
+    if (mode === 'response') {
+      providerMocks.create.mockResolvedValueOnce(successResponse());
+    } else {
+      providerMocks.create.mockResolvedValueOnce({ unexpected: true }).mockResolvedValueOnce(successResponse());
+    }
+    for await (const _chunk of createProvider().chatStream(
+      [{ role: 'user', content: 'hello' }], [], { turnMetrics: { recorder } },
+    )) { /* drain */ }
+    expect(end).toHaveBeenCalledTimes(1);
   });
 
   it('rejects a non-streaming response with empty choices', async () => {

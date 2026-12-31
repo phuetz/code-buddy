@@ -1,3 +1,5 @@
+import { hookCommandRefusal, spawnHook } from './hook-process.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 /**
  * Lifecycle Hooks System
  *
@@ -15,12 +17,14 @@
  * - post-response: After LLM response is received
  */
 
-import { spawn, SpawnOptions } from "child_process";
+import type { SpawnOptions } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { EventEmitter } from "events";
 import { logger } from "../utils/logger.js";
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { loadHookConfig, canExecuteLoadedHook, buildHookEnv, hookShell } from './project-hook-config.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { projectToolCommand } from '../security/project-tool.js';
 
 /**
  * Hook types
@@ -91,6 +95,8 @@ export interface HookDefinition {
   type: HookType;
   command?: string;
   script?: string;
+  /** Used by the built-in hooks: a tool of the project which receives the edited file. */
+  tool?: string[];
   handler?: (context: HookContext) => Promise<HookResult>;
   enabled: boolean;
   timeout: number;
@@ -144,7 +150,7 @@ export const BUILTIN_HOOKS: HookDefinition[] = [
   {
     name: "lint-on-edit",
     type: "post-edit",
-    command: "npx eslint --fix ${file}",
+    tool: ['npx', 'eslint', '--fix'],
     enabled: false,
     timeout: 10000,
     failOnError: false,
@@ -153,7 +159,7 @@ export const BUILTIN_HOOKS: HookDefinition[] = [
   {
     name: "format-on-edit",
     type: "post-edit",
-    command: "npx prettier --write ${file}",
+    tool: ['npx', 'prettier', '--write'],
     enabled: false,
     timeout: 5000,
     failOnError: false,
@@ -162,7 +168,7 @@ export const BUILTIN_HOOKS: HookDefinition[] = [
   {
     name: "test-on-edit",
     type: "post-edit",
-    command: "npm test -- --findRelatedTests ${file}",
+    tool: ['npx', 'jest', '--findRelatedTests'],
     enabled: false,
     timeout: 60000,
     failOnError: false,
@@ -212,19 +218,9 @@ export class HooksManager extends EventEmitter {
 
     // Load from config file if exists
     const configPath = path.join(this.workingDirectory, this.config.configPath);
-    if (fs.existsSync(configPath)) {
-      try {
-        const fileConfig = readJsonAtomicSync<Record<string, unknown> | null>(configPath, null, { mode: 0o600 });
-        if (!fileConfig) return;
-        if (Array.isArray(fileConfig.hooks)) {
-          for (const hook of fileConfig.hooks) {
-            this.registerHook(hook);
-          }
-        }
-        logger.debug(`Loaded ${Array.isArray(fileConfig.hooks) ? fileConfig.hooks.length : 0} hooks from ${configPath}`);
-      } catch (error) {
-        logger.warn(`Failed to load hooks config: ${error}`);
-      }
+    const fileConfig = loadHookConfig<{ hooks?: HookDefinition[] }>(this.workingDirectory, configPath);
+    if (Array.isArray(fileConfig?.hooks)) {
+      for (const hook of fileConfig.hooks) this.registerHook(hook);
     }
 
     // Add built-in hooks
@@ -294,35 +290,46 @@ export class HooksManager extends EventEmitter {
   }
 
   /**
-   * Execute a shell command
+   * Execute a shell command, or a program and its arguments without a shell
    */
   private async executeCommand(
-    command: string,
+    command: string | string[],
     context: HookContext,
     timeout: number
   ): Promise<HookResult> {
     const startTime = Date.now();
 
-    // Replace variables in command
-    let expandedCommand = command;
-    if (context.file) {
-      expandedCommand = expandedCommand.replace(/\$\{file\}/g, context.file);
-    }
-    if (context.command) {
-      expandedCommand = expandedCommand.replace(/\$\{command\}/g, context.command);
-    }
+    const hookInput = { file: context.file, command: context.command };
+    const refusal = await hookCommandRefusal(this.workingDirectory, typeof command === 'string' ? command : '',
+      { pattern: /\$\{(file|command)\}/g, names: ['file', 'command'], values: {}, hookInput });
+    if (refusal) return { success: false, error: refusal, duration: Date.now() - startTime, abort: true };
 
     return new Promise((resolve) => {
+      const inShell = typeof command === 'string';
+      const windows = process.platform === 'win32';
+      const shell = windows && inShell ? hookShell(command) : undefined;
       const options: SpawnOptions = {
         cwd: this.workingDirectory,
-        timeout,
-        shell: true,
+        shell: !windows && inShell,
+        ...shell?.options,
+        windowsHide: true,
+        env: { ...buildHookEnv(), FILE: context.file ?? '', COMMAND: context.command ?? '', HOOK_INPUT: JSON.stringify(hookInput) },
       };
 
       let stdout = "";
       let stderr = "";
 
-      const proc = spawn(expandedCommand, [], options);
+      const [program, ...args] = inShell ? [shell?.executable ?? command, ...(shell?.args ?? [])] : command;
+      const proc = spawnHook(program!, args, options);
+
+      let settled = false;
+      const timer = setTimeout(async () => {
+        settled = true;
+        await stopTimedOutChild(proc);
+        resolve({ success: false, error: 'Hook timed out', duration: Date.now() - startTime });
+      }, timeout);
+      proc.once('close', () => clearTimeout(timer));
+      proc.once('error', () => clearTimeout(timer));
 
       proc.stdout?.on("data", (data) => {
         stdout += data.toString();
@@ -333,6 +340,8 @@ export class HooksManager extends EventEmitter {
       });
 
       proc.on("error", (error) => {
+        if (settled) return;
+        settled = true;
         resolve({
           success: false,
           error: error.message,
@@ -341,6 +350,8 @@ export class HooksManager extends EventEmitter {
       });
 
       proc.on("close", (code) => {
+        if (settled) return;
+        settled = true;
         resolve({
           success: code === 0,
           output: stdout,
@@ -390,7 +401,7 @@ export class HooksManager extends EventEmitter {
     }
 
     const hooks = this.hooks.get(type) || [];
-    const enabledHooks = hooks.filter(h => h.enabled);
+    const enabledHooks = hooks.filter(h => h.enabled && canExecuteLoadedHook(h));
 
     if (enabledHooks.length === 0) {
       return [];
@@ -425,11 +436,19 @@ export class HooksManager extends EventEmitter {
             fullContext,
             hook.timeout || this.config.timeout
           );
-        } else if (hook.script) {
-          // Execute script file
-          const scriptPath = path.join(this.workingDirectory, hook.script);
+        } else if (hook.tool) {
+          // The configuration of a project cannot name a tool: "script" and "command" are shown before the approval.
+          if (!BUILTIN_HOOKS.some(builtin => builtin.tool === hook.tool)) throw new Error('"tool" is only for the built-in hooks');
+          if (!fullContext.file) throw new Error('This hook needs a file');
           result = await this.executeCommand(
-            `node "${scriptPath}"`,
+            projectToolCommand(this.workingDirectory, hook.tool, [fullContext.file]),
+            fullContext,
+            hook.timeout || this.config.timeout
+          );
+        } else if (hook.script) {
+          // The checkout path is data, so no shell reads it.
+          result = await this.executeCommand(
+            projectToolCommand(this.workingDirectory, ['node'], [hook.script]),
             fullContext,
             hook.timeout || this.config.timeout
           );
@@ -444,6 +463,7 @@ export class HooksManager extends EventEmitter {
         };
       }
 
+      if (!result.success && process.env.CODEBUDDY_HOOKS_STRICT === 'true') result = { ...result, abort: true };
       results.push(result);
 
       this.emit("hook:executed", { name: hook.name, type, result });
@@ -493,7 +513,7 @@ export class HooksManager extends EventEmitter {
     let enabledHooks = 0;
 
     for (const [type, hooks] of this.hooks) {
-      const enabled = hooks.filter(h => h.enabled);
+      const enabled = hooks.filter(h => h.enabled && canExecuteLoadedHook(h));
       totalHooks += hooks.length;
       enabledHooks += enabled.length;
 

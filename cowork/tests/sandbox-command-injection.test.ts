@@ -54,6 +54,13 @@ describe('lima-sync sessionId validation', () => {
   });
 });
 
+/** The name is checked before the method starts, awaits or logs anything (the network policy may run first). */
+function expectNothingRunsBetween(methodStart: number, validateCall: number): void {
+  const before = wslBridgeSrc.slice(methodStart, validateCall);
+  expect(before).not.toMatch(/\bawait\b|exec|spawn|testDistro|\blog/i);
+  expect(before.match(/;/g)?.length ?? 0).toBeLessThanOrEqual(1);
+}
+
 describe('wsl-bridge distro name validation', () => {
   it('has validateDistroName method with strict pattern', () => {
     expect(wslBridgeSrc).toContain('private static validateDistroName(distro: string)');
@@ -64,29 +71,28 @@ describe('wsl-bridge distro name validation', () => {
     const methodStart = wslBridgeSrc.indexOf('static async installNodeInWSL(distro: string)');
     const validateCall = wslBridgeSrc.indexOf('WSLBridge.validateDistroName(distro)', methodStart);
     expect(validateCall).toBeGreaterThan(methodStart);
-    // Should be within the first few lines of the method
-    expect(validateCall - methodStart).toBeLessThan(100);
+    expectNothingRunsBetween(methodStart, validateCall);
   });
 
   it('validates distro at the top of installNodeViaNvm', () => {
     const methodStart = wslBridgeSrc.indexOf('static async installNodeViaNvm(distro: string)');
     const validateCall = wslBridgeSrc.indexOf('WSLBridge.validateDistroName(distro)', methodStart);
     expect(validateCall).toBeGreaterThan(methodStart);
-    expect(validateCall - methodStart).toBeLessThan(100);
+    expectNothingRunsBetween(methodStart, validateCall);
   });
 
   it('validates distro at the top of installPythonInWSL', () => {
     const methodStart = wslBridgeSrc.indexOf('static async installPythonInWSL(distro: string)');
     const validateCall = wslBridgeSrc.indexOf('WSLBridge.validateDistroName(distro)', methodStart);
     expect(validateCall).toBeGreaterThan(methodStart);
-    expect(validateCall - methodStart).toBeLessThan(100);
+    expectNothingRunsBetween(methodStart, validateCall);
   });
 
   it('validates distro at the top of installClaudeCodeInWSL', () => {
     const methodStart = wslBridgeSrc.indexOf('static async installClaudeCodeInWSL(distro: string)');
     const validateCall = wslBridgeSrc.indexOf('WSLBridge.validateDistroName(distro)', methodStart);
     expect(validateCall).toBeGreaterThan(methodStart);
-    expect(validateCall - methodStart).toBeLessThan(100);
+    expectNothingRunsBetween(methodStart, validateCall);
   });
 
   it('validates distro in installSkillDependencies', () => {

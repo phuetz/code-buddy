@@ -1,3 +1,4 @@
+import { modelFetch } from '../../providers/model-egress.js';
 /**
  * Ollama Embedding Provider
  *
@@ -407,7 +408,7 @@ export class OllamaEmbeddingProvider extends EventEmitter {
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
     try {
-      const response = await fetch(url, {
+      const response = await modelFetch(url, {
         ...options,
         signal: controller.signal,
       });

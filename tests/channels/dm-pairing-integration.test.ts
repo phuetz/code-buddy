@@ -119,9 +119,20 @@ describe('DM Pairing Integration', () => {
       expect(second.approved).toBe(true);
     });
 
-    it('should always approve group messages (not DMs)', async () => {
+    it('should refuse unknown group senders without starting pairing', async () => {
       const message = makeGroupMessage('telegram', 'unknown-user');
       const status = await checkDMPairing(message);
+
+      expect(status.approved).toBe(false);
+      expect(status.code).toBeUndefined();
+      expect(pairing.listPending()).toHaveLength(0);
+      expect(status.silent).toBe(true);
+      expect(getDMPairing().getPairingMessage(status)).toBe('');
+    });
+
+    it('approves group messages from paired senders', async () => {
+      await getDMPairing().approveDirectly('telegram', 'paired-user');
+      const status = await checkDMPairing(makeGroupMessage('telegram', 'paired-user'));
 
       expect(status.approved).toBe(true);
     });

@@ -7,9 +7,9 @@
 
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join, dirname } from 'path';
-import { homedir } from 'os';
 import { randomUUID } from 'crypto';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 // ============================================================================
 // Types
@@ -97,7 +97,7 @@ export interface SessionData {
 // Interaction Logger
 // ============================================================================
 
-const LOG_DIR = join(homedir(), '.codebuddy', 'logs');
+const LOG_DIR = getCodeBuddyProfilePath('logs');
 const LOG_VERSION = '1.0.0';
 
 /**

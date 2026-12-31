@@ -13,6 +13,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { Box, Text } from 'ink';
 import { useTheme } from '../context/theme-context.js';
 import { formatTokenCount } from '../../utils/token-counter.js';
+import { formatCost } from '../../utils/token-display.js';
 import {
   getLatencyOptimizer,
   getStreamingOptimizer,
@@ -60,16 +61,6 @@ function formatDuration(seconds: number): string {
   const hours = Math.floor(mins / 60);
   const remainingMins = mins % 60;
   return `${hours}h ${remainingMins}m`;
-}
-
-/**
- * Format cost in USD
- */
-function formatCost(cost: number): string {
-  if (cost === 0) return '$0.00';
-  if (cost < 0.01) return `$${(cost * 1000).toFixed(2)}m`; // Show in millicents
-  if (cost < 1) return `$${cost.toFixed(3)}`;
-  return `$${cost.toFixed(2)}`;
 }
 
 /**
@@ -364,6 +355,8 @@ export function StatusBar({
 export function MiniStatusBar({
   tokenCount,
   cost,
+  advisorCosts,
+  contextPercent,
   modelName,
   providerName,
   mode = 'code',
@@ -371,6 +364,8 @@ export function MiniStatusBar({
 }: {
   tokenCount: number;
   cost?: number;
+  advisorCosts?: { executor: number; advisor: number };
+  contextPercent?: number;
   modelName?: string;
   providerName?: string;
   mode?: string;
@@ -395,10 +390,19 @@ export function MiniStatusBar({
         </>
       )}
       <Text color={colors.info}>↑ {formatTokenCount(tokenCount)}</Text>
-      {cost !== undefined && cost > 0 && (
+      {cost !== undefined && (
         <>
           <Text dimColor> • </Text>
           <Text color={colors.success}>{formatCost(cost)}</Text>
+        </>
+      )}
+      {advisorCosts && (
+        <Text color={colors.success}> • exécutant ${advisorCosts.executor.toFixed(4)} · conseiller ${advisorCosts.advisor.toFixed(4)}</Text>
+      )}
+      {contextPercent !== undefined && Number.isFinite(contextPercent) && (
+        <>
+          <Text dimColor> • </Text>
+          <Text color={colors.info}>ctx {contextPercent.toFixed(0)}%</Text>
         </>
       )}
     </Box>

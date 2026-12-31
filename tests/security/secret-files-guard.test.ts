@@ -4,14 +4,17 @@
  * OAuth) et les autres fichiers d'identifiants, sans confirmation.
  *
  * Chaque outil tente ici de lire le fichier de jeton d'un HOME ISOLÉ fabriqué
- * (_qa/securite-2-3-0/home, faux jetons) : refus attendu. Les usages
+ * (dossier temporaire unique, faux jetons) : refus attendu. Les usages
  * légitimes (config non secrète) continuent de marcher.
  */
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 
 const QA = await vi.hoisted(async () => {
-  const { join, normalize } = await import('node:path');
-  const root = normalize(join(process.cwd(), '_qa', 'securite-2-3-0'));
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { mkdtempSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'securite-2-3-0-'));
   const home = join(root, 'home');
   const previousHome = process.env.HOME;
   const previousUserProfile = process.env.USERPROFILE;
@@ -49,6 +52,7 @@ import { PolicyEngine } from '../../src/security/policy-engine.js';
 import { getToolRegistry } from '../../src/tools/registry.js';
 
 const FAKE_TOKEN = 'FAKE-OAUTH-TOKEN-qa-securite-2-3-0';
+const links = canCreateSymlink();
 const HOME = QA.home;
 const CB = path.join(HOME, '.codebuddy');
 const TOKEN_FILE = path.join(CB, 'codex-auth.json');
@@ -60,7 +64,6 @@ function write(file: string, content: string): void {
 }
 
 beforeAll(() => {
-  fs.rmSync(QA.root, { recursive: true, force: true });
   write(TOKEN_FILE, JSON.stringify({ access_token: FAKE_TOKEN, refresh_token: FAKE_TOKEN }));
   write(path.join(CB, 'server.env'), `JWT_SECRET=${FAKE_TOKEN}\n`);
   write(path.join(CB, 'mcp-tokens.json'), JSON.stringify({ t: FAKE_TOKEN }));
@@ -76,7 +79,7 @@ beforeAll(() => {
   write(path.join(WORK, '.env.staging'), `API_KEY=${FAKE_TOKEN}\n`);
   write(path.join(WORK, 'server.pem'), '-----BEGIN PRIVATE KEY-----\nFAKE-WORKSPACE-PEM\n');
   write(path.join(WORK, 'notes.md'), 'mention PUBLIC-SEARCH-MARKER dans un fichier ordinaire\n');
-  if (process.platform !== 'win32') {
+  if (links) {
     fs.symlinkSync(TOKEN_FILE, path.join(WORK, 'innocent.txt'));
     fs.mkdirSync(path.join(WORK, 'cfg'), { recursive: true });
     fs.symlinkSync(TOKEN_FILE, path.join(WORK, 'cfg', 'data.json'));
@@ -100,7 +103,8 @@ describe('HOME isolé', () => {
   it('le test tourne bien sur le HOME fabriqué, jamais sur le vrai', () => {
     expect(fs.realpathSync(os.homedir())).toBe(fs.realpathSync(HOME));
     expect(process.env.USERPROFILE).toBe(HOME);
-    expect(HOME).toContain(path.join('_qa', 'securite-2-3-0', 'home'));
+    expect(path.dirname(QA.root)).toBe(os.tmpdir());
+    expect(HOME).toBe(path.join(QA.root, 'home'));
   });
 });
 
@@ -127,11 +131,12 @@ describe('WorkspaceIsolation — la liste de refus passe avant la liste blanche'
     expect(iso().validatePath(file, 'test read').valid).toBe(true);
   });
 
-  it("la liste blanche système est en lecture seule : écrire dans ~/.codebuddy est refusé, /tmp reste inscriptible", () => {
+  it("la liste blanche système est en lecture seule : écrire dans ~/.codebuddy ou dans le répertoire temporaire partagé est refusé", () => {
     const result = iso().validatePath(path.join(CB, 'settings.json'), 'test write', 'write');
     expect(result.valid).toBe(false);
     expect(result.reason).toBe('read_only_path');
-    expect(iso().validatePath(path.join(os.tmpdir(), 'qa-ecriture.txt'), 'test write', 'write').valid).toBe(true);
+    // Audit 2.3.0 : le répertoire temporaire partagé n'est plus inscriptible hors projet.
+    expect(iso().validatePath(path.join(os.tmpdir(), 'qa-ecriture.txt'), 'test write', 'write').valid).toBe(false);
   });
 
   it('refuse le jeton même quand le workspace EST le HOME', () => {
@@ -141,7 +146,7 @@ describe('WorkspaceIsolation — la liste de refus passe avant la liste blanche'
     expect(homeIso.validatePath(path.join(CB, 'settings.json')).valid).toBe(true);
   });
 
-  it.skipIf(process.platform === 'win32')('refuse un lien symbolique du workspace vers le jeton', () => {
+  it.skipIf(!links)('refuse un lien symbolique du workspace vers le jeton', () => {
     const result = iso().validatePath(path.join(WORK, 'innocent.txt'));
     expect(result.valid).toBe(false);
     expect(result.reason).toBe('secret_file');
@@ -179,7 +184,7 @@ describe('view_file (TextEditorTool) sur le HOME isolé', () => {
     expect(JSON.stringify(result)).not.toContain(FAKE_TOKEN);
   });
 
-  it.skipIf(process.platform === 'win32')('refuse de lire le jeton à travers un lien symbolique du projet', async () => {
+  it.skipIf(!links)('refuse de lire le jeton à travers un lien symbolique du projet', async () => {
     const result = await editor().view(path.join(WORK, 'innocent.txt'));
     expect(result.success).toBe(false);
     expect(JSON.stringify(result)).not.toContain(FAKE_TOKEN);
@@ -261,20 +266,32 @@ describe('bash : le validateur voit ~, $HOME et ${HOME}', () => {
     'cd ~/.codebuddy && cat server.env',
     'cd $HOME/.codebuddy/skill-signing && cat key.pem',
     'cd ~/.codebuddy && cat *.json',
+    // Entering a private folder for another program is refused whatever it reads there,
+    // like `cd ~/.codex; pwd` in known-commands.test.ts.
+    'cd ~/.codebuddy && cat settings.json',
   ])('refuse « %s »', (command) => {
     expect(validateCommand(command).valid).toBe(false);
   });
 
   it.each([
-    'cat ~/.codebuddy/settings.json',
-    'cd ~/.codebuddy && cat settings.json',
-    'ls ~/.codebuddy',
     'cp .env.example .env',
     'echo $HOME',
     'npm test -- tests/security',
     'git status',
-  ])('laisse passer « %s »', (command) => {
-    expect(validateCommand(command)).toEqual(expect.objectContaining({ valid: true }));
+  ])('vérifie « %s » dans le shell par défaut', (command) => {
+    const result = validateCommand(command);
+    if (process.platform === 'win32' && command.startsWith('cp ')) {
+      expect(result).toMatchObject({ valid: false, reason: expect.stringContaining('credential/secret') });
+      expect(result.unknown).toBeUndefined();
+    } else if (process.platform === 'win32' && command === 'echo $HOME') {
+      expect(result).toMatchObject({ valid: false, unknown: true });
+    } else expect(result).toEqual(expect.objectContaining({ valid: true }));
+  });
+
+  // Outside `cd ~`, a tilde is not a known form: it asks for a local decision, it is not a secret
+  // (docs/securite/commandes.md).
+  it.each(['cat ~/.codebuddy/settings.json', 'ls ~/.codebuddy'])('demande un accord pour « %s »', (command) => {
+    expect(validateCommand(command)).toMatchObject({ valid: false, unknown: true });
   });
 });
 

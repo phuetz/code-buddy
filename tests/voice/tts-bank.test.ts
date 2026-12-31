@@ -49,14 +49,14 @@ describe('precomputed TTS bank', () => {
     writeBank('# phrases fixes\nBonjour banque.\n\nCue locale.\nBonjour banque.\n');
     const corpus = loadTtsBankCorpus({
       cwd,
-      env: { CODEBUDDY_USER_NAME: 'Patrice' },
+      env: { CODEBUDDY_USER_NAME: 'Auteur' },
       builtinPhrases: ['Ouverture {{name}}.', 'Cue locale.'],
     });
 
     expect(corpus.phrases).toEqual([
       'Bonjour banque.',
       'Cue locale.',
-      'Ouverture Patrice.',
+      'Ouverture Auteur.',
     ]);
     expect(corpus.rejected).toEqual([]);
   });

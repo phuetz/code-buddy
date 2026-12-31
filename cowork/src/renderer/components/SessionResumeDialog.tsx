@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Clock3, FolderTree, Loader2, Search, X, ArrowRight } from 'lucide-react';
 import { useAppStore } from '../store';
+import { runGuardedNavigation } from '../store/navigation-guards';
 import {
   buildFocusedMessageTarget,
   formatRelativeTime,
@@ -17,7 +18,7 @@ interface SessionResumeDialogProps {
 
 export const SessionResumeDialog: React.FC<SessionResumeDialogProps> = ({ open, onClose }) => {
   const { t } = useTranslation();
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openSession = useAppStore((s) => s.openSession);
   const setMessages = useAppStore((s) => s.setMessages);
   const setTraceSteps = useAppStore((s) => s.setTraceSteps);
   const setFocusedMessageTarget = useAppStore((s) => s.setFocusedMessageTarget);
@@ -80,14 +81,18 @@ export const SessionResumeDialog: React.FC<SessionResumeDialogProps> = ({ open, 
     if (!detail) return;
     setResuming(true);
     try {
-      setMessages(detail.summary.sessionId, detail.messages);
-      setTraceSteps(detail.summary.sessionId, detail.traceSteps);
-      const focusedTarget = buildFocusedMessageTarget(selectedSummary, query);
-      if (focusedTarget) {
-        setFocusedMessageTarget(focusedTarget);
-      }
-      setActiveSession(detail.summary.sessionId);
-      onClose();
+      // Geste confirmé une fois, avant toute mutation : refusé, rien ne change et le dialogue reste.
+      runGuardedNavigation(() => {
+        setMessages(detail.summary.sessionId, detail.messages);
+        setTraceSteps(detail.summary.sessionId, detail.traceSteps);
+        const focusedTarget = buildFocusedMessageTarget(selectedSummary, query);
+        if (focusedTarget) {
+          setFocusedMessageTarget(focusedTarget);
+        }
+        // Ouverture explicite : Fils/conversation même si la session est déjà active (E7 reprise 2).
+        openSession(detail.summary.sessionId);
+        onClose();
+      });
     } finally {
       setResuming(false);
     }
@@ -96,7 +101,7 @@ export const SessionResumeDialog: React.FC<SessionResumeDialogProps> = ({ open, 
     onClose,
     query,
     selectedSummary,
-    setActiveSession,
+    openSession,
     setFocusedMessageTarget,
     setMessages,
     setTraceSteps,

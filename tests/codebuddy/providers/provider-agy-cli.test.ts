@@ -1,3 +1,6 @@
+vi.mock('../../../src/utils/windows-job.js', () => ({
+  windowsJobCommand: (command: string, args: string[], options: object) => ({ command, args, options }),
+}));
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

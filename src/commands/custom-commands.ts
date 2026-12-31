@@ -1,3 +1,4 @@
+import { readProjectCommand } from '../security/project-file.js';
 import fs from "fs-extra";
 import * as path from "path";
 import os from "os";
@@ -67,7 +68,9 @@ export class CustomCommandLoader {
     }
 
     try {
-      const files = await fs.readdir(dir);
+      const root = dir === this.projectCommandsDir ? path.dirname(path.dirname(dir)) : undefined;
+      const files = root ? await readProjectCommand(root, dir, file => fs.readdir(file)) : await fs.readdir(dir);
+      if (!files) return;
 
       for (const file of files) {
         if (!file.endsWith(".md")) {
@@ -78,7 +81,9 @@ export class CustomCommandLoader {
         const name = file.replace(".md", "");
 
         try {
-          const content = await fs.readFile(filePath, "utf-8");
+          const content = root ? await readProjectCommand(root, filePath, file => fs.readFile(file, 'utf8'))
+            : await fs.readFile(filePath, 'utf8');
+          if (content === undefined) continue;
           const command = this.parseCommandFile(name, content, filePath);
           this.commandCache.set(name, command);
         } catch (error) {

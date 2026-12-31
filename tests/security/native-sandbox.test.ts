@@ -1,7 +1,10 @@
+import { mkdirSync, realpathSync } from 'node:fs';
+import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   NATIVE_SANDBOX_ENV,
+  setNativeSandboxAdditionalPaths,
   buildBwrapArgv,
   buildLandlockArgv,
   buildSeatbeltArgv,
@@ -16,7 +19,7 @@ import {
 } from '../../src/security/native-sandbox.js';
 
 const PROJECT = '/home/me/work/my project';
-const TMP = '/home/me/work/my project/.codebuddy/native-sandbox-tmp';
+const TMP = '/home/me/work/my project/.codebuddy-native-sandbox-tmp';
 const HOME = '/home/me';
 
 function policy(overrides: Partial<NativeSandboxPolicy> = {}): NativeSandboxPolicy {
@@ -104,7 +107,7 @@ describe('buildBwrapArgv', () => {
         if (dest) binds.push(dest);
       }
     }
-    expect(binds).toEqual([PROJECT, PROJECT, TMP, TMP]);
+    expect(binds).toEqual([PROJECT, PROJECT]);
     expect(binds.some((p) => p === '/etc' || p.endsWith('/.ssh') || p.endsWith('/.codebuddy'))).toBe(
       false,
     );
@@ -153,6 +156,24 @@ describe('buildSeatbeltArgv', () => {
 
 describe('confineSpawn', () => {
   const command = { file: 'bash', args: ['-c', 'echo ok'], cwd: PROJECT, env: { PATH: '/bin' } };
+
+  it.each(['seatbelt', 'landlock', 'bwrap'] as const)('protects a future profile under %s', backend => {
+    const profile = path.resolve(PROJECT, 'future-profile');
+    const result = confineSpawn(command, {
+      env: { [NATIVE_SANDBOX_ENV]: backend, CODEBUDDY_HOME: profile },
+      capabilities: linuxCaps({ sandboxExecPath: '/usr/bin/sandbox-exec', bwrapPath: '/usr/bin/bwrap',
+        bwrapUsable: true, landlockAbi: 7, pythonPath: '/usr/bin/python3' }),
+      helperPath: '/fixture/helper.py',
+      mkdirSync: () => undefined,
+      existsSync: () => false,
+      accessSync: () => { throw new Error('EACCES'); },
+    });
+    if (backend === 'seatbelt') {
+      expect(result.ok && result.args[1]).toContain(`(deny file-read* file-write* (subpath "${profile.replaceAll('\\', '\\\\')}"))`);
+    } else {
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/profile/i) });
+    }
+  });
 
   it('returns the original argv unchanged when the variable is absent (no host probe)', () => {
     const spawnSync = (): never => {
@@ -209,6 +230,8 @@ describe('confineSpawn', () => {
       }),
       existsSync: () => true,
       mkdirSync: () => undefined,
+      // the runtime-socket probe runs bwrap: answer "no socket visible"
+      spawnSync: (() => ({ status: 0, stdout: '', stderr: '', error: undefined })) as never,
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -218,6 +241,46 @@ describe('confineSpawn', () => {
     expect(result.args).toContain('--unshare-net');
     expect(result.args.slice(-3)).toEqual(['bash', '-c', 'echo ok']);
     expect(result.env.TMPDIR).toBeDefined();
+  });
+
+  describe('when a masked file disappears during the setup', () => {
+    const vanished = "bwrap: Can't mkdir parents for /repo/tmp/x/.codebuddy/credentials.json: Read-only file system";
+    const run = (answers: Array<{ status: number; stdout?: string; stderr?: string; error?: Error }>) => {
+      let calls = 0;
+      const result = confineSpawn(command, {
+        // A socket of its own per case: a clean probe is cached by policy.
+        env: { [NATIVE_SANDBOX_ENV]: 'bwrap', XDG_RUNTIME_DIR: `/run/user/${Math.random().toString(36).slice(2)}` },
+        capabilities: linuxCaps({
+          bwrapPath: '/usr/bin/bwrap', bwrapUsable: true, bwrapUnusableReason: null, recommended: 'bwrap', reason: 'bwrap usable',
+        }),
+        existsSync: () => true,
+        mkdirSync: () => undefined,
+        spawnSync: (() => ({ stdout: '', stderr: '', ...answers[Math.min(calls++, answers.length - 1)] })) as never,
+      });
+      return { result, calls };
+    };
+
+    it('takes the inventory again and confines the command', () => {
+      const { result, calls } = run([{ status: 1, stderr: vanished }, { status: 0 }]);
+      expect(result).toMatchObject({ ok: true, backend: 'bwrap' });
+      expect(calls).toBe(2);
+    });
+
+    it('still refuses after the last attempt', () => {
+      const { result, calls } = run([{ status: 1, stderr: vanished }]);
+      expect(result).toEqual({ ok: false, error: expect.stringContaining('The command was not executed') });
+      expect(calls).toBe(3);
+    });
+
+    it.each([
+      ['another bwrap failure', { status: 1, stderr: 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted' }, 'RTM_NEWADDR'],
+      ['a probe that hangs', { status: 1, stderr: vanished, error: new Error('spawnSync ETIMEDOUT') }, 'ETIMEDOUT'],
+      ['a visible runtime socket', { status: 0, stdout: '/var/run/docker.sock' }, 'docker.sock'],
+    ])('does not retry %s', (_name, answer, message) => {
+      const { result, calls } = run([answer, { status: 0 }]);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining(message) });
+      expect(calls).toBe(1);
+    });
   });
 
   it('wraps with the Landlock helper when bwrap is unusable but Landlock is present', () => {
@@ -236,6 +299,8 @@ describe('confineSpawn', () => {
       helperPath: helper,
       existsSync: () => true,
       mkdirSync: () => undefined,
+      // no runtime socket is writable by this (mock) user
+      accessSync: () => { throw new Error('EACCES'); },
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -266,4 +331,103 @@ describe('formatDoctorLine', () => {
     expect(line).toMatch(/bubblewrap/i);
     expect(line).toMatch(/user namespace|uid map/i);
   });
+});
+
+it.each([
+  ['bwrap', false], ['landlock', false], ['bwrap', true], ['landlock', true],
+] as const)('isolates an existing profile under %s, additional writable root = %s', (backend, extra) => {
+  const root = path.resolve(extra ? '/work/another-project' : PROJECT);
+  const profile = path.join(root, 'profile');
+  setNativeSandboxAdditionalPaths(extra ? [root] : []);
+  try {
+    const result = confineSpawn({ file: 'bash', args: ['-c', 'true'], cwd: PROJECT, env: {} }, {
+      env: { [NATIVE_SANDBOX_ENV]: backend, CODEBUDDY_HOME: profile },
+      capabilities: linuxCaps({ bwrapPath: '/usr/bin/bwrap', bwrapUsable: true, landlockAbi: 7, pythonPath: '/usr/bin/python3' }),
+      helperPath: '/fixture/helper.py',
+      mkdirSync: () => undefined,
+      existsSync: target => target === root || target === profile,
+      isDirectory: () => true,
+      realpathSync: target => target,
+      accessSync: () => { throw new Error('EACCES'); },
+    });
+    if (backend === 'landlock') {
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/profile/i) });
+    } else {
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.args).toContain(root);
+        expect(result.args.slice(result.args.indexOf(profile) - 1, result.args.indexOf(profile) + 1)).toEqual(['--tmpfs', profile]);
+      }
+    }
+  } finally { setNativeSandboxAdditionalPaths([]); }
+});
+
+it('compares a native workspace alias with the same expanded profile under Landlock', () => {
+  const root = makeTmpDir('native-spelling-');
+  const short = path.join(root, 'WORKSP~1');
+  const long = path.join(root, 'expanded workspace');
+  const profile = path.join(long, 'profile');
+  mkdirSync(short);
+  mkdirSync(profile, { recursive: true });
+  const native = realpathSync.native;
+  const resolve = vi.spyOn(realpathSync, 'native').mockImplementation(target => native(String(target) === short ? long : target));
+  try {
+    const result = confineSpawn({ file: 'bash', args: ['-c', 'true'], cwd: short, env: {} }, {
+      env: { [NATIVE_SANDBOX_ENV]: 'landlock', CODEBUDDY_HOME: profile },
+      capabilities: linuxCaps({ landlockAbi: 7, pythonPath: '/usr/bin/python3' }),
+      helperPath: '/fixture/helper.py',
+      mkdirSync: () => undefined,
+      existsSync: target => target === profile,
+      accessSync: () => { throw new Error('EACCES'); },
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/profile/i) });
+  } finally { resolve.mockRestore(); removeTmpDir(root); }
+});
+
+it.each(['bwrap', 'seatbelt'])('only applies outermost hides across profile, home, files and runtime directories under %s', backend => {
+  const project = path.resolve(PROJECT);
+  const home = path.resolve(HOME);
+  const docker = path.join(home, '.docker');
+  const file = path.join(docker, 'config.json');
+  const sibling = path.join(home, '.netrc');
+  const runtime = path.join(project, 'session');
+  const profile = path.join(runtime, 'profile');
+  const result = confineSpawn({ file: 'sh', args: ['-c', 'true'], cwd: project, env: {} }, {
+    env: { [NATIVE_SANDBOX_ENV]: backend, CODEBUDDY_HOME: profile, XDG_RUNTIME_DIR: runtime },
+    capabilities: linuxCaps({ sandboxExecPath: '/usr/bin/sandbox-exec', bwrapPath: '/usr/bin/bwrap', bwrapUsable: true }),
+    mkdirSync: () => undefined, homedir: () => home,
+    existsSync: target => [docker, file, sibling, runtime, profile].includes(target),
+    isDirectory: target => target !== file && target !== sibling,
+    realpathSync: target => target,
+  });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  if (backend === 'seatbelt') {
+    const rule = (dir: string) => '(deny file-read* file-write* (subpath "' + dir.replaceAll('\\', '\\\\') + '"))';
+    expect(result.args[1]).toContain(rule(runtime));
+    expect(result.args[1]).not.toContain(rule(profile));
+    return;
+  }
+  for (const dir of [docker, runtime]) {
+    expect(result.args.slice(result.args.indexOf(dir) - 1, result.args.indexOf(dir) + 3)).toEqual(['--tmpfs', dir, '--remount-ro', dir]);
+  }
+  expect(result.args).not.toContain(file);
+  expect(result.args).not.toContain(profile);
+  expect(result.args.slice(result.args.indexOf(sibling) - 2, result.args.indexOf(sibling) + 1)).toEqual(['--ro-bind', '/dev/null', sibling]);
+});
+
+it('declines Landlock when a granted tree needs a private mount', () => {
+  const root = makeTmpDir('native-mask-');
+  try {
+    const closed = path.join(root, 'vault.key');
+    mkdirSync(closed);
+    expect.soft(() => buildLandlockArgv(policy({ projectRoot: root, hidePaths: [closed] }), ['pwd'], '/fixture/helper.py'))
+      .toThrow(/Landlock.*mask/i);
+    const result = confineSpawn({ file: 'pwd', args: [], cwd: root, env: {} }, {
+      env: { [NATIVE_SANDBOX_ENV]: 'landlock' }, helperPath: '/fixture/helper.py',
+      capabilities: linuxCaps({ landlockAbi: 7, pythonPath: '/usr/bin/python3' }),
+      accessSync: () => { throw new Error('EACCES'); },
+    });
+    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/Landlock.*mask/i) });
+  } finally { removeTmpDir(root); }
 });

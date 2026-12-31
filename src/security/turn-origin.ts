@@ -6,11 +6,11 @@
  * confirm anything. Policies that are right for an interactive coding session
  * (run workspace mutations in the sandbox without a prompt) are wrong there, so
  * they need to know the origin. AsyncLocalStorage keeps it local to the turn:
- * concurrent code, Cowork, HTTP and fleet sessions are unaffected.
+ * scheduled work can share a terminal process without inheriting its reviewer.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type TurnOrigin = 'voice';
+export type TurnOrigin = 'voice' | 'scheduled';
 
 const originContext = new AsyncLocalStorage<TurnOrigin>();
 

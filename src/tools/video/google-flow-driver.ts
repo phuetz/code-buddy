@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /** Operator-attached Google Flow browser driver. Never launches Chrome or handles login. */
 
 import { mkdir } from 'fs/promises';
@@ -272,6 +273,7 @@ async function defaultConnectOverCdp(cdpUrl: string): Promise<FlowBrowser> {
 }
 
 export async function attachToBrowser(options: AttachToBrowserOptions = {}): Promise<AttachToBrowserResult> {
+  checkAutomaticNetwork('Google Flow');
   const cdpUrl = assertLoopbackCdpUrl(options.cdpUrl ?? DEFAULT_FLOW_CDP_URL);
   const timeoutMs = positiveTimeout(options.timeoutMs, 30_000, 'CDP timeout');
   let attached: FlowBrowser;

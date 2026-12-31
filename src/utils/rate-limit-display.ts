@@ -25,8 +25,8 @@ const rateLimitStore = new Map<string, RateLimitInfo>();
  *   x-ratelimit-remaining-tokens
  *   x-ratelimit-limit-requests
  *   x-ratelimit-limit-tokens
- *   x-ratelimit-reset-requests  (seconds or ISO timestamp)
- *   x-ratelimit-reset-tokens    (fallback if reset-requests absent)
+ *   x-ratelimit-reset-requests  (seconds, duration, or ISO timestamp)
+ *   x-ratelimit-reset-tokens    (same formats as reset-requests)
  */
 export function parseRateLimitHeaders(
   headers: Record<string, string>,
@@ -63,11 +63,21 @@ export function parseRateLimitHeaders(
     if (Number.isFinite(n)) info.limitTokens = n;
   }
 
-  // Parse reset time (try seconds first, then ISO date, then duration string like "6m0s")
-  const resetReq = norm['x-ratelimit-reset-requests'] ?? norm['x-ratelimit-reset-tokens'];
-  if (resetReq !== undefined) {
-    info.resetAt = parseResetValue(resetReq);
+  const now = Date.now();
+  const resetReq = parseResetValue(norm['x-ratelimit-reset-requests'], now);
+  const resetTok = parseResetValue(norm['x-ratelimit-reset-tokens'], now);
+  let resetAt = resetReq ?? resetTok;
+  if (info.remainingRequests === 0 || info.remainingTokens === 0) {
+    // When quota is exhausted, use the latest known reset of the exhausted quotas.
+    const exhaustedReq = info.remainingRequests === 0 ? resetReq : undefined;
+    const exhaustedTok = info.remainingTokens === 0 ? resetTok : undefined;
+    if (exhaustedReq && exhaustedTok) {
+      resetAt = exhaustedReq.getTime() >= exhaustedTok.getTime() ? exhaustedReq : exhaustedTok;
+    } else {
+      resetAt = exhaustedReq ?? exhaustedTok;
+    }
   }
+  if (resetAt) info.resetAt = resetAt;
 
   return info;
 }
@@ -75,37 +85,27 @@ export function parseRateLimitHeaders(
 /**
  * Parse a reset value that can be seconds, an ISO timestamp, or a duration string like "6m0s".
  */
-function parseResetValue(value: string): Date | undefined {
-  // Try as number of seconds
-  const numVal = Number(value);
-  if (Number.isFinite(numVal) && numVal > 0) {
-    // If it looks like a Unix epoch (> 1e9), treat as epoch seconds
-    if (numVal > 1e9) {
-      return new Date(numVal * 1000);
-    }
-    // Otherwise treat as seconds from now
-    return new Date(Date.now() + numVal * 1000);
+function parseResetValue(value: string | undefined, now: number): Date | undefined {
+  const input = value?.trim();
+  if (!input) return undefined;
+
+  const numeric = Number(input);
+  const duration = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/.exec(input);
+  let timestamp: number;
+  if (Number.isFinite(numeric)) {
+    if (numeric < 0) return undefined;
+    // Values above 1e9 are interpreted as Unix epoch seconds.
+    timestamp = (numeric > 1e9 ? 0 : now) + numeric * 1000;
+  } else if (duration) {
+    const [, hours = '0', minutes = '0', seconds = '0', milliseconds = '0'] = duration;
+    timestamp = now + Number(hours) * 3_600_000 + Number(minutes) * 60_000
+      + Number(seconds) * 1000 + Number(milliseconds);
+  } else {
+    timestamp = Date.parse(input);
   }
 
-  // Try as ISO 8601 date
-  const dateVal = new Date(value);
-  if (!isNaN(dateVal.getTime())) {
-    return dateVal;
-  }
-
-  // Try as duration string like "6m0s" or "30s" or "1h2m3s"
-  const durationMatch = value.match(/(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/);
-  if (durationMatch) {
-    const hours = Number(durationMatch[1] || 0);
-    const minutes = Number(durationMatch[2] || 0);
-    const seconds = Number(durationMatch[3] || 0);
-    const totalMs = (hours * 3600 + minutes * 60 + seconds) * 1000;
-    if (totalMs > 0) {
-      return new Date(Date.now() + totalMs);
-    }
-  }
-
-  return undefined;
+  const reset = new Date(timestamp);
+  return Number.isNaN(reset.getTime()) ? undefined : reset;
 }
 
 /**

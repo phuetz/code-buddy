@@ -1,3 +1,7 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
+import { previewText } from '../security/project-file.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
+import { safeGitCommand } from '../utils/git-safety.js';
 import { execSync } from 'child_process';
 import {
   accessSync,
@@ -5,13 +9,12 @@ import {
   constants as fsConstants,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'fs';
-import { freemem, homedir } from 'os';
+import { homedir } from 'os';
 import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { getFreeSpaceInfo } from '../utils/disk-guard.js';
@@ -23,14 +26,19 @@ import {
 } from '../security/native-sandbox.js';
 import { loadBetterSqlite3, getSqliteInstallGuidance } from '../database/optional-sqlite.js';
 import type { UserSettings } from '../utils/settings-manager.js';
+import { isSameProvider, savedOwner } from '../config/model-owner.js';
+import { isSameDestination } from '../utils/base-url.js';
 import {
   selectOllamaModel,
   type OllamaModelSelection,
 } from './ollama-model-selection.js';
+import { availableMemoryBytes } from '../wizard/local-model-ranking.js';
 import { checkDomainPolicy } from './domain-policy-check.js';
 import type { OllamaModelCandidate } from '../wizard/environment-detection.js';
 import { isDeclaredProviderFallbackEnabled } from '../providers/provider-failover-policy.js';
 import { formatProviderHealthLines, readProviderHealthSnapshot } from '../providers/provider-health.js';
+import { isLoopbackHttpUrl } from '../security/ssrf-guard.js';
+import { findRuntimeProvider } from '../providers/provider-catalog.js';
 
 export interface FixResult {
   success: boolean;
@@ -119,19 +127,101 @@ function getCommandAvailability(cmd: string, lookup: CommandLookup = commandExis
   return lookup(cmd) ? 'installed' : 'not found';
 }
 
-function checkNodeVersion(): DoctorCheck {
-  const major = parseInt(process.version.slice(1), 10);
-  if (major < 20) {
-    return { name: 'Node.js version', status: 'error', message: `${process.version} — Node.js >= 20 is required (playwright-core, loaded by the browser tools, exits on < 20)` };
+export const MIN_SUPPORTED_NODE_VERSION = '22.23.4';
+
+export interface NodeSecuritySeriesBaseline {
+  readonly major: number;
+  readonly minimumSafeVersion: string;
+  readonly minimumSafeTuple: readonly [number, number, number];
+  /** Day this version came out, and the advisory that asks for it. */
+  readonly releasedAt: string;
+  readonly advisoryUrl: string;
+}
+
+/**
+ * Dated and sourced Node.js security release table (offline, no network required).
+ * Each series has its own advisory: the JSON.parse flaw of December 2026 is only in 26.x.
+ * To read again before each release: https://nodejs.org/en/blog/vulnerability
+ */
+export const NODE_SECURITY_RELEASE_TABLE = {
+  minimumSupportedVersion: MIN_SUPPORTED_NODE_VERSION,
+  minimumSupportedTuple: [22, 23, 4] as const,
+  maintainedSeries: {
+    22: {
+      major: 22,
+      minimumSafeVersion: '22.24.0',
+      minimumSafeTuple: [22, 24, 0],
+      releasedAt: '2026-12-07',
+      advisoryUrl: 'https://nodejs.org/en/blog/vulnerability/december-2026-security-releases',
+    },
+    24: {
+      major: 24,
+      minimumSafeVersion: '24.24.0',
+      minimumSafeTuple: [24, 24, 0],
+      releasedAt: '2026-12-07',
+      advisoryUrl: 'https://nodejs.org/en/blog/vulnerability/december-2026-security-releases',
+    },
+    26: {
+      major: 26,
+      minimumSafeVersion: '26.15.1',
+      minimumSafeTuple: [26, 15, 1],
+      releasedAt: '2026-12-17',
+      advisoryUrl: 'https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability',
+    },
+  } as const satisfies Record<number, NodeSecuritySeriesBaseline>,
+} as const;
+
+function parseNodeSemver(rawVersion: string): [number, number, number] | null {
+  const cleaned = rawVersion.trim().replace(/^v/i, '').split('-')[0] ?? '';
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function isSemverBelow(
+  current: readonly [number, number, number],
+  target: readonly [number, number, number],
+): boolean {
+  if (current[0] !== target[0]) return current[0] < target[0];
+  if (current[1] !== target[1]) return current[1] < target[1];
+  return current[2] < target[2];
+}
+
+export function checkNodeVersion(rawVersion: string = process.version): DoctorCheck {
+  const displayVersion = rawVersion.startsWith('v') ? rawVersion : `v${rawVersion}`;
+  const parsed = parseNodeSemver(rawVersion);
+  if (!parsed || parsed[0] < NODE_SECURITY_RELEASE_TABLE.minimumSupportedTuple[0]) {
+    return {
+      name: 'Node.js version',
+      status: 'error',
+      message: `${displayVersion} — Code Buddy requires Node.js >= ${MIN_SUPPORTED_NODE_VERSION} (CLI and Cowork; Node.js 18 and 20 are end-of-life)`,
+    };
   }
-  if (major < 22) {
+  const [major] = parsed;
+  const maintained = (
+    NODE_SECURITY_RELEASE_TABLE.maintainedSeries as Record<number, NodeSecuritySeriesBaseline | undefined>
+  )[major];
+  if (maintained && isSemverBelow(parsed, maintained.minimumSafeTuple)) {
     return {
       name: 'Node.js version',
       status: 'warn',
-      message: `${process.version} — OK for the CLI (>= 20), but the Cowork desktop app needs >= 22`,
+      message:
+        `${displayVersion} — Node.js ${major}.x is below security patch v${maintained.minimumSafeVersion} ` +
+        `(Code Buddy minimum: >= ${MIN_SUPPORTED_NODE_VERSION}; Node.js security release ${maintained.releasedAt}: ${maintained.advisoryUrl})`,
     };
   }
-  return { name: 'Node.js version', status: 'ok', message: `${process.version} (CLI >= 20 and Cowork >= 22 OK)` };
+  if (isSemverBelow(parsed, NODE_SECURITY_RELEASE_TABLE.minimumSupportedTuple)) {
+    return {
+      name: 'Node.js version',
+      status: 'error',
+      message: `${displayVersion} — Code Buddy requires Node.js >= ${MIN_SUPPORTED_NODE_VERSION}`,
+    };
+  }
+  return {
+    name: 'Node.js version',
+    status: 'ok',
+    message: `${displayVersion} (CLI and Cowork >= ${MIN_SUPPORTED_NODE_VERSION} OK)`,
+  };
 }
 
 // The SQLite layer (memory/sessions/cache/analytics) is a native module. On a
@@ -227,6 +317,7 @@ function checkDependencies(lookup: CommandLookup = commandExists): DoctorCheck[]
   const found = audioPlayers.filter(cmd => lookup(cmd));
   checks.push({
     name: 'Audio playback',
+    optional: true,
     status: found.length > 0 ? 'ok' : 'warn',
     message: found.length > 0 ? `available: ${found.join(', ')}` : 'no player found (install ffplay, aplay, or mpv)',
   });
@@ -267,6 +358,7 @@ async function checkChatGptOAuth(offline = false): Promise<DoctorCheck> {
       return {
         name: 'ChatGPT OAuth',
         status: 'warn',
+        optional: true,
         message: `not signed in (run \`buddy login\` to use your ChatGPT subscription) — file: ${getCodexAuthFilePath()}`,
       };
     }
@@ -321,6 +413,7 @@ function checkConfigFiles(cwd: string): DoctorCheck[] {
   const dirExists = existsSync(codeBuddyDir);
   checks.push({
     name: '.codebuddy directory',
+    optional: true,
     status: dirExists ? 'ok' : 'warn',
     message: dirExists ? 'exists' : 'not found',
     fixable: !dirExists,
@@ -363,6 +456,18 @@ function checkConfigFiles(cwd: string): DoctorCheck[] {
     }
   }
 
+  const homeSettings = join(homedir(), '.codebuddy', 'settings.json');
+  if (homeSettings !== settingsFile && existsSync(homeSettings)) {
+    const invalid = isJsonCorrupted(homeSettings);
+    checks.push({
+      name: '~/.codebuddy/settings.json',
+      status: invalid ? 'error' : 'ok',
+      message: invalid ? 'corrupted (invalid JSON object); repair this user settings file before continuing' : 'valid',
+      // An offline diagnostic must never replace the user's settings or secrets.
+      fixable: false,
+    });
+  }
+
   return checks;
 }
 
@@ -399,6 +504,7 @@ export function checkTtsProviders(lookup: CommandLookup = commandExists): Doctor
 
   return [{
     name: 'TTS providers',
+    optional: true,
     status: available.length > 0 ? 'ok' : 'warn',
     message: available.length > 0
       ? `available: ${available.join(', ')}`
@@ -420,7 +526,7 @@ function checkDiskSpace(cwd: string): DoctorCheck {
   return { name: 'Disk space', status: 'ok', message: `${freeGB.toFixed(1)} GB free` };
 }
 
-function checkProfilePermissions(): DoctorCheck {
+export function checkProfilePermissions(): DoctorCheck {
   const dir = join(homedir(), '.codebuddy');
   if (!existsSync(dir)) {
     return {
@@ -513,13 +619,13 @@ function checkGit(cwd: string, noSubprocess = false): DoctorCheck {
   if (noSubprocess) {
     return insideGitWorkTree(cwd)
       ? { name: 'Git', status: 'ok', message: 'installed, inside a git repo (.git found)' }
-      : { name: 'Git', status: 'warn', message: 'installed, but not inside a git repo (no .git found)' };
+      : { name: 'Git', status: 'warn', optional: true, message: 'installed, but not inside a git repo (no .git found)' };
   }
   try {
-    execSync('git rev-parse --is-inside-work-tree', { cwd, stdio: 'ignore' });
+    execSync(safeGitCommand('git rev-parse --is-inside-work-tree'), { cwd, stdio: 'ignore' });
     return { name: 'Git', status: 'ok', message: 'installed, inside a git repo' };
   } catch {
-    return { name: 'Git', status: 'warn', message: 'installed, but not inside a git repo' };
+    return { name: 'Git', status: 'warn', optional: true, message: 'installed, but not inside a git repo' };
   }
 }
 
@@ -558,9 +664,9 @@ const DEFAULT_SETTINGS = {
 
 function isJsonCorrupted(filePath: string): boolean {
   try {
-    const content = readFileSync(filePath, 'utf-8');
-    JSON.parse(content);
-    return false;
+    const content = previewText(filePath);
+    const value: unknown = JSON.parse(content);
+    return value === null || typeof value !== 'object' || Array.isArray(value);
   } catch {
     return true;
   }
@@ -568,7 +674,7 @@ function isJsonCorrupted(filePath: string): boolean {
 
 function checkSettingsMigration(filePath: string): boolean {
   try {
-    const content = readFileSync(filePath, 'utf-8');
+    const content = previewText(filePath);
     const parsed = JSON.parse(content);
     return 'maxToolRounds' in parsed && !('maxRounds' in parsed);
   } catch {
@@ -663,7 +769,7 @@ async function fixCorruptedSettings(cwd: string): Promise<FixResult> {
 
 async function fixSettingsMigration(filePath: string): Promise<FixResult> {
   try {
-    const content = readFileSync(filePath, 'utf-8');
+    const content = previewText(filePath);
     const parsed = JSON.parse(content);
     const merged = { ...parsed };
     if ('maxToolRounds' in merged && !('maxRounds' in merged)) {
@@ -721,7 +827,36 @@ async function fixStaleLockFiles(lockFiles: string[]): Promise<FixResult> {
 // Provider readiness — the ONE thing a newcomer needs answered
 // ============================================================================
 
-export type OllamaSelectionSettings = Pick<UserSettings, 'model' | 'defaultModel'>;
+export type OllamaSelectionSettings = Pick<UserSettings, 'model' | 'defaultModel' | 'provider' | 'providerModels' | 'baseURL'>;
+
+/** Another provider or address is saved: Ollama then only answers a terminal that names it. */
+function hasOtherProvider(settings: OllamaSelectionSettings | undefined): boolean {
+  const owner = savedOwner(settings);
+  return Boolean(owner) && !isSameProvider(owner, 'ollama');
+}
+
+/** The model kept for Ollama: next to another provider, or before any is saved. */
+function keptOllamaModel(settings: OllamaSelectionSettings | undefined): string | undefined {
+  return savedOwner(settings) && !hasOtherProvider(settings) ? undefined : settings?.providerModels?.ollama;
+}
+
+function ollamaSelection(settings: OllamaSelectionSettings): OllamaSelectionSettings {
+  const kept = keptOllamaModel(settings);
+  if (kept) return { model: kept, defaultModel: kept };
+  return hasOtherProvider(settings) ? {} : settings;
+}
+
+function ollamaSelectionProblems(models: readonly string[], settings: OllamaSelectionSettings | undefined): string {
+  const kept = keptOllamaModel(settings);
+  if (!kept && hasOtherProvider(settings)) return `no Ollama model is chosen next to the saved provider "${settings?.provider ?? settings?.baseURL}"`;
+  const fields = kept ? { 'providerModels.ollama': kept } : { model: settings?.model, defaultModel: settings?.defaultModel };
+  return Object.entries(fields).flatMap(([field, value]) => {
+    const saved = value?.trim();
+    if (!saved) return [`settings field "${field}" is missing`];
+    if (advertisedModel(models, saved)) return [];
+    return [`settings field "${field}" points to ${saved}, which Ollama does not advertise`];
+  }).join('; ');
+}
 
 export { selectOllamaModel } from './ollama-model-selection.js';
 export type { OllamaModelSelection } from './ollama-model-selection.js';
@@ -738,6 +873,7 @@ export function resolveOllamaModel(
   models: readonly string[],
   settings: OllamaSelectionSettings = {},
 ): string | undefined {
+  settings = ollamaSelection(settings);
   return (
     advertisedModel(models, settings.model) ??
     advertisedModel(models, settings.defaultModel) ??
@@ -750,6 +886,7 @@ export function isOllamaSelectionCurrent(
   models: readonly string[],
   settings: OllamaSelectionSettings = {},
 ): boolean {
+  settings = ollamaSelection(settings);
   return Boolean(
     advertisedModel(models, settings.model) && advertisedModel(models, settings.defaultModel),
   );
@@ -775,53 +912,87 @@ async function checkProviderReadiness(offline = false): Promise<DoctorCheck> {
   let userSettings: (UserSettings & OllamaSelectionSettings) | undefined;
   try {
     const { getSettingsManager } = await import('../utils/settings-manager.js');
-    userSettings = getSettingsManager().readUserSettingsIfPresent();
+    userSettings = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
   } catch {
     /* settings unreadable — treat as not onboarded */
   }
-  const p = (userSettings?.provider || '').toLowerCase();
+  const requested = findRuntimeProvider(process.env.CODEBUDDY_PROVIDER)?.id;
+  const forcedLocal = requested === 'ollama' || requested === 'lmstudio';
+  const p = forcedLocal ? requested : findRuntimeProvider(userSettings?.provider)?.id;
   const onboardedLocal = p === 'ollama' || p === 'lmstudio';
-  const envLocal = Boolean(process.env.OLLAMA_HOST || process.env.LMSTUDIO_HOST);
+  const ollamaHost = process.env.OLLAMA_HOST || process.env.OLLAMA_BASE_URL;
+  const envLocal = Boolean(ollamaHost || process.env.LMSTUDIO_HOST);
   // OLLAMA_HOST alone is not a saved model selection. Treating the grok
   // defaultModel that loadUserSettings() used to invent as "the user's
   // Ollama tag" made doctor lie on a virgin profile.
+  const preferred = ollamaSelection(userSettings ?? {});
   const liveOllamaSelection: OllamaModelSelection | undefined = ollama?.available && ollama.baseURL
     ? selectOllamaModel(
       ollama.modelDetails ?? (ollama.models ?? []).map((name): OllamaModelCandidate => ({ name })),
-      freemem(),
+      availableMemoryBytes(),
+      { remote: !isLoopbackHttpUrl(ollama.baseURL), preferred: [preferred.model, preferred.defaultModel] },
     )
     : undefined;
 
-  if (ollama?.available && ollamaModels > 0 && ollama.baseURL && !isOllamaSelectionCurrent(ollama.models ?? [], userSettings)) {
+  // A subscription or API key that is available wins over a local Ollama the
+  // user never selected: only an explicit local choice (saved provider or
+  // OLLAMA_HOST/LMSTUDIO_HOST) makes a stale Ollama selection worth fixing.
+  const usesLmStudio = p === 'lmstudio'
+    || (!onboardedLocal && Boolean(process.env.LMSTUDIO_HOST) && !ollamaHost);
+
+  const otherProviderConfigured = oauthOrKey && !onboardedLocal && !envLocal;
+  // `--fix` never leaves a provider the user saved: only `buddy provider use` does.
+  const keepsOther = hasOtherProvider(userSettings) && !envLocal && !forcedLocal;
+  // `buddy --setup` saves an address with its key and its model, without a provider:
+  // it is the next connection, and `--fix` would replace all three.
+  if (!oauthOrKey && !userSettings?.provider && !envLocal && !forcedLocal) {
+    const { readSavedKey } = await import('../config/saved-key.js');
+    const { apiKey, baseURL, keyBaseURL } = readSavedKey();
+    if (apiKey && keyBaseURL) {
+      return isSameDestination(baseURL, keyBaseURL)
+        ? { name: 'AI provider ready', status: 'ok', message: `a key is saved for ${keyBaseURL}` }
+        : { name: 'AI provider ready', status: 'warn', message: `the saved key is the one of ${keyBaseURL}, not of the saved address ${baseURL}: it is not sent there. Run \`buddy --setup\` to give the key of this address` };
+    }
+  }
+
+  const advertisedOllamaModels = ollama?.models ?? [];
+  const running = `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'})`;
+  if (!usesLmStudio && !otherProviderConfigured && ollama?.available && ollamaModels > 0 && ollama.baseURL && !isOllamaSelectionCurrent(advertisedOllamaModels, userSettings)) {
+    if (keepsOther) return otherProviderNotReady(running, userSettings?.provider ?? userSettings?.baseURL);
+    const context = `${running} but ${ollamaSelectionProblems(advertisedOllamaModels, userSettings)}`;
     const selection = liveOllamaSelection;
     if (!selection?.model) {
       const reason = selection?.reason ?? 'no model-selection data was returned by Ollama';
       return {
         name: 'AI provider ready',
         status: 'warn',
-        message: `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'}) but no suitable model was selected — ${reason}; --fix made no changes`,
+        message: `${context} — no suitable model was selected (${reason}); --fix made no changes`,
       };
     }
-    const savedModel = userSettings?.defaultModel ?? userSettings?.model ?? 'none';
-    const selectionContext = onboardedLocal
-      ? `saved model ${savedModel} is not currently advertised`
-      : 'no model is currently selected';
     return {
       name: 'AI provider ready',
       status: 'warn',
-      message: `Ollama is running (${ollamaModels} model${ollamaModels === 1 ? '' : 's'}) but ${selectionContext} — --fix to select ${selection.model} ($0; ${selection.reason})`,
+      message: `${context} — --fix to select ${selection.model} ($0; ${selection.reason})`,
       fixable: true,
       fix: async () => fixSelectRunningOllama(ollama.baseURL!, selection.model!, selection.reason),
     };
   }
 
-  const configured = oauthOrKey || ((envLocal || onboardedLocal) && ollamaModels > 0);
+  // The local runtime the user chose decides which model list proves it is
+  // usable: an LM Studio selection is served by LM Studio, never by Ollama.
+  const lmstudio = snap.capabilities.find((c) => c.id === 'lmstudio');
+  const lmstudioModels = lmstudio?.available ? (lmstudio.models?.length ?? 0) : 0;
+  const localModels = usesLmStudio ? lmstudioModels : ollamaModels;
+  const localSelected = envLocal || onboardedLocal;
+  const localName = usesLmStudio ? 'lmstudio' : 'ollama';
+  const runtime = usesLmStudio ? lmstudio : ollama;
+  const configured = (oauthOrKey && !forcedLocal) || (localSelected && localModels > 0);
 
-  if (offline && !configured && (envLocal || onboardedLocal)) {
+  if (offline && !configured && localSelected) {
     return {
       name: 'AI provider ready',
       status: 'warn',
-      message: `local ${p || 'runtime'} configured but not probed (--offline); run \`buddy doctor\` without --offline to verify it`,
+      message: `local ${localName} configured but not probed (--offline); run \`buddy doctor\` without --offline to verify it`,
     };
   }
 
@@ -834,8 +1005,19 @@ async function checkProviderReadiness(offline = false): Promise<DoctorCheck> {
     };
   }
 
+  if (localSelected && !runtime?.available) {
+    return {
+      name: 'AI provider ready',
+      status: 'warn',
+      message: runtime?.models?.length === 0
+        ? `local ${localName} configured and reachable but no model loaded`
+        : `local ${localName} configured but unreachable — check the server and its address`,
+    };
+  }
+
   if (ollama?.available && ollama.baseURL) {
     const baseURL = ollama.baseURL;
+    if (keepsOther) return otherProviderNotReady(running, userSettings?.provider ?? userSettings?.baseURL);
     return {
       name: 'AI provider ready',
       status: 'warn',
@@ -852,11 +1034,31 @@ async function checkProviderReadiness(offline = false): Promise<DoctorCheck> {
   };
 }
 
+/** The user chose another provider: say what is missing and how to switch, change nothing. */
+function otherProviderNotReady(ollama: string, provider: string | undefined): DoctorCheck {
+  return {
+    name: 'AI provider ready',
+    status: 'warn',
+    message: `no key, login or server of the saved provider "${provider}" was detected; it stays selected. ${ollama}: \`buddy provider use ollama\` switches to it`,
+  };
+}
+
 /** Point buddy at an already-running Ollama by writing user-settings (no download). */
 async function fixSelectRunningOllama(baseURL: string, model: string, reason?: string): Promise<FixResult> {
   try {
+    const { chosenConnection, saveProvider } = await import('../config/saved-key.js');
     const { getSettingsManager } = await import('../utils/settings-manager.js');
-    getSettingsManager().saveUserSettings({ provider: 'ollama', baseURL, model, defaultModel: model });
+    const settings = getSettingsManager();
+    const saved = settings.readUserSettingsIfPresent({ preserveMissingModelFields: true });
+    const kept = { providerModels: { ...saved?.providerModels, ollama: model } };
+    // Named by this terminal only: what is saved for the next one stays, provider or not.
+    const isNamedHere = Boolean(process.env.OLLAMA_HOST || process.env.OLLAMA_BASE_URL)
+      || findRuntimeProvider(process.env.CODEBUDDY_PROVIDER)?.id === 'ollama';
+    const connection = chosenConnection();
+    const isOther = connection !== undefined && !isSameProvider(connection, 'ollama');
+    const isUnnamed = !connection && Boolean(saved?.model || saved?.providerModels?.ollama);
+    if (isOther || (isUnnamed && isNamedHere)) settings.saveUserSettings(kept);
+    else saveProvider({ provider: 'ollama', baseURL, model, defaultModel: model, ...(saved?.providerModels?.ollama ? kept : {}) });
     return {
       success: true,
       message: `Selected local Ollama model ${model}: ${reason ?? 'selected from the installed model list'} (written to user-settings.json) — try: buddy try`,
@@ -876,12 +1078,13 @@ async function fixSelectRunningOllama(baseURL: string, model: string, reason?: s
  * tools: the qwen2.5 family under 14B is chat-only in model-tools.ts, so
  * `buddy try` could never go green with it.
  */
-export const DOCTOR_PULL_MODEL = 'qwen3:8b';
+export const DOCTOR_PULL_MODEL = getStartupProviderModels().ollama.defaultModel;
 
 /** Pull a small tool-capable model with Ollama, then select it. */
 async function fixPullAndSelectOllama(baseURL: string): Promise<FixResult> {
   const model = DOCTOR_PULL_MODEL;
   try {
+    checkAutomaticNetwork('Ollama model download');
     execSync(`ollama pull ${model}`, { stdio: 'inherit' });
   } catch (err) {
     return {

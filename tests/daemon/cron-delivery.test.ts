@@ -38,7 +38,7 @@ describe('CronAgentBridge multi-channel delivery', () => {
   beforeEach(() => {
     resetCronAgentBridge();
     sendMock.mockReset();
-    sendMock.mockResolvedValue(undefined);
+    sendMock.mockResolvedValue({ success: true, timestamp: new Date() });
     bridge = new CronAgentBridge({
       apiKey: 'k',
       baseURL: 'http://localhost:3000',
@@ -62,7 +62,7 @@ describe('CronAgentBridge multi-channel delivery', () => {
   it('still delivers to the surviving targets when one channel fails', async () => {
     sendMock.mockImplementation((type: string) => {
       if (type === 'discord') return Promise.reject(new Error('discord down'));
-      return Promise.resolve(undefined);
+      return Promise.resolve({ success: true, timestamp: new Date() });
     });
     const job = deliveryJob({ targets: ['telegram:1', 'discord:2'] });
     const result = await bridge.deliverResult(job, 'hello');
@@ -85,7 +85,7 @@ describe('CronAgentBridge multi-channel delivery', () => {
     expect(sendMock.mock.calls[0]?.[1].content).toBe('**Cron Job: Delivery Job**\n\nplain output');
 
     sendMock.mockReset();
-    sendMock.mockResolvedValue(undefined);
+    sendMock.mockResolvedValue({ success: true, timestamp: new Date() });
 
     const summaryJob = deliveryJob({ channel: 'telegram:1', format: 'summary' });
     await bridge.deliverResult(summaryJob, 'token sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890', 'ok');

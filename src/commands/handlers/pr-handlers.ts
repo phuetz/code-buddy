@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../../providers/model-egress.js';
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * PR Handlers
  *
@@ -53,7 +55,7 @@ function detectPRCli(): 'gh' | 'glab' | null {
  */
 function getCurrentBranch(cwd: string): string | null {
   try {
-    return execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], {
+    return execFileSync('git', withGitSafety(['rev-parse', '--abbrev-ref', 'HEAD'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 5000,
@@ -71,7 +73,7 @@ function detectBaseBranch(cwd: string): string {
 
   for (const branch of candidates) {
     try {
-      const result = spawnSync('git', ['rev-parse', '--verify', branch], {
+      const result = spawnSync('git', withGitSafety(['rev-parse', '--verify', branch], cwd), {
         cwd,
         encoding: 'utf-8',
         timeout: 5000,
@@ -86,7 +88,7 @@ function detectBaseBranch(cwd: string): string {
   // Also try origin references
   for (const branch of candidates) {
     try {
-      const result = spawnSync('git', ['rev-parse', '--verify', `origin/${branch}`], {
+      const result = spawnSync('git', withGitSafety(['rev-parse', '--verify', `origin/${branch}`], cwd), {
         cwd,
         encoding: 'utf-8',
         timeout: 5000,
@@ -106,7 +108,7 @@ function detectBaseBranch(cwd: string): string {
  */
 function getDiffSummary(cwd: string, baseBranch: string): string {
   try {
-    const stat = execFileSync('git', ['diff', `${baseBranch}...HEAD`, '--stat'], {
+    const stat = execFileSync('git', withGitSafety(['diff', `${baseBranch}...HEAD`, '--stat'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 10000,
@@ -123,7 +125,7 @@ function getDiffSummary(cwd: string, baseBranch: string): string {
  */
 function getCommitMessages(cwd: string, baseBranch: string): string[] {
   try {
-    const log = execFileSync('git', ['log', `${baseBranch}..HEAD`, '--oneline', '--max-count=20'], {
+    const log = execFileSync('git', withGitSafety(['log', `${baseBranch}..HEAD`, '--oneline', '--max-count=20'], cwd), {
       cwd,
       encoding: 'utf-8',
       timeout: 5000,
@@ -162,11 +164,16 @@ function parsePRArgs(args: string[]): { title: string; draft: boolean } {
  *   /pr --draft Title  — Draft PR with specific title
  */
 export async function handlePR(args: string[]): Promise<CommandHandlerResult> {
+  try { checkAutomaticNetwork('pull request publishing'); }
+  catch (error) {
+    const content = (error as Error).message;
+    return { handled: true, ...failureFlag(content), entry: { type: 'assistant', content, timestamp: new Date() } };
+  }
   const cwd = process.cwd();
 
   // Verify we're in a git repo
   try {
-    execFileSync('git', ['rev-parse', '--is-inside-work-tree'], { cwd, stdio: 'pipe', timeout: 5000 });
+    execFileSync('git', withGitSafety(['rev-parse', '--is-inside-work-tree'], cwd), { cwd, stdio: 'pipe', timeout: 5000 });
   } catch {
     return {
       handled: true,

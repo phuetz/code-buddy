@@ -58,6 +58,19 @@ describe('variant-fitness aggregation', () => {
     ];
     expect(detectRegressions(baseline, current).sort()).toEqual(['typecheck', 'unit-tests']);
   });
+
+  it('flags fewer passing tests at the same perfect score (skipped failures)', () => {
+    const baseline: FitnessReport = {
+      score: 1,
+      passedAll: true,
+      regressions: [],
+      components: [{ name: 'unit-tests', weight: 4, score: 1, passed: true, detail: '', metrics: { passed: 567, failed: 0 } }],
+    };
+    const skipped = [{ name: 'unit-tests', weight: 4, score: 1, passed: true, detail: '', metrics: { passed: 566, failed: 0 } }];
+    const more = [{ name: 'unit-tests', weight: 4, score: 1, passed: true, detail: '', metrics: { passed: 568, failed: 0 } }];
+    expect(detectRegressions(baseline, skipped)).toEqual(['unit-tests']);
+    expect(detectRegressions(baseline, more)).toEqual([]);
+  });
 });
 
 describe('parseVitestCounts', () => {

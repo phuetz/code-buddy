@@ -1,3 +1,5 @@
+import { isLocalOnly } from '../../providers/model-egress.js';
+import { withGitSafety } from '../../utils/git-safety.js';
 /**
  * Shared helpers for `buddy dev plan|run|pr|fix-ci`.
  *
@@ -10,6 +12,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isHeadlessFinalResponseEmpty } from '../../cli/headless-options.js';
 
 function emptyGitHooksDir(): string {
   const dir = path.join(os.tmpdir(), 'codebuddy-empty-git-hooks');
@@ -39,6 +42,7 @@ export function stripGuardNoise(text: string): string {
  */
 export function isMeaningfulPlan(text: string): boolean {
   const cleaned = stripGuardNoise(text);
+  if (isHeadlessFinalResponseEmpty(cleaned)) return false;
   if (cleaned.length < 40) return false;
   if (/^\s*(\d+[.)]|[-*]\s+)/m.test(cleaned)) return true;
   const words = cleaned.split(/\s+/).filter(Boolean);
@@ -128,7 +132,7 @@ export function isConventionalCommitMessage(message: string): boolean {
 
 function git(cwd: string, args: string[], allowFail = false): string {
   try {
-    return execFileSync('git', ['-c', 'color.ui=never', ...args], {
+    return execFileSync('git', withGitSafety(['-c', 'color.ui=never', ...args], cwd), {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -158,7 +162,7 @@ export function parseGitStatusPorcelain(raw: string): string[] {
 
 export function listNamedChanges(cwd: string): string[] {
   try {
-    const raw = execFileSync('git', ['-c', 'color.ui=never', 'status', '--porcelain'], {
+    const raw = execFileSync('git', withGitSafety(['-c', 'color.ui=never', 'status', '--porcelain'], cwd), {
       cwd,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -179,10 +183,10 @@ export function conventionalCommitNamedFiles(
   const files = listNamedChanges(cwd);
   if (files.length === 0) return { committed: false, files: [] };
   try {
-    execFileSync('git', ['add', '--', ...files], { cwd, stdio: 'pipe' });
+    execFileSync('git', withGitSafety(['add', '--', ...files], cwd), { cwd, stdio: 'pipe' });
     execFileSync(
       'git',
-      ['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${emptyGitHooksDir()}`, 'commit', '-m', message],
+      withGitSafety(['-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${emptyGitHooksDir()}`, 'commit', '-m', message], cwd),
       { cwd, stdio: 'pipe' },
     );
     const hash = git(cwd, ['rev-parse', 'HEAD']);
@@ -259,6 +263,7 @@ export function attemptPullRequest(
   execGh: (args: string[]) => { ok: boolean; output: string } = defaultGh,
 ): PullRequestAttempt {
   const result: PullRequestAttempt = { title, body, created: false, pushed: false };
+  if (isLocalOnly()) return { ...result, error: 'Local-only mode refuses GitHub publishing' };
   const gh = execGh(['pr', 'create', '--title', title, '--body', body]);
   if (gh.ok) {
     const url = gh.output.match(/https:\/\/\S+/)?.[0] ?? gh.output.trim();
@@ -283,6 +288,7 @@ export function attemptPullRequest(
 
 function defaultGh(args: string[]): { ok: boolean; output: string } {
   try {
+    if (isLocalOnly()) return { ok: false, output: 'Local-only mode refuses GitHub publishing' };
     const output = execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     return { ok: true, output };
   } catch (err) {

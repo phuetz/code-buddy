@@ -83,12 +83,27 @@ for (const protectedHome of protectedHomes) {
 }
 const home = path.join(root, 'home');
 fs.mkdirSync(home, { recursive: true });
+// A caller's config can replace this HOME, inject command-scope settings or
+// override the fixture identity. Clear it before imports and child processes.
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_(?:CONFIG(?:_|$)|AUTHOR_|COMMITTER_)/i.test(key)) delete process.env[key];
+}
 // Identité git neutre : sans elle, un commit de test dépendrait du ~/.gitconfig de l'appelant.
 fs.writeFileSync(
   path.join(home, '.gitconfig'),
   '[user]\n\tname = Code Buddy Tests\n\temail = tests@example.invalid\n[commit]\n\tgpgsign = false\n',
 );
 Object.assign(process.env, isolatedHomeEnv(home));
+
+// Fixtures hermétiques (22/11) : un dépôt Git qui englobe le TMPDIR (un `git init` dans un dossier
+// parent) ne doit pas devenir la racine des fixtures créées sous `os.tmpdir()`. Sinon
+// `git rev-parse --show-toplevel` remonte jusqu'à lui et le bac à sable refuse, à bon droit, cette
+// racine qui contient le HOME jetable (« Unsafe native sandbox project root »). Les enfants en héritent.
+const tmpCeiling = os.tmpdir();
+const ceilings = (process.env.GIT_CEILING_DIRECTORIES ?? '').split(path.delimiter).filter(Boolean);
+if (!ceilings.includes(tmpCeiling)) {
+  process.env.GIT_CEILING_DIRECTORIES = [...ceilings, tmpCeiling].join(path.delimiter);
+}
 
 const callerProfile = process.env[OWNED_PROFILE_ENV] ? undefined : process.env.CODEBUDDY_HOME?.trim();
 if (callerProfile) {

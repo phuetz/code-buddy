@@ -9,6 +9,8 @@ import {
   type LessonSnapshot,
 } from '../../../src/agent/self-improvement/learning-store.js';
 import type { BenchmarkScore } from '../../../src/agent/self-improvement/types.js';
+import { createWorkspaceLearningStore } from '../../../src/agent/self-improvement/index.js';
+import { isolateGitFixtureConfig } from '../../helpers/git-fixture.js';
 
 /** Fake learnable state: coverage = how many target keywords appear in lessons. */
 function makePort(): LearnableStatePort & { set(ls: LessonSnapshot[]): void; current(): LessonSnapshot[] } {
@@ -33,14 +35,19 @@ function makePort(): LearnableStatePort & { set(ls: LessonSnapshot[]): void; cur
 }
 
 let dir: string;
+let restoreGitConfig: () => void;
 let stamp = 0;
 const now = () => new Date(Date.UTC(2026, 0, 1, 0, 0, stamp++));
 
 beforeEach(() => {
+  restoreGitConfig = isolateGitFixtureConfig();
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'learning-store-'));
   stamp = 0;
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+afterEach(() => {
+  restoreGitConfig();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 describe('LearningStore (git-backed reversibility)', () => {
   it('initialises an isolated git repo and commits scored versions', async () => {
@@ -192,5 +199,33 @@ describe('LearningStore (git-backed reversibility)', () => {
     }
     // Nothing was persisted: no committed versions exist.
     expect(await store.listVersions()).toEqual([]);
+  });
+});
+
+describe('workspace LearningStore restore (real lessons tracker)', () => {
+  it('refuses a snapshot the tracker would reject BEFORE clearing the live lessons', async () => {
+    const lessonsFile = path.join(dir, '.codebuddy', 'lessons.md');
+    fs.mkdirSync(path.dirname(lessonsFile), { recursive: true });
+    // Written raw, as add() did before it validated: the parser reads `-->` inside content back.
+    fs.writeFileSync(
+      lessonsFile,
+      [
+        '## RULE',
+        '- [legacy1] keep the a --> b ordering in the pipeline <!-- 2026-10-01 manual -->',
+        '- [legacy2] always pass a path filter to npm test <!-- 2026-10-01 manual -->',
+        '',
+      ].join('\n'),
+      'utf-8',
+    );
+    const store = createWorkspaceLearningStore({ workDir: dir });
+    const legacy = await store.commitVersion({ reason: 'legacy snapshot' });
+
+    await expect(store.restore({ commit: legacy.sha })).rejects.toThrow(/HTML comment markers/);
+
+    // Nothing was wiped: both live lessons are still on disk, and no restore commit was made.
+    const after = fs.readFileSync(lessonsFile, 'utf-8');
+    expect(after).toContain('keep the a --> b ordering');
+    expect(after).toContain('always pass a path filter to npm test');
+    expect((await store.listVersions())[0]!.message).not.toMatch(/restore to/);
   });
 });

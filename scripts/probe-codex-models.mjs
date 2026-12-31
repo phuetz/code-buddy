@@ -21,7 +21,7 @@ const RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
 
 // Candidates to probe — roughly ordered from most-likely to least-likely
 // for a ChatGPT subscription account. We include the bare slugs (no
-// `-codex` suffix) since the suffixed variants already failed for Patrice.
+// `-codex` suffix) since the suffixed variants already failed during the original probe.
 const CANDIDATES = [
   'gpt-5.5',
   'gpt-5.4',

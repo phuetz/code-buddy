@@ -20,8 +20,8 @@ import type { CaptureRegion } from '../../capture/screen-recorder.js';
 
 function parseRegion(spec?: string): CaptureRegion | undefined {
   if (!spec) return undefined;
-  const m = /^(\d+)x(\d+)(?:\+(\d+),(\d+))?$/.exec(spec.trim());
-  if (!m) throw new Error(`invalid --region "${spec}" (expected WxH or WxH+x,y)`);
+  const m = /^(\d+)x(\d+)(?:\+(\d+)[,+](\d+))?$/.exec(spec.trim());
+  if (!m) throw new Error(`invalid --region "${spec}" (expected WxH, WxH+x,y, or WxH+x+y)`);
   const width = Number(m[1]);
   const height = Number(m[2]);
   if (width <= 0 || height <= 0) {

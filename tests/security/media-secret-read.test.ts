@@ -69,7 +69,7 @@ describe('les lecteurs multimédia gardent les chemins locaux avant transmission
     const fetchStub = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 }));
     const runtime = {
       rootDir: work,
-      env: { CODEBUDDY_VIDEO_ANALYSIS_API_KEY: 'fake-api-key' },
+      env: { CODEBUDDY_VIDEO_ANALYSIS_API_KEY: 'fake-api-key', CODEBUDDY_VIDEO_ANALYSIS_BASE_URL: 'https://video.invalid/v1' },
       fetch: fetchStub as typeof fetch,
     };
     await expect(analyzeVideoWithModel({ videoUrl: 'clip.mp4', question: 'Que voit-on ?' }, runtime))

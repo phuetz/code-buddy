@@ -76,7 +76,7 @@ export function loadRules(cwd: string = process.cwd()): PolicyRule[] {
   if (cached) return cached;
 
   try {
-    if (fs.existsSync(filePath)) {
+    if (fs.lstatSync(filePath, { throwIfNoEntry: false })) {
       const content = fs.readFileSync(filePath, 'utf-8');
       const parsed = JSON.parse(content) as unknown;
       if (!Array.isArray(parsed)) {
@@ -87,7 +87,7 @@ export function loadRules(cwd: string = process.cwd()): PolicyRule[] {
       return rules;
     }
   } catch (err) {
-    logger.debug(`Failed to load policy rules: ${err instanceof Error ? err.message : String(err)}`);
+    logger.warn(`Failed to load policy rules: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   const rules: PolicyRule[] = [];

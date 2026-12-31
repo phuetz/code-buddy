@@ -13,32 +13,34 @@ import {
   type PeerMethodContext,
 } from '../../src/server/websocket/peer-rpc.js';
 import { getToolRegistry } from '../../src/tools/registry.js';
+import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 
 /**
  * AUDIT SECAUDIT-FLOTTE (Opus, 2026-09-05) — Surface 1.
  * Preuve de REFUS : une invocation peer qui atteint `needs_approval`
- * (ici via le garde secrets du PolicyEngine — nom de fichier contenant
- * un mot-clé sensible) DOIT échouer fermée sur un pair HEADLESS (pas de
+ * (ici via les métadonnées sensibles du pair dans le PolicyEngine) DOIT échouer fermée sur un pair HEADLESS (pas de
  * TTY, pas de canal d'approbation distant). PolicyEngine et
  * ConfirmationService NE SONT PAS mockés — on prouve le chemin réel.
  */
 describe('SECAUDIT surface 1 — needs_approval headless échoue fermé', () => {
   let root: string;
   let ctx: PeerMethodContext;
+  let approval: ReturnType<typeof vi.spyOn>;
   const savedAutoConfirm = process.env.CODEBUDDY_AUTO_CONFIRM;
   const savedMode = process.env.CODEBUDDY_PERMISSION_MODE;
 
   beforeEach(async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'secaudit-approval-'));
-    // Fichier BIEN dans le workspace, mais dont le nom déclenche le garde
-    // secrets (isSecretsOrDeployment) -> PolicyEngine renvoie needs_approval.
-    await fs.writeFile(path.join(root, 'api-secret-token.txt'), 'not-a-real-token');
+    // Le chemin ordinaire passe le classificateur. Les métadonnées du pair
+    // déclenchent réellement needs_approval, sans mock de la politique.
+    await fs.writeFile(path.join(root, 'notes.txt'), 'not-a-real-token');
     process.env.CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT = root;
     process.env.CODEBUDDY_PEER_TOOL_ALLOWLIST = 'view_file';
     delete process.env.CODEBUDDY_AUTO_CONFIRM;
     delete process.env.CODEBUDDY_PERMISSION_MODE;
     vi.spyOn(getToolRegistry(), 'isFleetSafe').mockReturnValue(true);
-    ctx = { connectionId: 'headless-peer', scopes: ['*'], traceId: 't', depth: 0 };
+    approval = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation');
+    ctx = { connectionId: 'secret-review-peer', scopes: ['*'], traceId: 't', depth: 0 };
     _resetPeerRpcForTests();
     wirePeerToolBridge();
   });
@@ -57,17 +59,18 @@ describe('SECAUDIT surface 1 — needs_approval headless échoue fermé', () => 
     await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
-  it('refuse la lecture d\'un fichier "secret" sans confirmant (fail-closed)', async () => {
+  it('refuse une demande sensible sans confirmant (fail-closed)', async () => {
     // Environnement de test = pas de TTY (process.stdin.isTTY falsy),
     // pas de canal d'approbation distant, pas d'auto-confirm.
     const res = await dispatchPeerRequest(
       {
         id: 'r',
         method: 'peer.tool.invoke',
-        params: { tool: 'view_file', args: { file_path: 'api-secret-token.txt' } },
+        params: { tool: 'view_file', args: { file_path: 'notes.txt' } },
       },
       ctx,
     );
+    expect(approval).toHaveBeenCalledWith(expect.objectContaining({ forcePrompt: true }));
     expect(res.ok).toBe(false);
     expect(String(res.error?.message)).toMatch(/PEER_INVOKE_DENIED|approval/i);
     // Le contenu du fichier ne doit pas revenir.

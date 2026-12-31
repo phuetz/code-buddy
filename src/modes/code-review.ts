@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Code Review Mode
  *
@@ -433,7 +434,7 @@ export class CodeReviewEngine extends EventEmitter {
         ? ['diff', '--name-only', this.config.baseBranch]
         : ['diff', '--name-only', 'HEAD'];
 
-      const proc = spawn('git', args, { cwd: this.projectRoot });
+      const proc = spawn('git', withGitSafety(args, this.projectRoot), { cwd: this.projectRoot });
       let stdout = '';
 
       proc.stdout.on('data', (data: Buffer) => {
@@ -470,7 +471,8 @@ export class CodeReviewEngine extends EventEmitter {
           if (files.length >= this.config.maxFiles) break;
 
           const fullPath = path.join(dir, entry.name);
-          const relativePath = path.relative(this.projectRoot, fullPath);
+          // Match the slash-separated glob and Git paths on every host.
+          const relativePath = path.relative(this.projectRoot, fullPath).split(path.sep).join('/');
 
           if (entry.isDirectory()) {
             if (!this.isExcluded(relativePath)) {

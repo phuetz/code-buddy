@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { AppStudioViewProps } from './AppStudioView.js';
 import type { BuildPhase } from './BuildStatusStrip.js';
 import type { StudioScaffoldRequest } from './StudioComposer.js';
@@ -18,6 +19,7 @@ import { isStaticProject, isNpmProject, staticServePlan } from './static-project
 import { openTab, closeTab as closeTabModel, nextActiveAfterClose, type EditorTab } from './editor-tabs-model.js';
 import type { AppStudioApis, CommandOutputEvent, StudioTemplateCard } from './studio-api.js';
 import { listDeclaredDependencies } from './preview-health-model.js';
+import { buildFailureDiagnostic, describeBuildFailure, type BuildFailure } from './build-errors.js';
 
 export interface UseAppStudioOptions {
   apis?: Partial<AppStudioApis>;
@@ -39,7 +41,8 @@ export interface AppStudioState {
   terminalOutput: string[];
   buildPhase: BuildPhase;
   buildElapsedMs: number;
-  buildError: string | null;
+  /** Cas d'erreur de la barre d'état (phrase écrite au rendu, diagnostic d'origine conservé). */
+  buildError: BuildFailure | null;
   templates: StudioTemplateCard[];
   busy: boolean;
   devPid: number | null;
@@ -108,6 +111,7 @@ function terminalLine(event: CommandOutputEvent): string {
 }
 
 export function useAppStudio(options: UseAppStudioOptions = {}) {
+  const { t } = useTranslation();
   const apis = useMemo(() => mergeApis(options.apis), [options.apis]);
   const [projectRoot, setProjectRoot] = useState(options.projectRoot ?? '');
   const [tree, setTree] = useState<TreeNode[]>([]);
@@ -120,7 +124,7 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
   const [buildPhase, setBuildPhase] = useState<BuildPhase>('idle');
   const [buildStartedAt, setBuildStartedAt] = useState<number | null>(null);
   const [buildElapsedMs, setBuildElapsedMs] = useState(0);
-  const [buildError, setBuildError] = useState<string | null>(null);
+  const [buildError, setBuildError] = useState<BuildFailure | null>(null);
   const [templates, setTemplates] = useState<StudioTemplateCard[]>(DEFAULT_TEMPLATES);
   const [busy, setBusy] = useState(false);
   const [devPid, setDevPid] = useState<number | null>(null);
@@ -170,7 +174,7 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
     if (result.ok) {
       setTree(filterStudioTree(result.data));
     } else {
-      setBuildError(result.error);
+      setBuildError({ kind: 'listFailed', raw: result.error });
       appendTerminal(result.error);
     }
   }, [apis, appendTerminal, projectRoot]);
@@ -183,9 +187,9 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
 
   const scaffold = useCallback(async (request: StudioScaffoldRequest) => {
     if (!request.targetDir) {
-      const error = 'No target directory for the scaffold.';
-      setBuildError(error);
-      appendTerminal(error);
+      const failure: BuildFailure = { kind: 'noTarget' };
+      setBuildError(failure);
+      appendTerminal(describeBuildFailure(failure, t));
       return;
     }
     setBusy(true);
@@ -204,25 +208,30 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
           targetRoot: nextProjectRoot,
           stack: request.stack,
         });
-        if (!materialized?.ok) appendTerminal(`Assets créatifs: ${materialized?.error ?? 'matérialisation indisponible'}`);
+        if (!materialized?.ok) appendTerminal(
+            t('studio.iterate.log.assets', {
+              error: materialized?.error ?? t('studio.iterate.log.assetsUnavailable', 'materialization unavailable'),
+              defaultValue: 'Creative assets: {{error}}',
+            }),
+          );
       }
       setProjectRoot(nextProjectRoot);
       setActiveFile(null);
       setFileContent('');
       setPreviewUrl(null);
       setPreviewStatus('idle');
-      appendTerminal(`Project created: ${nextProjectRoot}`);
+      appendTerminal(t('studio.iterate.log.projectCreated', { path: nextProjectRoot, defaultValue: 'Project created: {{path}}' }));
       beginPhase('installing');
       await refreshTree(nextProjectRoot);
       setBuildPhase('idle');
       setBuildStartedAt(null);
     } else {
-      setBuildError(result.error);
+      setBuildError({ kind: 'scaffoldFailed', raw: result.error });
       appendTerminal(result.error);
       setBuildPhase('error');
     }
     setBusy(false);
-  }, [apis, appendTerminal, beginPhase, refreshTree]);
+  }, [apis, appendTerminal, beginPhase, refreshTree, t]);
 
   const openFile = useCallback(async (path: string) => {
     if (!projectRoot) return;
@@ -254,8 +263,8 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
   const saveFile = useCallback(async () => {
     if (!projectRoot || !activeFile) return;
     const result = await apis.files.write(projectRoot, activeFile, fileContent);
-    appendTerminal(result.ok ? `Saved: ${activeFile}` : result.error);
-  }, [activeFile, apis, appendTerminal, fileContent, projectRoot]);
+    appendTerminal(result.ok ? t('studio.iterate.log.saved', { file: activeFile, defaultValue: 'Saved: {{file}}' }) : result.error);
+  }, [activeFile, apis, appendTerminal, fileContent, projectRoot, t]);
 
   // bolt.new opens a file immediately — auto-select a sensible default once the
   // tree loads and nothing is open yet.
@@ -291,17 +300,16 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
   );
 
   const ensureInstalled = useCallback(
-    async (cwd: string): Promise<{ ok: boolean; error?: string }> => {
+    async (cwd: string): Promise<{ ok: true } | { ok: false; failure: BuildFailure }> => {
       const missing = await dependenciesMissing(cwd);
       if (!missing) return { ok: true };
       beginPhase('installing');
       appendTerminal('$ npm install');
       const id = (options.commandIdFactory ?? defaultCommandId)();
       const result = await apis.commands.runToEnd({ cwd, command: 'npm install', id });
-      if (!result.ok) return { ok: false, error: result.error };
-      if (result.data.code !== 0) {
-        return { ok: false, error: `npm install exited with code ${result.data.code ?? 'null'}` };
-      }
+      if (!result.ok) return { ok: false, failure: { kind: 'installFailed', raw: result.error } };
+      // Le code de sortie est retenu, pas une phrase : elle est écrite au rendu, dans la langue active.
+      if (result.data.code !== 0) return { ok: false, failure: { kind: 'installExit', code: result.data.code ?? null } };
       return { ok: true };
     },
     [apis, appendTerminal, beginPhase, dependenciesMissing, options.commandIdFactory]
@@ -309,11 +317,13 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
 
   const startDev = useCallback(async (input?: { cwd?: string; command?: string; url?: string }): Promise<{ ok: boolean; error?: string; url?: string }> => {
     const cwd = input?.cwd ?? projectRoot;
+    // `error` (valeur rendue) part vers le modèle dans l'invite de correction : diagnostic technique,
+    // indépendant de la langue de l'écran. La barre d'état, elle, reçoit le CAS.
     if (!cwd) {
-      const error = 'No project directory to start the server.';
-      setBuildError(error);
-      appendTerminal(error);
-      return { ok: false, error };
+      const failure: BuildFailure = { kind: 'noProject' };
+      setBuildError(failure);
+      appendTerminal(describeBuildFailure(failure, t));
+      return { ok: false, error: buildFailureDiagnostic(failure) };
     }
     // G1: an npm project (root package.json) needs its dependencies installed
     // before the dev server can boot. Install first (idempotent, cached per
@@ -322,12 +332,11 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
     if (!input?.command && isNpmProject(tree)) {
       const installed = await ensureInstalled(cwd);
       if (!installed.ok) {
-        const error = installed.error ?? 'npm install failed';
         setPreviewStatus('dead');
-        setBuildError(error);
+        setBuildError(installed.failure);
         setBuildPhase('error');
-        appendTerminal(error);
-        return { ok: false, error };
+        appendTerminal(installed.failure.kind === 'installFailed' ? installed.failure.raw : describeBuildFailure(installed.failure, t));
+        return { ok: false, error: buildFailureDiagnostic(installed.failure) };
       }
     }
     beginPhase('starting');
@@ -376,7 +385,9 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
             .pop()
         : undefined;
       if (ours) {
-        appendTerminal(`Previous server ${ours.pid} stopped (resuming after reload).`);
+        appendTerminal(
+          t('studio.iterate.log.previousStopped', { pid: ours.pid, defaultValue: 'Previous server {{pid}} stopped (resuming after reload).' }),
+        );
         await apis.devServer.stop(ours.pid);
         // Le socket met un instant à se libérer après SIGTERM — retente avec
         // un court backoff plutôt qu'échouer sur le premier essai.
@@ -391,16 +402,17 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
       setDevPid(result.data.pid);
       setPreviewUrl(result.data.url);
       setPreviewStatus('running');
-      setBuildPhase('running');
-      appendTerminal(`Server ready: ${result.data.url}`);
+      // Le compteur repart ici : la barre d'état dit « en ligne depuis », pas « depuis le démarrage ».
+      beginPhase('running');
+      appendTerminal(t('studio.iterate.log.serverReady', { url: result.data.url, defaultValue: 'Server ready: {{url}}' }));
       return { ok: true, url: result.data.url };
     }
     setPreviewStatus('dead');
-    setBuildError(result.error);
+    setBuildError({ kind: 'startFailed', raw: result.error });
     setBuildPhase('error');
     appendTerminal(result.error);
     return { ok: false, error: result.error };
-  }, [apis, appendTerminal, beginPhase, ensureInstalled, options.devCommand, options.devUrl, options.platform, projectRoot, tree]);
+  }, [apis, appendTerminal, beginPhase, ensureInstalled, options.devCommand, options.devUrl, options.platform, projectRoot, t, tree]);
 
   // bolt.new restores the preview when you reopen a project. For STATIC
   // projects the serve is a loopback python http.server — cheap and safe to
@@ -419,12 +431,12 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
   const stopDev = useCallback(async () => {
     if (devPid === null) return;
     const result = await apis.devServer.stop(devPid);
-    appendTerminal(result.ok ? `Server stopped: ${devPid}` : result.error);
-    if (!result.ok) setBuildError(result.error);
+    appendTerminal(result.ok ? t('studio.iterate.log.serverStopped', { pid: devPid, defaultValue: 'Server stopped: {{pid}}' }) : result.error);
+    if (!result.ok) setBuildError({ kind: 'stopFailed', raw: result.error });
     setPreviewStatus('dead');
     setBuildPhase('idle');
     setDevPid(null);
-  }, [apis, appendTerminal, devPid]);
+  }, [apis, appendTerminal, devPid, t]);
 
   // Tours suivants : l'aperçu tourne déjà (Vite recharge à chaud, le serveur
   // statique relit le disque) — inutile de le relancer, sauf si une dépendance
@@ -443,7 +455,7 @@ export function useAppStudio(options: UseAppStudioOptions = {}) {
     const id = (options.commandIdFactory ?? defaultCommandId)();
     appendTerminal(`$ ${command}`);
     const result = await apis.commands.run({ cwd: projectRoot, command, id });
-    if (!result.ok) { setBuildError(result.error); appendTerminal(result.error); }
+    if (!result.ok) { setBuildError({ kind: 'commandFailed', raw: result.error }); appendTerminal(result.error); }
   }, [apis, appendTerminal, options.commandIdFactory, projectRoot]);
 
   const reloadPreview = useCallback(() => {

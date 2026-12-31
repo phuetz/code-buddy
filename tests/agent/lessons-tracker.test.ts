@@ -68,6 +68,33 @@ describe('LessonsTracker', () => {
   // --------------------------------------------------------------------------
 
   describe('add()', () => {
+    it('retains the new lesson when another writer changes the file between load and save', async () => {
+      const tracker = new LessonsTracker(tmpDir);
+      const save = tracker.save.bind(tracker);
+      const file = path.join(tmpDir, '.codebuddy', 'lessons.md');
+      const spy = vi.spyOn(tracker, 'save').mockImplementationOnce(() => {
+        fs.outputFileSync(file, '# Lessons\n\n## RULE\n- [external] Existing lesson <!-- 2026-10-30 manual -->\n');
+        return save();
+      });
+      const created = tracker.add('INSIGHT', 'New lesson', 'manual');
+      await save();
+      const items = new LessonsTracker(tmpDir).list();
+      expect(items.some(x => x.id === created.id)).toBe(true);
+      expect(items.some(x => x.id === 'external')).toBe(true);
+      spy.mockRestore();
+    });
+
+    it('round-trips multiline content and reloads changes made by another tracker', async () => {
+      const first = new LessonsTracker(tmpDir);
+      const item = first.add('INSIGHT', 'Ligne 1\nLigne 2', 'self_observed', 'mon contexte');
+      await first.save();
+      const second = new LessonsTracker(tmpDir);
+      expect(second.list().find(x => x.id === item.id)).toMatchObject({ content: 'Ligne 1 Ligne 2', source: 'self_observed', createdAt: Date.parse(new Date(item.createdAt).toISOString().slice(0, 10)), context: 'mon contexte' });
+      second.add('RULE', 'Nouvelle règle externe', 'manual');
+      await second.save();
+      expect(first.list().some(x => x.content === 'Nouvelle règle externe')).toBe(true);
+    });
+
     it('should return a LessonItem with id and createdAt', () => {
       const tracker = getLessonsTracker(tmpDir);
       const item = tracker.add('PATTERN', 'use tsc before commit', 'manual');

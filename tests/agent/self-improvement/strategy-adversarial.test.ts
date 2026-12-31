@@ -27,6 +27,9 @@ import {
   type StrategyEvaluation,
 } from '../../../src/agent/self-improvement/strategy-types.js';
 import type { Experience } from '../../../src/agent/self-improvement/types.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 describe('AUDIT-STRAT1: Adversarial Suite', () => {
   let workDir: string;

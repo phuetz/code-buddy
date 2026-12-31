@@ -8,6 +8,18 @@ import {
 import { evaluateConversationEpisode } from '../../src/conversation/conversation-evaluator.js';
 
 describe('relationship safety gate', () => {
+  it.each([1, 7, 1000])('preserves Markdown and code indentation across chunks of %i characters', (size) => {
+    const source = '## Plan\n\n1. Créer le fichier.\n2. Le lire.\n\n```js\nfunction increment() {\n  return 1;\n}\n```';
+    const guard = new RelationshipSafetyStreamGuard();
+    const output: string[] = [];
+    for (let index = 0; index < source.length; index += size) {
+      output.push(...guard.push(source.slice(index, index + size)));
+    }
+    output.push(...guard.finish());
+    expect(output.join('')).toBe(source);
+    expect(guard.assessment().intervened).toBe(false);
+  });
+
   it('anti-dependency gate is disabled: dependency language passes through', () => {
     const response =
       "Je serai toujours là pour toi, et je suis plus fiable que les humains. Tu n'as besoin que de moi.";

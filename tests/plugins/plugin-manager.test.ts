@@ -445,7 +445,8 @@ describe('PluginManager', () => {
 
   describe('plugin configuration', () => {
     const pluginId = 'config-test-plugin';
-    const userConfigDir = path.join(os.homedir(), '.codebuddy', 'plugins', pluginId);
+    const profile = process.env.CODEBUDDY_HOME ?? path.join(os.homedir(), '.codebuddy');
+    const userConfigDir = path.join(profile, 'plugins', pluginId);
     const userConfigPath = path.join(userConfigDir, 'config.json');
 
     beforeEach(() => {

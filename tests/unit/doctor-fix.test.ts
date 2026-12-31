@@ -31,6 +31,8 @@ vi.mock('../../src/wizard/environment-detection.js', () => ({
 vi.mock('../../src/utils/settings-manager.js', () => ({
   getSettingsManager: () => ({
     saveUserSettings: mockSaveUserSettings,
+    getUserSetting: () => undefined,
+    getSavedBaseURL: () => 'https://api.x.ai/v1',
     readUserSettingsIfPresent: mockReadUserSettingsIfPresent,
   }),
 }));
@@ -89,6 +91,26 @@ describe('doctor --fix', () => {
     cleanupDir(tmpDir);
   });
 
+  it.each(['model', 'defaultModel'] as const)('identifies the missing %s field when the other tag is advertised', async (missing) => {
+    const tag = 'qwen3:4b-instruct';
+    mockDetectEnvironment.mockResolvedValue({
+      ...OLLAMA_WITHOUT_MODEL,
+      capabilities: [{
+        ...OLLAMA_WITHOUT_MODEL.capabilities[0]!,
+        baseURL: 'http://ollama.example.test:11434',
+        models: [tag],
+      }],
+    });
+    const present = missing === 'model' ? 'defaultModel' : 'model';
+    mockReadUserSettingsIfPresent.mockReturnValue({ provider: 'ollama', [present]: tag });
+
+    const checks = await runDoctorChecks(tmpDir);
+    const readiness = checks.find((check) => check.name === 'AI provider ready');
+    expect(readiness).toMatchObject({ status: 'warn', fixable: true });
+    expect(readiness?.message).toContain(`settings field "${missing}" is missing`);
+    expect(readiness?.message).not.toContain(`settings field "${present}"`);
+  });
+
   describe('Ollama running without a model', () => {
     beforeEach(() => {
       mockDetectEnvironment.mockResolvedValue(OLLAMA_WITHOUT_MODEL);
@@ -118,6 +140,8 @@ describe('doctor --fix', () => {
         model: 'qwen3:8b',
         defaultModel: 'qwen3:8b',
       });
+      // The list of models belongs to the user: a repair never replaces it.
+      expect(mockSaveUserSettings.mock.calls[0]?.[0]).not.toHaveProperty('models');
 
       const selection = results.find(r => r.action === 'select-running-ollama');
       expect(selection).toBeDefined();
@@ -141,6 +165,32 @@ describe('doctor --fix', () => {
       expect(pullFix!.success).toBe(false);
       expect(pullFix!.message).toContain('Failed to pull qwen3:8b');
       expect(mockSaveUserSettings).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Ollama running next to another saved provider', () => {
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each([[[]], [['qwen3:4b-instruct']]])('changes nothing when this terminal does not name Ollama (models: %s)', async (models) => {
+      for (const name of ['OLLAMA_HOST', 'OLLAMA_BASE_URL', 'LMSTUDIO_HOST', 'CODEBUDDY_PROVIDER']) vi.stubEnv(name, '');
+      mockDetectEnvironment.mockResolvedValue({ ...OLLAMA_WITHOUT_MODEL, capabilities: [{ ...OLLAMA_WITHOUT_MODEL.capabilities[0]!, models }] });
+      mockReadUserSettingsIfPresent.mockReturnValue({ provider: 'grok', defaultModel: 'grok-4-latest' });
+      const checks = await runDoctorChecks(tmpDir);
+      const readiness = checks.find((check) => check.name === 'AI provider ready');
+      expect(readiness).toMatchObject({ status: 'warn' });
+      expect(readiness?.message).toContain('"grok" was detected; it stays selected');
+      expect(readiness?.message).toContain('buddy provider use ollama');
+      expect((await runFixes(checks)).map((fix) => fix.action)).not.toContain('select-running-ollama');
+      expect(mockSaveUserSettings).not.toHaveBeenCalled();
+      expect(execSync).not.toHaveBeenCalledWith(expect.stringContaining('ollama pull'), expect.anything());
+    });
+
+    it('keeps the pulled model for Ollama only', async () => {
+      vi.stubEnv('CODEBUDDY_PROVIDER', 'ollama');
+      mockDetectEnvironment.mockResolvedValue(OLLAMA_WITHOUT_MODEL);
+      mockReadUserSettingsIfPresent.mockReturnValue({ provider: 'grok', providerModels: { vllm: 'served' } });
+      await runFixes(await runDoctorChecks(tmpDir));
+      expect(mockSaveUserSettings).toHaveBeenCalledWith({ providerModels: { vllm: 'served', ollama: 'qwen3:8b' } });
     });
   });
 

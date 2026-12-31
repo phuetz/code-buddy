@@ -1,3 +1,4 @@
+import { modelHttp } from '../providers/model-http.js';
 /**
  * Weather tool — real weather data via Open-Meteo (free, NO API key).
  *
@@ -14,6 +15,7 @@
  */
 
 import axios from 'axios';
+import { weatherResultForContext, type WeatherPresentationContext } from './weather-presentation.js';
 import type { ToolResult } from '../types/index.js';
 import type { WeatherData, WeatherForecast } from '../renderers/types.js';
 import { wmoToCondition, CONDITION_EMOJI, CONDITION_LABEL_FR } from '../renderers/weather-conditions.js';
@@ -60,7 +62,12 @@ export class WeatherTool {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async getWeather(location: string, days = 1, units: 'metric' | 'imperial' = 'metric'): Promise<ToolResult> {
+  async getWeather(
+    location: string,
+    days = 1,
+    units: 'metric' | 'imperial' = 'metric',
+    presentation: WeatherPresentationContext = {},
+  ): Promise<ToolResult> {
     const query = (location ?? '').trim();
     if (!query) {
       return { success: false, error: 'Aucun lieu fourni. Exemple : weather({ location: "Paris" }).' };
@@ -106,7 +113,7 @@ export class WeatherTool {
         `&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m` +
         `&daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max` +
         `&timezone=auto&forecast_days=${forecastDays}${unitParams}`;
-      const fc = await axios.get(fcUrl, { timeout: this.timeoutMs });
+      const fc = await modelHttp.get(fcUrl, { timeout: this.timeoutMs });
       payload = fc.data as OpenMeteoForecast;
     } catch (err) {
       return { success: false, error: this.describeApiError('prévisions', err) };
@@ -166,14 +173,17 @@ export class WeatherTool {
       );
     }
 
-    return { success: true, output: parts.join('\n'), data };
+    const written: ToolResult = { success: true, output: parts.join('\n'), data };
+    const spoken = weatherResultForContext(written, { ...presentation,
+      env: { ...(presentation.env ?? process.env), CODEBUDDY_WEATHER_FORMAT: 'spoken' } });
+    return weatherResultForContext({ ...written, spokenOutput: spoken.output }, presentation);
   }
 
   private async geocode(query: string, count: number): Promise<GeocodeHit[]> {
     const geoUrl =
       `${this.geocodingBaseUrl}/v1/search?name=${encodeURIComponent(query)}` +
       `&count=${count}&language=fr&format=json`;
-    const geo = await axios.get(geoUrl, { timeout: this.timeoutMs });
+    const geo = await modelHttp.get(geoUrl, { timeout: this.timeoutMs });
     const results = (geo.data as { results?: GeocodeHit[] })?.results;
     return Array.isArray(results) ? results : [];
   }

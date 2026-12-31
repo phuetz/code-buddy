@@ -274,12 +274,12 @@ describe('lecture d\'un chemin', () => {
 describe('alias à l\'écriture', () => {
   it('refuse un alias circulaire', () => {
     const problem = assessUserConfigText(CIRCULAR);
-    expect(problem).toMatch(/circulaire/);
+    expect(problem).toMatch(/is circular/);
   });
 
   it('refuse un alias dont la cible est inconnue', () => {
     const problem = assessUserConfigText(UNKNOWN_ALIAS);
-    expect(problem).toMatch(/inconnu/);
+    expect(problem).toMatch(/unknown model/i);
   });
 
   it('accepte un alias vers un modèle connu', () => {
@@ -291,7 +291,7 @@ describe('alias à l\'écriture', () => {
     const before = readFileSync(file, 'utf8');
     const result = await setConfigValue('model_aliases.monalias', 'cible-inconnue');
     expect(result.success).toBe(false);
-    expect(result.error).toMatch(/inconnu/);
+    expect(result.error).toMatch(/unknown model/i);
     expect(readFileSync(file, 'utf8')).toBe(before);
     expectGlobalsIntact();
   });
@@ -301,7 +301,7 @@ describe('alias à l\'écriture', () => {
     const before = readFileSync(file, 'utf8');
     const result = await patchConfigValue('model_aliases', { a: 'b', b: 'a' });
     expect(result.success).toBe(false);
-    expect(result.error).toMatch(/circulaire/);
+    expect(result.error).toMatch(/is circular/);
     expect(readFileSync(file, 'utf8')).toBe(before);
     expectGlobalsIntact();
   });

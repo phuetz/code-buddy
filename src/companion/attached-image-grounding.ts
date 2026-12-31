@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 /**
  * Ephemeral multimodal grounding for images explicitly attached to a channel turn.
  *
@@ -180,7 +181,7 @@ async function loadAttachment(
   if (parsed.protocol !== 'https:' && !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
     throw new Error('untrusted image URL');
   }
-  const response = await (options.fetchImpl ?? fetch)(resolved, {
+  const response = await integrationFetch(options.fetchImpl ?? fetch)(resolved, {
     headers: { Accept: 'image/*', 'User-Agent': 'CodeBuddy/1.8' },
   });
   const bytes = await readBoundedResponse(response);

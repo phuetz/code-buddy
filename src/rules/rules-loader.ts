@@ -25,6 +25,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
+import { instructionFileRefusal, projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
 
 // ============================================================================
 // Types
@@ -101,10 +102,12 @@ export class RulesLoader {
   private entries: RuleEntry[] = [];
   private loaded = false;
 
+  constructor(private readonly projectRoot: string = process.cwd()) {}
+
   private get searchDirs(): Array<{ dir: string; source: RuleEntry['source'] }> {
     return [
       { dir: path.join(homedir(), '.codebuddy', 'rules'), source: 'global' },
-      { dir: path.join(process.cwd(), '.codebuddy', 'rules'), source: 'project' },
+      { dir: path.join(this.projectRoot, '.codebuddy', 'rules'), source: 'project' },
     ];
   }
 
@@ -141,6 +144,10 @@ export class RulesLoader {
 
   private async loadFile(filePath: string, source: RuleEntry['source']): Promise<void> {
     try {
+      const allowed = source === 'global'
+        ? instructionFileRefusal(filePath, this.projectRoot, true) === null
+        : projectInstructionFileAllowed(filePath, this.projectRoot);
+      if (!allowed) return;
       const raw = await fs.readFile(filePath, 'utf-8');
       const { meta, body } = parseFrontmatter(raw);
       const filename = path.basename(filePath, '.md');

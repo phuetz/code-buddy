@@ -13,6 +13,14 @@ function s(id: string, daysAgo: number, extra: Partial<PrunableSession> = {}): P
 }
 
 describe('previewPrune', () => {
+  it.each([NaN, -1, Infinity])('rejects invalid age %s', (olderThanDays) => {
+    expect(previewPrune([s('a', 1)], { olderThanDays }, NOW)).toEqual({ matches: [], ageSpan: null });
+  });
+
+  it('excludes invalid timestamps even with no age limit', () => {
+    expect(previewPrune([s('a', NaN)], {}, NOW).matches).toEqual([]);
+  });
+
   it('matches by age, never pinned/archived, and reports the age span', () => {
     const preview = previewPrune(
       [

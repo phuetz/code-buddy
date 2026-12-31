@@ -67,7 +67,7 @@ export class BookmarksService {
     messageId: string;
     preview: string;
     role?: string;
-  }): { bookmarked: boolean } {
+  }): { bookmarked: boolean; error?: string } {
     try {
       const database = this.db.raw;
       const existing = database
@@ -75,13 +75,14 @@ export class BookmarksService {
         .get(entry.sessionId, entry.messageId) as { id: number } | undefined;
 
       if (existing) {
-        database
+        const result = database
           .prepare(`DELETE FROM message_bookmarks WHERE id = ?`)
           .run(existing.id);
+        if (!result.changes) throw new Error('Bookmark not removed');
         return { bookmarked: false };
       }
 
-      database
+      const result = database
         .prepare(
           `INSERT INTO message_bookmarks (session_id, project_id, message_id, preview, note, role, created_at)
            VALUES (?, ?, ?, ?, NULL, ?, ?)`
@@ -94,20 +95,20 @@ export class BookmarksService {
           entry.role ?? null,
           Date.now()
         );
+      if (!result.changes) throw new Error('Bookmark not added');
       return { bookmarked: true };
     } catch (err) {
       logWarn('[BookmarksService] toggle failed:', err);
-      return { bookmarked: false };
+      return { bookmarked: false, error: 'bookmark_write_failed' };
     }
   }
 
   /** Update the user's note on an existing bookmark. */
   updateNote(id: number, note: string): boolean {
     try {
-      this.db.raw
+      return this.db.raw
         .prepare(`UPDATE message_bookmarks SET note = ? WHERE id = ?`)
-        .run(note, id);
-      return true;
+        .run(note, id).changes > 0;
     } catch (err) {
       logWarn('[BookmarksService] updateNote failed:', err);
       return false;
@@ -117,8 +118,7 @@ export class BookmarksService {
   /** Delete a bookmark by id. */
   remove(id: number): boolean {
     try {
-      this.db.raw.prepare(`DELETE FROM message_bookmarks WHERE id = ?`).run(id);
-      return true;
+      return this.db.raw.prepare(`DELETE FROM message_bookmarks WHERE id = ?`).run(id).changes > 0;
     } catch (err) {
       logWarn('[BookmarksService] remove failed:', err);
       return false;

@@ -1,13 +1,18 @@
+import { cleanPreviewValue, previewPrefix } from './tool-preview.js';
+import { matchGlob } from '../utils/glob-matcher.js';
+import { diagnoseEmptySearch, missingSearchDirectory, searchFilterArgs, searchPatterns, searchPreview } from './search-diagnostics.js';
 import { spawn } from "child_process";
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
-import { classifySecretPath, isSecretFileReadAllowedByOperator, SECRET_SEARCH_EXCLUDE_GLOBS } from '../security/secret-files.js';
 import { ToolResult } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
 import * as path from "path";
+import * as fs from "fs";
 import { SEARCH_CONFIG } from "../config/constants.js";
+import { loadSearchOutputConfig, type SearchOutputConfig } from "../config/search-output-data.js";
 import { Cache, createCacheKey } from "../utils/cache.js";
 import { getEnhancedSearch, SearchMatch, SymbolMatch } from "./enhanced-search.js";
 import { UnifiedVfsRouter } from "../services/vfs/unified-vfs-router.js";
+import { logger } from "../utils/logger.js";
 
 export interface SearchResult {
   file: string;
@@ -47,10 +52,20 @@ export interface UnifiedSearchResult {
   score?: number;
 }
 
+/** What the cache keeps: the full result list and whether it is known to be incomplete. */
+interface CachedSearch {
+  results: UnifiedSearchResult[];
+  /** ripgrep output exceeded the capture limit: completeness is unknown. */
+  textTruncated: boolean;
+  /** the file-name enumeration stopped at its ceiling. */
+  namesCapped: boolean;
+  namesLimit: number;
+}
+
 export class SearchTool {
   private _confirmationService = ConfirmationService.getInstance();
   private currentDirectory: string = process.cwd();
-  private searchCache = new Cache<UnifiedSearchResult[]>(SEARCH_CONFIG.CACHE_TTL);
+  private searchCache = new Cache<CachedSearch>(SEARCH_CONFIG.CACHE_TTL);
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -69,14 +84,21 @@ export class SearchTool {
       fileTypes?: string[];
       excludeFiles?: string[];
       includeHidden?: boolean;
+      /** Index of the first result line to show (pagination). */
+      offset?: number;
     } = {}
   ): Promise<ToolResult> {
     try {
       const searchType = options.searchType || "both";
+      if (missingSearchDirectory(this.currentDirectory)) {
+        return { success: false, error: `Directory does not exist: ${this.currentDirectory}` };
+      }
 
-      // Create cache key from search parameters
+      const outputConfig = loadSearchOutputConfig();
+      // Create cache key from enumeration parameters, independent of the page.
       const cacheKey = createCacheKey(
         'search',
+        this.canonicalDirectory(),
         query,
         searchType,
         options.includePattern,
@@ -84,7 +106,7 @@ export class SearchTool {
         options.caseSensitive,
         options.wholeWord,
         options.regex,
-        options.maxResults,
+        outputConfig.fileNameLimit,
         options.fileTypes?.join(','),
         options.excludeFiles?.join(','),
         options.includeHidden
@@ -96,7 +118,9 @@ export class SearchTool {
         const formattedOutput = this.formatUnifiedResults(
           cachedResults,
           query,
-          searchType
+          outputConfig,
+          options.offset,
+          options.maxResults
         );
         return {
           success: true,
@@ -105,10 +129,18 @@ export class SearchTool {
       }
 
       const results: UnifiedSearchResult[] = [];
+      let textTruncated = false;
+      let textError = false;
+      let namesCapped = false;
 
       // Search for text content if requested
       if (searchType === "text" || searchType === "both") {
-        const textResults = await this.searchText(query, options);
+        // Cache the captured matches; paginate at format time without rerunning
+        // ripgrep. Incomplete captures remain explicitly flagged on every page.
+        const capture = { truncated: false, failed: false };
+        const textResults = await this.executeRipgrep(query, { ...options, maxResults: undefined }, capture);
+        textTruncated = capture.truncated;
+        textError = capture.failed || (capture.truncated && !textResults.length);
         results.push(
           ...textResults.map((r) => ({
             type: "text" as const,
@@ -123,7 +155,13 @@ export class SearchTool {
 
       // Search for files if requested
       if (searchType === "files" || searchType === "both") {
-        const fileResults = await this.findFilesByPattern(query, options);
+        // The enumeration ceiling is separate from the page size: paging must
+        // never shrink the total (and the ceiling is announced when reached).
+        const fileResults = await this.findFilesByPattern(query, {
+          ...options,
+          maxResults: outputConfig.fileNameLimit,
+        });
+        namesCapped = fileResults.length >= outputConfig.fileNameLimit;
         results.push(
           ...fileResults.map((r) => ({
             type: "file" as const,
@@ -133,25 +171,34 @@ export class SearchTool {
         );
       }
 
-      if (results.length === 0) {
+      if (results.length === 0 && !textTruncated && !namesCapped) {
         return {
           success: true,
-          output: `No results found for "${query}"`,
+          output: `No results found for "${query}"\n${await diagnoseEmptySearch(this.currentDirectory, options)}`,
         };
       }
 
       // Cache the results
-      this.searchCache.set(cacheKey, results);
+      const cached: CachedSearch = {
+        results,
+        textTruncated,
+        namesCapped,
+        namesLimit: outputConfig.fileNameLimit,
+      };
+      if (!textError) this.searchCache.set(cacheKey, cached);
 
       const formattedOutput = this.formatUnifiedResults(
-        results,
+        cached,
         query,
-        searchType
+        outputConfig,
+        options.offset,
+        options.maxResults
       );
 
       return {
-        success: true,
-        output: formattedOutput,
+        success: !textError,
+        ...(textError ? { error: 'Incomplete search. Check file access or narrow the query.' } : {}),
+        output: textError ? 'Incomplete search.\n' + formattedOutput : formattedOutput,
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -167,7 +214,11 @@ export class SearchTool {
    * This is the reusable primitive for bounded callers such as multi-repo search.
    */
   async searchText(query: string, options: TextSearchOptions = {}): Promise<SearchResult[]> {
-    const results = await this.executeRipgrep(query, options);
+    const capture = { truncated: false, failed: false };
+    const results = await this.executeRipgrep(query, options, capture);
+    // Structured callers have no place to carry a warning alongside the matches.
+    if (capture.failed) throw new Error('Incomplete search. Check file access.');
+    if (capture.truncated) throw new Error('Search exceeded the capture limit. Narrow the search.');
     return options.maxResults === undefined
       ? results
       : results.slice(0, Math.max(0, options.maxResults));
@@ -179,6 +230,7 @@ export class SearchTool {
   private async executeRipgrep(
     query: string,
     options: TextSearchOptions,
+    capture: { truncated: boolean; failed: boolean },
   ): Promise<SearchResult[]> {
     return new Promise((resolve, reject) => {
       const args = [
@@ -188,8 +240,19 @@ export class SearchTool {
         "--column",
         "--no-heading",
         "--color=never",
+        // The caller selected this directory explicitly. On Windows, ripgrep
+        // otherwise applies ignore files from repository parents and can skip
+        // the complete search root (for example an ignored temp workspace).
+        // Ignore files inside the selected directory still apply.
+        "--no-ignore-parent",
       ];
-      if (options.includeHidden) args.push('--hidden');
+      args.push(...searchFilterArgs(options));
+      const multiline = query.includes('\\n') || query.includes('\n');
+      const pattern = multiline && !options.regex
+        ? query.split(/\\n|\r?\n/)
+          .map(line => line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\r?\\n')
+        : query;
+      if (multiline) args.push('--multiline');
 
       // Add case sensitivity
       if (!options.caseSensitive) {
@@ -202,66 +265,17 @@ export class SearchTool {
       }
 
       // Add regex mode
-      if (!options.regex) {
+      if (!options.regex && !multiline) {
         args.push("--fixed-strings");
       }
 
-      // Add max results limit
-      if (options.maxResults) {
-        args.push("--max-count", options.maxResults.toString());
-      }
-
-      // Add file type filters
-      if (options.fileTypes) {
-        options.fileTypes.forEach((type) => {
-          args.push("--type", type);
-        });
-      }
-
-      // Add include pattern
-      if (options.includePattern) {
-        args.push("--glob", options.includePattern);
-      }
-
-      // Add exclude pattern
-      if (options.excludePattern) {
-        args.push("--glob", `!${options.excludePattern}`);
-      }
-
-      // Add exclude files
-      if (options.excludeFiles) {
-        options.excludeFiles.forEach((file) => {
-          args.push("--glob", `!${file}`);
-        });
-      }
-
-      // Respect gitignore and common ignore patterns
-      args.push(
-        "--no-require-git",
-        "--glob",
-        "!.git/**",
-        "--glob",
-        "!node_modules/**",
-        "--glob",
-        "!.DS_Store",
-        "--glob",
-        "!*.log"
-      );
-
-      // Credential files never feed a search result (see security/secret-files.ts).
-      // Pushed AFTER the caller's globs so an include pattern cannot re-open them.
-      if (!isSecretFileReadAllowedByOperator()) {
-        for (const glob of SECRET_SEARCH_EXCLUDE_GLOBS) {
-          args.push("--glob", glob);
-        }
-      }
-
-      // Add query and search directory
-      args.push(query, this.currentDirectory);
+      // Anchor globs at the child cwd even when its spelling contains a symlink.
+      const directory = path.resolve(this.currentDirectory);
+      args.push(...searchPatterns(pattern));
 
       // Use bundled ripgrep binary from @vscode/ripgrep
-      const rgBinary = getRipgrepPath().replace(/\.asar([\\/])/, '.asar.unpacked$1');
-      const rg = spawn(rgBinary, args);
+      const rgBinary = path.resolve(getRipgrepPath()).replace(/\.asar([\\/])/, '.asar.unpacked$1');
+      const rg = spawn(rgBinary, args, { cwd: directory });
       let output = "";
       let errorOutput = "";
       let timedOut = false;
@@ -284,8 +298,12 @@ export class SearchTool {
         options.signal?.removeEventListener('abort', onAbort);
       };
 
+      rg.stdout.setEncoding?.('utf8');
       rg.stdout.on("data", (data) => {
-        if (output.length < 5_000_000) output += data.toString();
+        const chunk = data.toString();
+        const remaining = Math.max(0, 5_000_000 - output.length);
+        output += chunk.slice(0, remaining);
+        if (chunk.length > remaining) capture.truncated = true;
       });
 
       rg.stderr.on("data", (data) => {
@@ -300,8 +318,19 @@ export class SearchTool {
           reject(new Error(`Search timed out after ${SEARCH_TIMEOUT / 1000} seconds`));
         } else if (code === 0 || code === 1) {
           // 0 = found, 1 = not found
-          const results = this.parseRipgrepOutput(output);
+          const results = this.parseRipgrepOutput(output, directory, options);
           resolve(results);
+        } else if (code === 2) {
+          // 2 = an error occurred (e.g. an unreadable file) but ripgrep still
+          // reports every match it found: keep them instead of losing them all.
+          const results = this.parseRipgrepOutput(output, directory, options);
+          if (results.length > 0) {
+            capture.failed = true;
+            logger.warn(`Ripgrep reported errors, returning partial results: ${errorOutput.trim()}`);
+            resolve(results);
+          } else {
+            reject(new Error(`Ripgrep failed with code ${code}: ${errorOutput}`));
+          }
         } else {
           reject(new Error(`Ripgrep failed with code ${code}: ${errorOutput}`));
         }
@@ -317,7 +346,8 @@ export class SearchTool {
   /**
    * Parse ripgrep JSON output into SearchResult objects
    */
-  private parseRipgrepOutput(output: string): SearchResult[] {
+  private parseRipgrepOutput(output: string, directory: string, options: TextSearchOptions): SearchResult[] {
+    const preview = searchPreview(directory);
     const results: SearchResult[] = [];
     const lines = output
       .trim()
@@ -327,23 +357,18 @@ export class SearchTool {
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line);
+        if (parsed.type === 'end') preview.end(parsed.data.path.text);
         if (parsed.type === "match") {
           const data = parsed.data;
-          // Second barrier: drop any match inside a credential file (covers
-          // names only a credential root makes secret, and symlinked files).
-          if (
-            !isSecretFileReadAllowedByOperator() &&
-            classifySecretPath(String(data.path.text), this.currentDirectory).secret
-          ) {
-            continue;
-          }
-          results.push({
-            file: data.path.text,
+          const hit = {
+            file: path.resolve(directory, data.path.text),
             line: data.line_number,
             column: data.submatches[0]?.start || 0,
-            text: data.lines.text.trim(),
+            text: data.lines.text ?? Buffer.from(data.lines.bytes, 'base64').toString('utf8'),
             match: data.submatches[0]?.match?.text || "",
-          });
+          };
+          if (preview.accept(hit)) results.push(hit);
+          if (options.maxResults && results.length >= options.maxResults) break;
         }
       } catch (_e) {
         // Skip invalid JSON lines
@@ -406,7 +431,9 @@ export class SearchTool {
           // Apply exclude pattern
           if (
             options.excludePattern &&
-            relativePath.includes(options.excludePattern)
+            (/[*?[{]/.test(options.excludePattern)
+              ? matchGlob(entry.name, options.excludePattern) || matchGlob(relativePath.split(path.sep).join('/'), options.excludePattern)
+              : relativePath.includes(options.excludePattern))
           ) {
             continue;
           }
@@ -481,58 +508,112 @@ export class SearchTool {
    * Format unified search results for display
    */
   private formatUnifiedResults(
-    results: UnifiedSearchResult[],
+    cached: CachedSearch,
     query: string,
-    _searchType: string
+    config: SearchOutputConfig,
+    offset?: number,
+    pageSize?: number
   ): string {
-    if (results.length === 0) {
+    const { results } = cached;
+    if (results.length === 0 && !cached.textTruncated && !cached.namesCapped) {
       return `No results found for "${query}"`;
     }
 
-    let output = `Search results for "${query}":\n`;
-
-    // Separate text and file results
+    // Text matches first (file:line: excerpt), then name-only matches. Paths
+    // are compared in absolute form: text results use absolute paths, the name
+    // walk reports relative ones.
+    const absolute = (file: string) => path.resolve(this.currentDirectory, file);
     const textResults = results.filter((r) => r.type === "text");
-    const fileResults = results.filter((r) => r.type === "file");
+    const textFiles = new Set(textResults.map((r) => absolute(r.file)));
+    const nameOnly = results.filter(
+      (r) => r.type === "file" && !textFiles.has(absolute(r.file))
+    );
+    const ordered = [...textResults, ...nameOnly];
 
-    // Show all unique files (from both text matches and file matches)
-    const allFiles = new Set<string>();
+    const total = ordered.length;
+    const requestedOffset = Math.max(
+      0,
+      Math.floor(Number.isFinite(offset) ? (offset as number) : 0)
+    );
+    const size = Math.min(
+      Math.max(1, Math.floor(pageSize && Number.isFinite(pageSize) ? pageSize : config.pageSize)),
+      SEARCH_CONFIG.MAX_RESULTS
+    );
 
-    // Add files from text results
-    textResults.forEach((result) => {
-      allFiles.add(result.file);
-    });
+    const parts: string[] = [];
+    if (textResults.length > 0) {
+      parts.push(`${textResults.length} matches in ${textFiles.size} files`);
+    }
+    if (nameOnly.length > 0) {
+      parts.push(`${nameOnly.length} file names`);
+    }
+    let output = `Search results for "${query}": ${parts.join(", ")}`;
 
-    // Add files from file search results
-    fileResults.forEach((result) => {
-      allFiles.add(result.file);
-    });
+    if (total === 0) {
+      output += `0 captured matches. The search is incomplete.\n`;
+    } else if (requestedOffset >= total) {
+      output += `\nNo results at offset=${requestedOffset}: the list ends at ${total} (last valid offset=${total - 1}).\n`;
+    } else {
+      const page = ordered.slice(requestedOffset, requestedOffset + size);
+      output += ` (showing ${requestedOffset + 1}-${requestedOffset + page.length} of ${total})\n`;
+      for (const result of page) {
+        const rel = this.displayPath(result.file);
+        if (result.type === "text") {
+          output += `${rel}:${result.line ?? 0}: ${this.excerpt(result.text ?? "", config.excerptMaxChars)}\n`;
+        } else {
+          output += `${rel}\n`;
+        }
+      }
+      const next = requestedOffset + page.length;
+      if (next < total) {
+        output += `... ${total - next} more; continue with offset=${next}\n`;
+      }
+    }
 
-    const fileList = Array.from(allFiles);
-    const displayLimit = 8;
-
-    // Show files in compact format
-    fileList.slice(0, displayLimit).forEach((file) => {
-      // Count matches in this file for text results
-      const matchCount = textResults.filter((r) => r.file === file).length;
-      const matchIndicator = matchCount > 0 ? ` (${matchCount} matches)` : "";
-      output += `  ${file}${matchIndicator}\n`;
-    });
-
-    // Show "+X more" if there are additional results
-    if (fileList.length > displayLimit) {
-      const remaining = fileList.length - displayLimit;
-      output += `  ... +${remaining} more\n`;
+    if (cached.textTruncated) {
+      output +=
+        `Note: ripgrep output exceeded the capture limit, so the total above is a lower bound ` +
+        `and further matches may be missing. Narrow the search (include_pattern, file_types, a more specific query).\n`;
+    }
+    if (cached.namesCapped) {
+      output += `Note: file-name matches are capped at ${cached.namesLimit}; the name list may be incomplete.\n`;
     }
 
     return output.trim();
+  }
+
+  private excerpt(text: string, max: number): string {
+    const flat = cleanPreviewValue(text).replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${previewPrefix(flat, max)}…` : flat;
+  }
+
+  private displayPath(file: string): string {
+    if (!path.isAbsolute(file)) return file;
+    const rel = path.relative(this.currentDirectory, file);
+    return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : file;
+  }
+
+  private canonicalOf(directory: string): string {
+    try {
+      return fs.realpathSync.native(directory);
+    } catch {
+      return path.resolve(directory);
+    }
+  }
+
+  /** Canonical (realpath) spelling of the search directory, used in the cache key. */
+  private canonicalDirectory(): string {
+    return this.canonicalOf(this.currentDirectory);
   }
 
   /**
    * Update current working directory
    */
   setCurrentDirectory(directory: string): void {
+    const changed = this.canonicalOf(directory) !== this.canonicalDirectory();
     this.currentDirectory = directory;
+    // Cached results belong to the previous directory: drop them on change.
+    if (changed) this.searchCache.clear();
     // Also update enhanced search workdir
     getEnhancedSearch(directory);
   }
@@ -755,7 +836,8 @@ export class SearchTool {
     for (const [file, fileRefs] of byFile) {
       output += `${file}:\n`;
       for (const ref of fileRefs.slice(0, 5)) {
-        output += `  L${ref.line}: ${ref.text.substring(0, 80)}${ref.text.length > 80 ? '...' : ''}\n`;
+        const safe = cleanPreviewValue(ref.text);
+        output += `  L${ref.line}: ${previewPrefix(safe, 80)}${safe.length > 80 ? '...' : ''}\n`;
       }
       if (fileRefs.length > 5) {
         output += `  ... +${fileRefs.length - 5} more in this file\n`;

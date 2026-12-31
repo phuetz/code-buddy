@@ -42,7 +42,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
   it('prepends the shared voice/Telegram turns and records the Cowork answer', async () => {
     const recordAssistant = vi.fn();
     const continuity = {
-      prepare: vi.fn(async () => ({
+      prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
         active: true,
         messages: [
           { role: 'user', content: 'Question commencée à la voix.' },
@@ -55,10 +55,11 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; content?: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'content', content: 'Voici la suite argumentée.' });
         onEvent({ type: 'done' });
@@ -137,7 +138,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       privateSentinel,
     ].join('\n');
     const continuity = {
-      prepare: vi.fn(async (
+      prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async (
         _session: Session,
         _localMessages: Array<{ role: string; content: string }>,
         _canonicalTurn: CoworkCanonicalTurn | string,
@@ -150,10 +151,11 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; content?: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'content', content: 'La conclusion est prête.' });
         onEvent({ type: 'done' });
@@ -234,7 +236,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       '</context_mentions>',
     ].join('\n');
     const continuity = {
-      prepare: vi.fn(async () => ({
+      prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
         active: true,
         messages: [],
         systemPrompt: 'Identité stable de Lisa.',
@@ -242,10 +244,11 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; content?: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'content', content: 'Réponse locale.' });
         onEvent({ type: 'done' });
@@ -291,7 +294,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
   it('buffers and removes false consciousness claims before any Cowork stream event is visible', async () => {
     const recordAssistant = vi.fn();
     const continuity = {
-      prepare: vi.fn(async () => ({
+      prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
         active: true,
         messages: [],
         systemPrompt: 'Identité stable de Lisa.',
@@ -299,10 +302,10 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; thinking?: string; tool?: { id: string; name: string; input: string } }) => void,
+        onEvent: Parameters<RunSession>[2],
       ) => {
         onEvent({ type: 'thinking', thinking: "J'ai une conscience." });
         onEvent({
@@ -422,17 +425,18 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       }),
     };
     const continuity = {
-      prepare: vi.fn(async () => ({
+      prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
         active: true,
         messages: [],
         recordAssistant: vi.fn(),
       })),
     };
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; content?: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         order.push('engine');
         onEvent({ type: 'content', content: 'La tasse est rouge.' });
@@ -503,9 +507,9 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       correlationId: string;
       turnContext: string;
       evidence: string;
-      complete: ReturnType<typeof vi.fn>;
-      fail: ReturnType<typeof vi.fn>;
-      cancel: ReturnType<typeof vi.fn>;
+      complete: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
+      fail: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
+      cancel: ReturnType<typeof vi.fn<() => Promise<undefined>>>;
     }) => void) | undefined;
     const turn = {
       correlationId: 'cowork:cancel-during-begin',
@@ -521,7 +525,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(),
+      runSession: vi.fn<RunSession>(),
       cancel: vi.fn(),
       clearSession: vi.fn(),
     };
@@ -529,7 +533,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       adapter,
       { sendToRenderer: vi.fn(), saveMessage: vi.fn() },
       {
-        prepare: vi.fn(async () => ({
+        prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
           active: true,
           messages: [],
           recordAssistant: vi.fn(),
@@ -589,7 +593,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       })),
     };
     const adapter = {
-      runSession: vi.fn(),
+      runSession: vi.fn<RunSession>(),
       cancel: vi.fn(),
       clearSession: vi.fn(),
     };
@@ -597,7 +601,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       adapter,
       { sendToRenderer: vi.fn(), saveMessage: vi.fn() },
       {
-        prepare: vi.fn(async () => ({
+        prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
           active: true,
           messages: [],
           recordAssistant: vi.fn(),
@@ -635,10 +639,11 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
 
   it('continues without cognition when an optional adapter rejects', async () => {
     const adapter = {
-      runSession: vi.fn(async (
+      runSession: vi.fn<RunSession>(async (
         _sessionId: string,
         _messages: Array<{ role: string; content: string }>,
-        onEvent: (event: { type: string; content?: string }) => void,
+        onEvent: Parameters<RunSession>[2],
+        _options?: Record<string, unknown>,
       ) => {
         onEvent({ type: 'content', content: 'Je reste disponible.' });
         onEvent({ type: 'done' });
@@ -652,7 +657,7 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
       adapter,
       { sendToRenderer: vi.fn(), saveMessage: (message) => saved.push(message) },
       {
-        prepare: vi.fn(async () => ({
+        prepare: vi.fn<NonNullable<ConstructorParameters<typeof CodeBuddyEngineRunner>[2]>['prepare']>(async () => ({
           active: true,
           messages: [],
           recordAssistant: vi.fn(),
@@ -681,3 +686,6 @@ describe('CodeBuddyEngineRunner companion continuity', () => {
     expect(JSON.stringify(saved)).toContain('Je reste disponible.');
   });
 });
+
+// Adapter mocks retain the complete public engine signature, including runtime options.
+type RunSession = ConstructorParameters<typeof CodeBuddyEngineRunner>[0]['runSession'];

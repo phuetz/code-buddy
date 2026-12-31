@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../../providers/address-key.js';
 /**
  * AudioReader TTS Provider
  *
@@ -60,7 +61,7 @@ export class AudioReaderTTSProvider implements ITTSProvider {
   async isAvailable(): Promise<boolean> {
     if (!this.initialized) return false;
     try {
-      const res = await fetch(`${this.config.baseURL}/api/v2/health`, {
+      const res = await guardedModelFetch()(`${this.config.baseURL}/api/v2/health`, {
         signal: AbortSignal.timeout(3000),
       });
       return res.ok;
@@ -71,7 +72,7 @@ export class AudioReaderTTSProvider implements ITTSProvider {
 
   async listVoices(): Promise<Voice[]> {
     try {
-      const res = await fetch(`${this.config.baseURL}/api/v2/voices`, {
+      const res = await guardedModelFetch()(`${this.config.baseURL}/api/v2/voices`, {
         signal: AbortSignal.timeout(5000),
       });
       if (res.ok) {
@@ -99,7 +100,7 @@ export class AudioReaderTTSProvider implements ITTSProvider {
     const speed = options?.rate ?? this.config.speed ?? 1.0;
     const format = (options?.format as 'wav' | 'mp3') ?? this.config.format ?? 'wav';
 
-    const response = await fetch(`${this.config.baseURL}/v1/audio/speech`, {
+    const response = await guardedModelFetch()(`${this.config.baseURL}/v1/audio/speech`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

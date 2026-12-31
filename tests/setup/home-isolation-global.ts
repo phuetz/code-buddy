@@ -16,6 +16,7 @@ export default function setup(): () => void {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'codebuddy-vitest-run-'));
   process.env.CODEBUDDY_VITEST_HOME_PARENT = parent;
   return () => {
+    if (process.env.CODEBUDDY_KEEP_QA_ARTIFACTS === 'true') return;
     try {
       fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     } catch {

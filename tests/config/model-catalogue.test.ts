@@ -68,7 +68,7 @@ max_context_tokens = 111111
 mode = "replace"
 [models.exemple-seul]
 max_context_tokens = 4096
-`)).toThrow(/mode « replace » n'est pas pris en charge/);
+`)).toThrow(/Mode "replace" is unsupported/);
   });
 
   it('la surcharge atteint getModelToolConfig sans remplacer les autres capacités', () => {
@@ -96,7 +96,7 @@ describe('modèle par défaut configurable', () => {
     expect(chosen).not.toBe(MODEL_DEFAULTS.xai);
   });
 
-  it('le rôle primary choisit le modèle, les autres rôles sont refusés', () => {
+  it('le rôle primary choisit la session, fast est accepté et les rôles inconnus sont refusés', () => {
     const document = parseCatalogueConfig(`
 [model_roles]
 primary = "exemple-principal"
@@ -107,8 +107,9 @@ vision = true
 input = ["text", "image"]
 `);
     expect(resolveRole(document)).toBe('exemple-principal');
-    expect(() => parseCatalogueConfig('[model_roles]\nfast = "exemple-rapide"\n')).toThrow(
-      /le rôle « fast » n'est pas pris en charge/,
+    expect(parseCatalogueConfig('[model_roles]\nfast = "exemple-rapide"\n').roles.fast).toBe('exemple-rapide');
+    expect(() => parseCatalogueConfig('[model_roles]\nunknown = "exemple"\n')).toThrow(
+      /Unsupported role "unknown"/,
     );
     expect(selectConfiguredModel({ configText: readBack(document), readDefaultPath: false })).toBe('exemple-principal');
   });
@@ -189,13 +190,13 @@ describe('configuration invalide', () => {
   it('refuse un mode inconnu avec un message explicite', () => {
     expect(() => parseCatalogueConfig('[catalogue]\nmode = "explode"\n')).toThrow(CatalogueConfigError);
     expect(() => parseCatalogueConfig('[catalogue]\nmode = "explode"\n')).toThrow(
-      /Configuration de modèle invalide : mode « explode » inconnu/,
+      /Invalid model configuration\. Unknown mode "explode"/,
     );
   });
 
   it('refuse un fichier illisible au lieu de revenir au modèle intégré', () => {
     expect(() => selectConfiguredModel({ configText: '{{{ pas du toml', readDefaultPath: false })).toThrow(
-      /Configuration de modèle invalide : le fichier ne contient aucune clé TOML reconnaissable/,
+      /Invalid model configuration\. No recognizable TOML keys/,
     );
   });
 
@@ -203,11 +204,11 @@ describe('configuration invalide', () => {
     expect(() => selectConfiguredModel({
       configText: 'active_model = "modele-inexistant"\n',
       readDefaultPath: false,
-    })).toThrow(/« modele-inexistant » est inconnu du catalogue/);
+    })).toThrow(/Unknown model "modele-inexistant" in configuration/);
     expect(() => selectConfiguredModel({
       configText: 'active_model = "modele-inexistant"\n',
       readDefaultPath: false,
-    })).toThrow(/Aucun autre modèle n'est utilisé à sa place/);
+    })).toThrow(/No other model is substituted/);
   });
 });
 
@@ -224,18 +225,18 @@ reasoning = true
 max_context_tokens = 111111
 `;
     const list = renderModelsList({ configText });
-    expect(list).toContain('exemple-principal [surcharge] contexte=128000');
-    expect(list).toContain('principal: exemple-principal');
-    expect(list).not.toContain('fournisseur=');
+    expect(list).toContain('exemple-principal [override] context=128000');
+    expect(list).toContain('primary: exemple-principal');
+    expect(list).not.toContain('provider=');
     const show = renderModelShow('grok-4', { configText });
-    expect(show).toContain('contexte: 111111 (configuration)');
-    expect(show).not.toContain('fournisseur:');
+    expect(show).toContain('context: 111111 (configuration)');
+    expect(show).not.toContain('provider:');
     expect(show).not.toContain('model_id');
   });
 
-  it('ne déclare pas de sous-commande refresh', () => {
+  it('déclare list/show/refresh/roles', () => {
     const names = createModelsCommand().commands.map((command) => command.name());
-    expect(names).toEqual(['list', 'show']);
+    expect(names.sort()).toEqual(['list', 'refresh', 'roles', 'show']);
   });
 });
 

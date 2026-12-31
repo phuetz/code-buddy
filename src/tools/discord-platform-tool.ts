@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 export type DiscordCoreAction = 'fetch_messages' | 'search_members' | 'create_thread';
 export type DiscordAdminAction =
   | 'list_guilds'
@@ -416,7 +417,7 @@ async function discordRequest<T>(options: DiscordRequestOptions): Promise<T> {
     url.searchParams.set(key, value);
   }
 
-  const response = await options.fetchImpl(url, {
+  const response = await integrationFetch(options.fetchImpl)(url, {
     method: options.method,
     headers: {
       Authorization: `Bot ${options.token}`,

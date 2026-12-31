@@ -24,7 +24,6 @@ analyse des dépendances npm et détection des vulnérabilités connues.
 
 Attendu : Analyse des dependances pour detecter les vulnerabilites de securite connues
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/vulns/terminal.txt)
 
 ## Invocation prévue
 

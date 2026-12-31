@@ -36,7 +36,7 @@ describe('remote default working dir', () => {
     manager.setAgentExecutor({
       startSession: async (title, prompt, cwd) => {
         calls.push({ title, prompt, cwd });
-        return { id: 'session-1' } as unknown as import('../src/main/session/types').Session;
+        return { id: 'session-1' } as unknown as import('../src/renderer/types').Session;
       },
       continueSession: async () => {},
       stopSession: async () => {},

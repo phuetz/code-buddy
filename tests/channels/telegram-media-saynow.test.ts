@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/voice/local-whisper.js', () => ({
@@ -17,10 +18,9 @@ import {
   listenFakeTelegram,
   pushPhotoMessage,
   pushVoiceMessage,
-} from '../../_qa/gk10/fake-telegram.mjs';
+} from '../fixtures/telegram/fake-telegram.mjs';
 
 const TOKEN = '123456:gk10-fake-token';
-const QA_HOME_ROOT = path.join(process.cwd(), '_qa', 'gk10', 'home');
 
 async function waitForOutbound(
   base: string,
@@ -53,8 +53,7 @@ describe('Telegram media and sayNow against the fake Bot API', () => {
   let channel: TelegramChannel | undefined;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME_ROOT, { recursive: true });
-    home = fs.mkdtempSync(path.join(QA_HOME_ROOT, 'media-'));
+    home = makeTmpDir('gk10-media-');
     process.env.HOME = home;
     process.env.CODEBUDDY_TELEGRAM_OFFSET_DIR = home;
   });
@@ -64,6 +63,7 @@ describe('Telegram media and sayNow against the fake Bot API', () => {
     channel = undefined;
     await fake?.close();
     fake = undefined;
+    removeTestDir(home);
     restore('HOME', previous.HOME);
     restore('TELEGRAM_API_BASE', previous.BASE);
     restore('CODEBUDDY_TELEGRAM_OFFSET_DIR', previous.OFFSET);

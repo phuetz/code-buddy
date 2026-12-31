@@ -27,6 +27,18 @@ describe('ConfigValidator', () => {
         expect(result.errors).toHaveLength(0);
       });
 
+      it('accepts declarative permissions without warnings and preserves deny rules', () => {
+        const permissions = { allow: ['Bash(python3 *)'], deny: ['Bash(rm *)'], ask: ['Bash(git push*)'] };
+        const result = validator.validate({ permissions }, 'settings.json');
+        expect(result.valid).toBe(true);
+        expect(result.warnings).toHaveLength(0);
+        expect(new ZodConfigValidator().validate({ permissions }, 'settings.json').data).toMatchObject({ permissions });
+      });
+
+      it('rejects malformed declarative permissions', () => {
+        expect(validator.validate({ permissions: { allow: 'everything' } }, 'settings.json').valid).toBe(false);
+      });
+
       it('should accept persistent goal settings', () => {
         const config = {
           goals: {

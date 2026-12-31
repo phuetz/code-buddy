@@ -15,6 +15,7 @@ import { guiControl } from '../gui-tool.js';
 export class GuiControlTool implements ITool {
   readonly name = 'gui_control';
   readonly description =
+    'For verified targeting and postconditions on Linux X11, prefer computer_control observe/act. ' +
     'Control the desktop GUI: take screenshots, click buttons, type text, press key ' +
     'combinations, and scroll. Use action="screenshot" first to see the screen, then ' +
     'action="click" with x/y coordinates to interact. Supports Windows, macOS, and Linux.';

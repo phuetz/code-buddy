@@ -6,6 +6,7 @@ import { EventEmitter } from 'events';
 jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
   UnifiedVfsRouter: {
     Instance: {
+      resolvePath: (file: string, base: string) => ({ valid: true, resolved: require('path').resolve(base, file) }),
       exists: jest.fn(),
       stat: jest.fn(),
       ensureDir: jest.fn(),
@@ -136,7 +137,8 @@ describe('VideoTool', () => {
 
   describe('extractFrames', () => {
     it('should extract frames at intervals', async () => {
-      mockVfs.exists.mockResolvedValue(true);
+      // The source exists; the outputs must not (no overwrite).
+      mockVfs.exists.mockImplementation(async (file: string) => file.endsWith('.mp4'));
       mockVfs.ensureDir.mockResolvedValue(undefined);
 
       // Mock ffprobe for duration check
@@ -190,7 +192,8 @@ describe('VideoTool', () => {
 
   describe('createThumbnail', () => {
     it('should create thumbnail successfully', async () => {
-      mockVfs.exists.mockResolvedValue(true);
+      // The source exists; the outputs must not (no overwrite).
+      mockVfs.exists.mockImplementation(async (file: string) => file.endsWith('.mp4'));
 
       const versionProc = mockProcess();
       const extractProc = mockProcess();
@@ -213,7 +216,8 @@ describe('VideoTool', () => {
 
   describe('extractAudio', () => {
     it('should extract audio successfully', async () => {
-      mockVfs.exists.mockResolvedValue(true);
+      // The source exists; the outputs must not (no overwrite).
+      mockVfs.exists.mockImplementation(async (file: string) => file.endsWith('.mp4'));
 
       const versionProc = mockProcess();
       const extractProc = mockProcess();

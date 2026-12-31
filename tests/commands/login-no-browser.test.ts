@@ -29,6 +29,7 @@ describe('ChatGPT login without a browser', () => {
     ).toBe(false);
     expect(LOGIN_NEEDS_BROWSER_MESSAGE).toContain('interactive terminal and a browser');
     expect(LOGIN_NEEDS_BROWSER_MESSAGE).toContain('buddy onboard');
+    expect(LOGIN_NEEDS_BROWSER_MESSAGE).toMatch(/buddy doctor --fix.*without a terminal.*installed local Ollama model/);
     expect(LOGIN_NEEDS_BROWSER_MESSAGE).not.toMatch(/ECONN|ETIMEDOUT|stack/i);
   });
 

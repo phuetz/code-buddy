@@ -7,6 +7,10 @@ import { LiveToolMutator, loadAuthoredTools } from '../../../src/agent/self-impr
 import type { AuthoredToolSpec } from '../../../src/agent/self-improvement/authored-tool-runtime.js';
 import { FormalToolRegistry } from '../../../src/tools/registry/tool-registry.js';
 import { getToolRegistry } from '../../../src/tools/registry.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+// Les fichiers d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 const SPEC: AuthoredToolSpec = {
   name: 'authored__echo',

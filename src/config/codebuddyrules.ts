@@ -16,6 +16,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as yaml from 'js-yaml';
+import { logger } from '../utils/logger.js';
 
 // ============================================================================
 // Types
@@ -604,11 +605,12 @@ ignore:
 
   private async loadRulesFile(filePath: string): Promise<CodeBuddyRules | null> {
     try {
-      if (!fs.existsSync(filePath)) {
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
         return null;
       }
 
       const content = fs.readFileSync(filePath, 'utf-8');
+      if (!content.trim()) throw new Error('Empty rules file');
       let rules: CodeBuddyRules;
 
       const ext = path.extname(filePath).toLowerCase();
@@ -628,6 +630,7 @@ ignore:
 
       return rules;
     } catch (error) {
+      logger.warn(`Failed to load rules from ${filePath}`, { error: String(error) });
       this.emit('rules:error', { path: filePath, error });
       return null;
     }

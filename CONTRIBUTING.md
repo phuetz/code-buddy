@@ -9,7 +9,7 @@ Please report vulnerabilities privately as described in
 
 ## Five-minute setup
 
-Development and tests require Node.js 20 or newer, npm, Git, and a recent
+Development and tests require Node.js 22.23.4 or newer, npm, Git, and a recent
 version of ripgrep (`rg`). Bun is optional.
 
 ```bash
@@ -133,3 +133,9 @@ Use a
 reproducible project questions. Include your Code Buddy version, Node version,
 operating system, install method, provider/model when relevant, and sanitized
 logs. Never post API keys, tokens, private prompts, or repository secrets.
+
+### Publication checks
+
+`npm run check:personal-data` requires Python 3, Pillow, ffprobe and Tesseract with `eng` and `fra` language data. It checks tracked Git bytes and media metadata, plus offline OCR of the first frame of each image. Missing readers fail the check. OCR remains heuristic; visually review all public media.
+
+`python3 scripts/check-public-links.py` checks local documentation targets and anchors without network access. To prepare a new public root tree, follow [public tree export](docs/public-tree-export.md).

@@ -26,6 +26,14 @@ export interface AskHumanInput {
   default?: string;
 }
 
+// null means cancelled, while undefined means the prompt timed out.
+type AskHumanUIProvider = (input: Pick<AskHumanInput, 'question' | 'options'>, timeout: number) => Promise<string | null | undefined>;
+let inkProvider: AskHumanUIProvider | null = null;
+
+export function setAskHumanInkProvider(provider: AskHumanUIProvider | null): void {
+  inkProvider = provider;
+}
+
 export class AskHumanTool {
   /**
    * Pause agent execution and ask the human a question.
@@ -38,6 +46,12 @@ export class AskHumanTool {
       timeout = 120,
       default: defaultAnswer = 'No answer provided – use your best judgement and continue.',
     } = input;
+
+    if (inkProvider) {
+      const answer = await inkProvider({ question, options }, timeout);
+      if (answer === null) return { success: false, error: 'Question cancelled' };
+      return { success: true, output: answer?.trim() || defaultAnswer };
+    }
 
     // Detect non-interactive environments
     if (!process.stdin.isTTY) {

@@ -88,7 +88,8 @@ describe('GK21 computer_control OmniParser honest no-op', () => {
       action: 'snapshot_with_screenshot',
       useOmniParser: true,
     });
-    expect(result.success, result.error).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('no display (gk21 headless)');
     const data = result.data as {
       screenshot?: string | null;
       omniParser?: string;
@@ -103,7 +104,8 @@ describe('GK21 computer_control OmniParser honest no-op', () => {
   it('does not call OmniParser when useOmniParser is omitted', async () => {
     const tool = new ComputerControlTool();
     const result = await tool.execute({ action: 'snapshot_with_screenshot' });
-    expect(result.success, result.error).toBe(true);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('no display (gk21 headless)');
     const data = result.data as { omniParser?: string; screenshot?: string | null };
     expect(data.screenshot == null || data.screenshot === '').toBe(true);
     expect(data.omniParser === undefined || /skip|not.?requested|off/i.test(String(data.omniParser))).toBe(true);

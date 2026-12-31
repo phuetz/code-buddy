@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork, modelFetch } from './model-egress.js';
 /**
  * ChatGPT Codex OAuth — Authorization Code + PKCE flow.
  *
@@ -6,7 +7,7 @@
  *
  *  1. Generate a 64-byte random `code_verifier`, base64url-encoded.
  *  2. SHA-256 it → `code_challenge` (S256).
- *  3. Spin up a callback HTTP server on `127.0.0.1:1455` (fallback `1457`).
+ *  3. Spin up a callback HTTP server on `127.0.0.1` and `::1`, port `1455` (fallback `1457`).
  *  4. Open `https://auth.openai.com/oauth/authorize?...` in the browser.
  *     The user is already signed in to ChatGPT — one click.
  *  5. Browser redirects to `http://localhost:<port>/auth/callback?code=...`.
@@ -29,7 +30,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, readJsonAtomicSyncReadOnly, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { getCodexProfileAuthPath, usesDistinctCodexProfile } from './codex-auth-file.js';
 
 /** OpenAI's public OAuth client id for the Codex CLI. Not a secret —
  *  identifies the application to the IdP, paired with PKCE for security.
@@ -130,6 +132,7 @@ export function getLastChatGptRefreshFailure(): ChatGptRefreshFailure | null {
 function sanitizeOauthText(text: string): string {
   return text
     .replace(/[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]+)*/g, '[redacted]')
+    .replace(/\p{Cc}/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 200);
@@ -164,7 +167,7 @@ function parseOauthErrorBody(body: string): { code?: string; detail?: string } {
   return text ? { detail: text } : {};
 }
 
-/** Classify a fetch() rejection without leaking its payload. */
+/** Classify a modelFetch() rejection without leaking its payload. */
 function classifyFetchError(err: unknown): ChatGptRefreshError {
   const name = err instanceof Error ? err.name : '';
   if (name === 'TimeoutError' || name === 'AbortError') {
@@ -294,8 +297,8 @@ async function withRefreshLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-const AUTH_FILE_PATH = path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
-const CODEX_CLI_AUTH_PATH = path.join(os.homedir(), '.codex', 'auth.json');
+const AUTH_FILE_PATH = getCodexProfileAuthPath();
+const CODEX_CLI_AUTH_PATH = usesDistinctCodexProfile() ? undefined : path.join(os.homedir(), '.codex', 'auth.json');
 
 /** Token bundle returned by `https://auth.openai.com/oauth/token`. */
 interface OauthTokens {
@@ -332,13 +335,13 @@ export interface ChatGptAuth {
 // Storage
 // ─────────────────────────────────────────────────────────────────────
 
-function loadAuthFile(): CodexAuthDotJson | null {
+function loadAuthFile(allowCliFallback = true): CodexAuthDotJson | null {
   try {
     const primary = readJsonAtomicSync<CodexAuthDotJson | null>(AUTH_FILE_PATH, null);
     if (primary?.tokens?.access_token) return primary;
-    if (fs.existsSync(CODEX_CLI_AUTH_PATH)) {
-      const fallback = readJsonAtomicSync<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH, null);
-      if (fallback?.tokens?.access_token) return fallback;
+    if (allowCliFallback && CODEX_CLI_AUTH_PATH) {
+      const fallback = readJsonAtomicSyncReadOnly<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH);
+      if (fallback.status === 'ok' && fallback.value?.tokens?.access_token) return fallback.value;
     }
     return primary;
   } catch (err) {
@@ -370,20 +373,9 @@ export function clearCodexCredentials(): void {
   }
 }
 
-/** Whether a non-empty auth file exists. Used by `src/index.ts` for
- *  provider auto-detection (no token loading, just file presence). */
+/** Whether the selected profile, or the default profile's read-only Codex fallback, can authenticate. */
 export function hasCodexCredentials(): boolean {
-  try {
-    const parsed = readJsonAtomicSync<CodexAuthDotJson | null>(AUTH_FILE_PATH, null);
-    if (parsed?.tokens?.access_token) return true;
-    if (fs.existsSync(CODEX_CLI_AUTH_PATH)) {
-      const fallback = readJsonAtomicSync<CodexAuthDotJson | null>(CODEX_CLI_AUTH_PATH, null);
-      return Boolean(fallback?.tokens?.access_token);
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  return Boolean(loadAuthFile()?.tokens?.access_token);
 }
 
 /** Absolute path to the auth file. Exposed for doctor / debug. */
@@ -496,7 +488,7 @@ async function exchangeCodeForTokens(
     code_verifier: codeVerifier,
   });
 
-  const response = await fetch(`${tokenIssuer()}/oauth/token`, {
+  const response = await modelFetch(`${tokenIssuer()}/oauth/token`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: params.toString(),
@@ -506,7 +498,7 @@ async function exchangeCodeForTokens(
 
   if (!response.ok) {
     const body = await response.text().catch(() => '');
-    throw new Error(`Token exchange failed (${response.status}): ${body.slice(0, 300)}`);
+    throw new Error(`Token exchange failed (${response.status}): ${sanitizeOauthText(body)}`);
   }
   return (await response.json()) as OauthTokens;
 }
@@ -517,7 +509,7 @@ async function exchangeCodeForTokens(
 async function refreshTokens(refreshToken: string): Promise<OauthTokens> {
   let response: Response;
   try {
-    response = await fetch(`${tokenIssuer()}/oauth/token`, {
+    response = await modelFetch(`${tokenIssuer()}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -617,29 +609,31 @@ export const __test = new Proxy({} as ReturnType<typeof __getTestExports>, {
 // ─────────────────────────────────────────────────────────────────────
 
 /**
- * Best-effort attempt to shut down a zombie Codex login server bound to
- * `port`. Sends a GET `/cancel` — our server handler responds 200 and
- * shuts down. If nothing is listening (= clean state), the fetch fails
+ * Best-effort reclaim of an older Codex login server bound to `port`.
+ * Sends `/cancel?if_idle=1` without a secret: current servers refuse it
+ * (409 while active, otherwise 403); only older servers may accept it.
+ * If nothing is listening (= clean state), the fetch fails
  * silently and we proceed with the bind. 500ms timeout so we don't hang
  * on unrelated processes that might hold the port for unrelated reasons.
  */
-async function pingCancelEndpoint(port: number): Promise<void> {
+async function pingCancelEndpoint(port: number): Promise<boolean> {
   try {
-    await fetch(`http://127.0.0.1:${port}/cancel`, {
+    const response = await modelFetch(`http://127.0.0.1:${port}/cancel?if_idle=1`, {
       method: 'GET',
       signal: AbortSignal.timeout(500),
     });
-    // Give the OS a moment to release the port after the previous
-    // server's `server.close()` ack.
-    await new Promise((r) => setTimeout(r, 100));
+    // Seul un 200 est notre zombie qui se ferme. Un autre processus
+    // (404, délai) ne libérera pas le port : inutile d'attendre.
+    return response.ok;
   } catch {
-    // Nothing to cancel, or unrelated process — fine, proceed.
+    return false;
   }
 }
 
 async function tryBindOnce(
   port: number,
-  handler: RequestListener
+  handler: RequestListener,
+  host = '127.0.0.1',
 ): Promise<Server> {
   const { createServer } = await import('node:http');
   const server = createServer(handler);
@@ -654,7 +648,7 @@ async function tryBindOnce(
     };
     server.once('error', onError);
     server.once('listening', onListening);
-    server.listen(port, '127.0.0.1');
+    server.listen(port, host);
   });
   return server;
 }
@@ -665,34 +659,49 @@ const isAddrInUse = (err: unknown): boolean =>
 async function bindCallbackServer(
   ports: number[],
   handler: RequestListener
-): Promise<{ server: Server; port: number }> {
-  // First, try to shut down any zombie Codex login server on the
-  // primary port. Mirrors openai/codex Rust upstream behavior — the
-  // worst that happens here is a no-op on a clean bind.
+): Promise<{ port: number; close: () => void }> {
+  // Reclaim a compatible older server on the primary port. Current servers
+  // require their attempt secret, so this attempt uses the fallback port.
   const primaryPort = ports[0];
-  if (primaryPort !== undefined) {
-    await pingCancelEndpoint(primaryPort);
-  }
+  const cancelled = primaryPort !== undefined && await pingCancelEndpoint(primaryPort);
 
   for (let i = 0; i < ports.length; i++) {
     const port = ports[i];
     if (port === undefined) continue;
     const isPrimary = i === 0;
-    // For the primary port, retry up to 10x@200ms (= 2s) to give a
-    // freshly-cancelled server time to release the socket. Secondary
-    // ports try once.
-    const maxAttempts = isPrimary ? 10 : 1;
+    // Après un vrai /cancel, le close() est déjà demandé : on réessaie
+    // au prochain tour d'événement, sans attente fixe de 200 ms.
+    // Un port tenu par un autre processus ne se libère pas : un essai suffit.
+    const maxAttempts = isPrimary && cancelled ? 10 : 1;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       try {
         const server = await tryBindOnce(port, handler);
-        return { server, port };
+        let ipv6Server: Server | undefined;
+        try {
+          // Keep the registered localhost redirect reachable when the browser
+          // resolves it to ::1. Never bind a wildcard network interface.
+          ipv6Server = await tryBindOnce(port, handler, '::1');
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code !== 'EAFNOSUPPORT' && code !== 'EADDRNOTAVAIL') {
+            server.close();
+            throw err;
+          }
+          // IPv6 is disabled on this host; the IPv4 loopback still works.
+        }
+        return {
+          port,
+          close: () => {
+            try { server.close(); } finally { ipv6Server?.close(); }
+          },
+        };
       } catch (err) {
         if (isAddrInUse(err)) {
           if (attempt + 1 < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 200));
+            await new Promise((r) => setImmediate(r));
             continue;
           }
-          break; // exhausted attempts on this port, fall through to next port
+          break;
         }
         throw err;
       }
@@ -716,11 +725,12 @@ async function bindCallbackServer(
  * email/plan immediately. Throws on failure / timeout (5 minutes).
  */
 export function loginInteractive(openUrl?: (url: string) => void | Promise<void>): Promise<ChatGptAuth> {
+  checkAutomaticNetwork('browser login');
   const pkce = generatePkce();
   const state = randomState();
 
   return new Promise<ChatGptAuth>((resolve, reject) => {
-    let serverInstance: Server | null = null;
+    let closeCallbackServer: (() => void) | null = null;
     let timeoutHandle: NodeJS.Timeout | null = null;
     let actualPort = CALLBACK_PORT;
     let finished = false;
@@ -728,8 +738,8 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
     const cleanup = () => {
       finished = true;
       if (timeoutHandle) clearTimeout(timeoutHandle);
-      if (serverInstance) {
-        try { serverInstance.close(); } catch { /* ignore */ }
+      if (closeCallbackServer) {
+        try { closeCallbackServer(); } catch { /* ignore */ }
       }
     };
 
@@ -737,11 +747,34 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
       try {
         const url = new URL(req.url || '', `http://localhost:${actualPort}`);
 
-        // Hand-off endpoint — used by a NEW login attempt to gracefully
-        // shut down THIS (zombie) server so it can re-bind 1455. Mirrors
-        // openai/codex upstream. On receipt: 200 + close + reject the
-        // pending OAuth promise.
+        // A competing login may reclaim an abandoned callback server, but
+        // must never interrupt an active attempt (including token exchange).
+        // The random, per-attempt OAuth state also authenticates cancellation.
+        // Keep it in a header, never in a cancellation URL or a log.
+        // Reject browser-origin requests and DNS-rebinding hosts before any
+        // state change; Node's local reclaim request sends neither Origin
+        // nor Sec-Fetch-Site and uses the exact loopback host and port.
         if (url.pathname === '/cancel') {
+          const host = req.headers.host;
+          if ((host !== `localhost:${actualPort}` && host !== `127.0.0.1:${actualPort}`)
+            || req.headers.origin !== undefined
+            || req.headers['sec-fetch-site'] === 'cross-site') {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Cancellation is only available to local CLI instances.');
+            return;
+          }
+          if (url.searchParams.get('if_idle') === '1' && !finished) {
+            res.writeHead(409, { 'Content-Type': 'text/plain' });
+            res.end('Login is active; use another callback port.');
+            return;
+          }
+          const supplied = Buffer.from(req.headers.authorization ?? '');
+          const expected = Buffer.from(`Bearer ${state}`);
+          if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Cancellation requires the login attempt secret.');
+            return;
+          }
           res.writeHead(200, { 'Content-Type': 'text/plain' });
           res.end('cancelled');
           cleanup();
@@ -755,9 +788,25 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
           return;
         }
 
+        const host = req.headers.host;
+        if (host !== `localhost:${actualPort}` && host !== `127.0.0.1:${actualPort}`) {
+          res.writeHead(403, { 'Content-Type': 'text/plain' });
+          res.end('OAuth callback requires the local host and port.');
+          return;
+        }
+
         const error = url.searchParams.get('error');
         if (error) {
-          const detail = url.searchParams.get('error_description') ?? error;
+          // Error redirects must echo state too (RFC 6749 §4.1.2.1).
+          // An unsolicited callback must not end the active login attempt.
+          if (url.searchParams.get('state') !== state) {
+            res.writeHead(400, { 'Content-Type': 'text/html' });
+            res.end(errorHtml('Réponse invalide', 'state manquant/invalide'));
+            return;
+          }
+          const safeError = sanitizeOauthText(error);
+          const description = url.searchParams.get('error_description');
+          const detail = description === null ? safeError : sanitizeOauthText(description);
           res.writeHead(400, { 'Content-Type': 'text/html' });
           res.end(errorHtml('OpenAI a refusé la connexion', detail));
           cleanup();
@@ -771,8 +820,6 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
         if (!code || returnedState !== state) {
           res.writeHead(400, { 'Content-Type': 'text/html' });
           res.end(errorHtml('Réponse invalide', 'code ou state manquant/invalide'));
-          cleanup();
-          reject(new Error('Invalid code or state mismatch'));
           return;
         }
 
@@ -800,7 +847,7 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
       } catch (err) {
         try {
           res.writeHead(500, { 'Content-Type': 'text/html' });
-          res.end(errorHtml("Échec de l'échange de jetons", String(err)));
+          res.end(errorHtml("Échec de l'échange de jetons", sanitizeOauthText(String(err))));
         } catch { /* ignore */ }
         cleanup();
         reject(err);
@@ -808,8 +855,8 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
     };
 
     bindCallbackServer([CALLBACK_PORT, FALLBACK_CALLBACK_PORT], requestHandler)
-      .then(async ({ server, port }) => {
-        serverInstance = server;
+      .then(async ({ close, port }) => {
+        closeCallbackServer = close;
         actualPort = port;
 
         const redirectUri = `http://localhost:${port}/auth/callback`;
@@ -856,8 +903,12 @@ export function loginInteractive(openUrl?: (url: string) => void | Promise<void>
  * credentials are on disk yet — caller should run `loginInteractive()`.
  */
 export async function getChatGptAuth(): Promise<ChatGptAuth | null> {
-  const file = loadAuthFile();
+  const owned = loadAuthFile(false);
+  const file = owned?.tokens?.access_token ? owned : loadAuthFile();
   if (!file?.tokens?.access_token) return null;
+
+  // Borrowed CLI credentials are read-only: only their owner may rotate them.
+  if (!owned?.tokens?.access_token) return chatGptAuthFromTokens(file.tokens);
 
   const lastRefreshMs = file.last_refresh
     ? new Date(file.last_refresh).getTime()
@@ -893,7 +944,7 @@ export async function refreshChatGptAuth(): Promise<ChatGptAuth | null> {
   if (refreshAuthInFlight) return refreshAuthInFlight;
 
   refreshAuthInFlight = (async () => {
-    const observed = loadAuthFile()?.tokens?.refresh_token;
+    const observed = loadAuthFile(false)?.tokens?.refresh_token;
     if (!observed) {
       recordRefreshFailure(new ChatGptRefreshError({ kind: 'no-refresh-token', transient: false }));
       return null;
@@ -901,7 +952,7 @@ export async function refreshChatGptAuth(): Promise<ChatGptAuth | null> {
 
     return withRefreshLock(async () => {
       // Re-read under the lock: another process may have rotated the token.
-      const file = loadAuthFile();
+      const file = loadAuthFile(false);
       const current = file?.tokens;
       if (!current?.refresh_token) {
         recordRefreshFailure(new ChatGptRefreshError({ kind: 'no-refresh-token', transient: false }));

@@ -32,7 +32,7 @@ jest.mock('../../src/channels/session-isolation.js', () => ({
 }));
 
 jest.mock('../../src/channels/dm-pairing.js', () => ({
-  getDMPairing: () => ({
+  getDMPairing: () => ({ isApproved: () => true, isBlocked: () => false,
     requiresPairing: jest.fn().mockReturnValue(false),
     checkSender: jest.fn().mockResolvedValue({ approved: true, senderId: 'test', channelType: 'google-chat' }),
     getPairingMessage: jest.fn().mockReturnValue(null),

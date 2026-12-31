@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import type { TestContext } from 'vitest';
 import { detectNativeSandboxCapabilities } from '../../src/security/native-sandbox.js';
 import { DockerSandbox } from '../../src/sandbox/docker-sandbox.js';
 
@@ -8,6 +10,23 @@ export interface SandboxAvailabilityResult {
 }
 
 let cachedResult: SandboxAvailabilityResult | null = null;
+let bubblewrapFailure: string | null | undefined;
+
+/** Run the kernel operations required by the network-isolated Linux sandbox. */
+export function requireLinuxSandbox(context: TestContext, backend: 'bubblewrap' | 'landlock' = 'bubblewrap'): void {
+  if (bubblewrapFailure === undefined) {
+    const probe = spawnSync('bwrap', [
+      '--unshare-user', '--unshare-pid', '--unshare-net', '--die-with-parent',
+      '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--', '/usr/bin/true',
+    ], { encoding: 'utf8', timeout: 5000 });
+    bubblewrapFailure = probe.status === 0 ? null
+      : probe.error?.message ?? (probe.stderr.trim() || `statut ${probe.status}, signal ${probe.signal}`);
+  }
+  if (bubblewrapFailure !== null) context.skip(`Bubblewrap indisponible : ${bubblewrapFailure}`);
+  if (backend === 'landlock' && !detectNativeSandboxCapabilities().landlockAbi) {
+    context.skip('ABI Landlock indisponible');
+  }
+}
 
 /**
  * Probes the execution environment to determine if any sandbox confinement

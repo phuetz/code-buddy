@@ -22,7 +22,6 @@ Le catalogue ne détaille pas les arguments de cette commande ; cela ne signifie
 
 Attendu : Injection du prompt d'analyse des commentaires TODO
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/todo/terminal.txt)
 
 ## Invocation prévue
 

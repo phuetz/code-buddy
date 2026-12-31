@@ -1,3 +1,5 @@
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * One-click web publish: build → check output → wrangler/netlify CLI.
  *
@@ -9,6 +11,7 @@ import { execFile as execFileCb } from 'node:child_process';
 import { promises as nodeFs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { resolveExecutable } from '../utils/command-exists.js';
 import { logger } from '../utils/logger.js';
 import { loadOneClickConfig, resolveInside, sanitizeProjectName } from './one-click-config.js';
 import { redactSecrets, resolveFirstSecret } from './one-click-tokens.js';
@@ -46,6 +49,8 @@ function defaultFs(): OneClickFs {
 function defaultExecFile(): OneClickExecFile {
   return async (file, args, options) => {
     try {
+      if (file !== 'which' && file !== 'where') checkAutomaticNetwork('cloud deployment', options?.env);
+      assertHostLaunch();
       const result = await execFileAsync(file, [...args], {
         cwd: options?.cwd,
         env: options?.env as NodeJS.ProcessEnv | undefined,
@@ -76,9 +81,13 @@ async function defaultWhich(
   command: string,
   execFile: OneClickExecFile,
   platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  dryRun: boolean,
 ): Promise<string | null> {
   try {
-    const result = await execFile(whichCommand(platform), [command]);
+    // A simulation can still locate a CLI on PATH without spawning a probe.
+    if (importedHostRefusal() || dryRun) return resolveExecutable(command, { platform, env }) ?? null;
+    const result = await execFile(whichCommand(platform), [command], { env });
     if (result.code !== 0) return null;
     const first = result.stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     return first || null;
@@ -304,11 +313,10 @@ export async function runOneClickDeploy(
   const execFile = deps.execFile ?? defaultExecFile();
   const platform = deps.platform ?? process.platform;
   const env = deps.env ?? process.env;
-  const whichFn =
-    deps.which ?? ((command: string) => defaultWhich(command, execFile, platform));
-
   const projectRoot = path.resolve(request.projectRoot);
   const dryRun = request.dryRun === true || request.apply !== true;
+  const whichFn =
+    deps.which ?? ((command: string) => defaultWhich(command, execFile, platform, env, dryRun));
   const emptyRollback: OneClickRollback = {
     supported: false,
     summary: 'Configure a target first (.codebuddy/deploy.json).',
@@ -321,6 +329,13 @@ export async function runOneClickDeploy(
     steps: [],
     rollback: emptyRollback,
   };
+
+  if (!dryRun) {
+    const refusal = importedHostRefusal();
+    if (refusal) return fail(base, refusal.error);
+    try { checkAutomaticNetwork('cloud deployment', env); }
+    catch (error) { return fail(base, (error as Error).message); }
+  }
 
   const loaded = request.config
     ? { config: request.config }
@@ -395,22 +410,24 @@ export async function runOneClickDeploy(
    * simulation annonce « tout va bien » sur un cas qui n'ira jamais bien : elle
    * rassure exactement là où elle devrait alerter.
    */
-  try {
-    const realRoot = await (fsImpl.realpath ? fsImpl.realpath(projectRoot) : nodeFs.realpath(projectRoot));
-    const realOutput = await (fsImpl.realpath ? fsImpl.realpath(outputAbs) : nodeFs.realpath(outputAbs));
-    const rel = path.relative(realRoot, realOutput);
-    if (rel.startsWith('..') || path.isAbsolute(rel)) {
-      base.durationMs = duration();
-      return fail(base, `Output directory "${config.outputDir}" escapes project root (symlink).`, {
-        id: 'output',
-        status: 'error',
-        detail: 'output directory symlink escapes project root',
+  const checkOutput = async (mayBeMissing: boolean): Promise<OneClickReport | undefined> => {
+    try {
+      const realRoot = await (fsImpl.realpath ? fsImpl.realpath(projectRoot) : nodeFs.realpath(projectRoot));
+      const realOutput = await (fsImpl.realpath ? fsImpl.realpath(outputAbs) : nodeFs.realpath(outputAbs));
+      if (resolveInside(realRoot, realOutput)) return;
+      return fail({ ...base, durationMs: duration() }, `Output directory "${config.outputDir}" escapes project root (symlink).`, {
+        id: 'output', status: 'error', detail: 'output directory symlink escapes project root',
+      });
+    } catch (error) {
+      // Only a missing pre-build path may be deferred. Never upload on uncertainty.
+      if (mayBeMissing && (error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      return fail({ ...base, durationMs: duration() }, 'Cannot verify output directory containment.', {
+        id: 'output', status: 'error', detail: config.outputDir,
       });
     }
-  } catch {
-    // Le dossier n'existe pas encore : la construction le créera, et l'étape
-    // qui suit l'envoi vérifie sa présence. Rien à confiner ici.
-  }
+  };
+  const initialError = await checkOutput(true);
+  if (initialError) return initialError;
 
   const uploadPlan = buildUploadArgs(config.target, config, config.outputDir);
   const uploadCommand = `${path.basename(cliPath)} ${uploadPlan.args.join(' ')}`;
@@ -427,6 +444,10 @@ export async function runOneClickDeploy(
         command: buildCommand,
       });
     } else {
+      const refusal = importedHostRefusal();
+      if (refusal) return fail({ ...base, durationMs: duration() }, refusal.error, {
+        id: 'build', status: 'error', detail: refusal.error, command: buildCommand,
+      });
       const result = await execFile(npmCommand(platform), ['run', config.buildScript], {
         cwd: projectRoot,
         env,
@@ -498,6 +519,8 @@ export async function runOneClickDeploy(
       detail: config.outputDir,
     });
   }
+  const outputError = await checkOutput(false);
+  if (outputError) return outputError;
   base.steps.push({
     id: 'output',
     status: 'ok',
@@ -513,6 +536,17 @@ export async function runOneClickDeploy(
     childEnv.CLOUDFLARE_API_TOKEN = token.value;
   }
 
+  try { checkAutomaticNetwork('cloud deployment', env); }
+  catch (error) {
+    const message = (error as Error).message;
+    return fail({ ...base, durationMs: duration() }, message, {
+      id: 'upload', status: 'error', detail: message, command: uploadCommand,
+    });
+  }
+  const refusal = importedHostRefusal();
+  if (refusal) return fail({ ...base, durationMs: duration() }, refusal.error, {
+    id: 'upload', status: 'error', detail: refusal.error,
+  });
   const upload = await execFile(cliPath, uploadPlan.args, {
     cwd: projectRoot,
     env: childEnv,

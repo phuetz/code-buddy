@@ -320,7 +320,7 @@ describe('LsTool', () => {
     });
 
     it('handles 50 files without error', async () => {
-      const result = await tool.execute(tmpDir);
+      const result = await tool.execute(tmpDir, { respectGitignore: false });
       expect(result.success).toBe(true);
       expect(result.output).toContain('50 entries');
     });

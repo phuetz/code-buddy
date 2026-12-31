@@ -197,26 +197,3 @@ function isCommentLine(line: string, language: SupportedLanguage): boolean {
       return trimmed.startsWith('//') || trimmed.startsWith('#');
   }
 }
-
-/**
- * Format validation result as human-readable report.
- */
-export function formatValidationReport(result: CodeValidationResult): string {
-  if (result.findings.length === 0) {
-    return 'Code validation: No security issues found.';
-  }
-
-  const lines: string[] = [];
-  const status = result.safe ? 'PASS (warnings only)' : 'FAIL';
-  lines.push(`Code Validation: ${status} — ${result.findings.length} findings (${result.language})`);
-  lines.push(`  Critical: ${result.counts.critical} | High: ${result.counts.high} | Medium: ${result.counts.medium} | Low: ${result.counts.low}`);
-  lines.push('');
-
-  for (const f of result.findings) {
-    const sev = f.severity.toUpperCase().padEnd(8);
-    lines.push(`  [${sev}] L${f.line}: ${f.description}`);
-    lines.push(`           ${f.evidence}`);
-  }
-
-  return lines.join('\n');
-}

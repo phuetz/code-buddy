@@ -23,9 +23,13 @@
  * A leftover ChatGPT id must never be sent to Ollama.
  */
 
+import { installedLocalModel } from '../config/model-choices.js';
+import { getAnthropicModel } from '../config/model-defaults.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
+import { resolveOnboardedLocalProvider } from '../utils/onboarded-local-provider.js';
+import { getSettingsManager } from '../utils/settings-manager.js';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   CodeBuddyClient,
@@ -38,6 +42,7 @@ import {
 } from '../codebuddy/client.js';
 import { logger } from '../utils/logger.js';
 import { classifyProviderModelEgress, type ModelEgress } from '../providers/model-egress.js';
+import { hasFleetCodexCredentials } from '../providers/codex-auth-file.js';
 import { pickCompatibleModelForProvider } from './compatible-model.js';
 
 export type PeerChatProviderId =
@@ -77,11 +82,11 @@ interface ProviderSpec {
 const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   ollama: {
     id: 'ollama',
-    defaultModel: 'qwen2.5-coder:7b',
+    defaultModel: fallbackData.peerChatDefaults.ollama,
     defaultBaseUrl: getOllamaV1BaseUrl(),
     isLocal: true,
     resolve: (explicit = false) => {
-      const host = process.env.OLLAMA_HOST;
+      const host = process.env.OLLAMA_HOST || onboardedLocal('ollama')?.baseURL;
       if (!host && !explicit) return null;
       // Normalize: accept "localhost:11434" or "http://host:port" or
       // "http://host:port/v1".
@@ -93,12 +98,11 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   lmstudio: {
     id: 'lmstudio',
-    defaultModel: 'local-model',
+    defaultModel: fallbackData.peerChatDefaults.lmstudio,
     defaultBaseUrl: 'http://127.0.0.1:1234/v1',
     isLocal: true,
     resolve: (explicit = false) => {
-      const host = process.env.LMSTUDIO_HOST || process.env.LM_STUDIO_HOST ||
-        process.env.LMSTUDIO_BASE_URL || process.env.LM_STUDIO_BASE_URL;
+      const host = lmStudioHostFromEnv() || onboardedLocal('lmstudio')?.baseURL;
       if (!host && !explicit) return null;
       let baseUrl = host || SPECS.lmstudio.defaultBaseUrl;
       if (!/^https?:\/\//i.test(baseUrl)) baseUrl = `http://${baseUrl}`;
@@ -115,11 +119,11 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   // to chatgpt.com.
   'chatgpt-oauth': {
     id: 'chatgpt-oauth',
-    defaultModel: 'gpt-5.5',
+    defaultModel: fallbackData.peerChatDefaults['chatgpt-oauth'],
     defaultBaseUrl: CHATGPT_RESPONSES_BASE_URL,
     isLocal: false,
     resolve: () => {
-      if (!hasChatGptOAuthCredentials()) return null;
+      if (!hasFleetCodexCredentials()) return null;
       return {
         apiKey: CHATGPT_OAUTH_SENTINEL,
         baseUrl: CHATGPT_RESPONSES_BASE_URL,
@@ -137,7 +141,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
     // alias, which Google can auto-route to 3.2/3.3 etc.). Override
     // via CODEBUDDY_PEER_MODEL — works for both the alias and any
     // dotted version the binary accepts.
-    defaultModel: 'gemini-3.1-pro-preview',
+    defaultModel: fallbackData.peerChatDefaults['gemini-cli'],
     defaultBaseUrl: GEMINI_CLI_BASE_URL,
     isLocal: true,
     resolve: () => {
@@ -150,7 +154,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   // inference leaves the machine, so isLocal must remain false for privacy.
   'agy-cli': {
     id: 'agy-cli',
-    defaultModel: 'Gemini 3.1 Pro (High)',
+    defaultModel: fallbackData.peerChatDefaults['agy-cli'],
     defaultBaseUrl: AGY_CLI_BASE_URL,
     isLocal: false,
     resolve: () => {
@@ -163,7 +167,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   // installing the daemon cannot unexpectedly replace another active brain.
   lemonade: {
     id: 'lemonade',
-    defaultModel: 'Qwen3.6-35B-A3B-MTP-GGUF',
+    defaultModel: fallbackData.peerChatDefaults.lemonade,
     defaultBaseUrl: 'http://127.0.0.1:13305/api/v1',
     isLocal: true,
     resolve: (explicit = false) => {
@@ -180,7 +184,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   openrouter: {
     id: 'openrouter',
-    defaultModel: 'openrouter/free',
+    defaultModel: fallbackData.peerChatDefaults.openrouter,
     defaultBaseUrl: 'https://openrouter.ai/api/v1',
     isLocal: false,
     resolve: () => {
@@ -194,7 +198,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   grok: {
     id: 'grok',
-    defaultModel: 'grok-3',
+    defaultModel: fallbackData.peerChatDefaults.grok,
     defaultBaseUrl: 'https://api.x.ai/v1',
     isLocal: false,
     resolve: () => {
@@ -208,7 +212,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   mistral: {
     id: 'mistral',
-    defaultModel: 'mistral-small-latest',
+    defaultModel: fallbackData.peerChatDefaults.mistral,
     defaultBaseUrl: 'https://api.mistral.ai/v1',
     isLocal: false,
     resolve: () => {
@@ -222,7 +226,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   anthropic: {
     id: 'anthropic',
-    defaultModel: 'claude-sonnet-4-6',
+    defaultModel: getAnthropicModel(),
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     isLocal: false,
     resolve: () => {
@@ -233,7 +237,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   gemini: {
     id: 'gemini',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: fallbackData.peerChatDefaults.gemini,
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     isLocal: false,
     resolve: () => {
@@ -244,7 +248,7 @@ const SPECS: Record<PeerChatProviderId, ProviderSpec> = {
   },
   openai: {
     id: 'openai',
-    defaultModel: 'gpt-4o',
+    defaultModel: fallbackData.peerChatDefaults.openai,
     defaultBaseUrl: 'https://api.openai.com/v1',
     isLocal: false,
     resolve: () => {
@@ -278,24 +282,6 @@ const AUTO_DETECT_ORDER: PeerChatProviderId[] = [
   'openai',
 ];
 
-function hasChatGptOAuthCredentials(): boolean {
-  const explicitPath = process.env.CODEBUDDY_CODEX_AUTH_PATH?.trim();
-  const authPath =
-    explicitPath || path.join(os.homedir(), '.codebuddy', 'codex-auth.json');
-
-  try {
-    if (!fs.existsSync(authPath)) return false;
-    const raw = fs.readFileSync(authPath, 'utf-8').trim();
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as {
-      tokens?: { access_token?: unknown };
-    };
-    return typeof parsed.tokens?.access_token === 'string' &&
-      parsed.tokens.access_token.length > 0;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Locate the `gemini` binary on the host. Honours `GEMINI_CLI_PATH` if
@@ -351,11 +337,41 @@ export function createPeerChatClientFromEnv():
   return null;
 }
 
+/**
+ * The local provider persisted by `buddy onboard` / `buddy doctor --fix` in
+ * user-settings.json, when it is `id`. The CLI and `buddy server` already use
+ * it; peer.chat must too, or a machine onboarded on Ollama without OLLAMA_HOST
+ * falls through to a cloud subscription. Environment variables keep priority
+ * (callers consult this last) and process.env is never modified.
+ */
+function lmStudioHostFromEnv(): string | undefined {
+  return process.env.LMSTUDIO_HOST || process.env.LM_STUDIO_HOST ||
+    process.env.LMSTUDIO_BASE_URL || process.env.LM_STUDIO_BASE_URL;
+}
+
+function onboardedLocal(id: 'ollama' | 'lmstudio'): { baseURL: string; defaultModel: string } | null {
+  let settings;
+  try {
+    settings = getSettingsManager().readUserSettingsIfPresent();
+  } catch {
+    return null;
+  }
+  const detected = resolveOnboardedLocalProvider(settings, { ...process.env });
+  if (detected?.provider !== id || !detected.baseURL) return null;
+  return { baseURL: detected.baseURL, defaultModel: detected.defaultModel };
+}
+
 function providerModel(id: PeerChatProviderId): string | undefined {
   switch (id) {
     case 'chatgpt-oauth': return process.env.CHATGPT_MODEL;
-    case 'ollama': return process.env.OLLAMA_MODEL;
-    case 'lmstudio': return process.env.LMSTUDIO_MODEL || process.env.LM_STUDIO_MODEL;
+    // The persisted model only follows the persisted host: an OLLAMA_HOST
+    // pointing elsewhere keeps the catalogue default, as before.
+    case 'ollama':
+      return process.env.OLLAMA_MODEL ||
+        (process.env.OLLAMA_HOST ? undefined : onboardedLocal('ollama')?.defaultModel);
+    case 'lmstudio':
+      return process.env.LMSTUDIO_MODEL || process.env.LM_STUDIO_MODEL ||
+        (lmStudioHostFromEnv() ? undefined : onboardedLocal('lmstudio')?.defaultModel);
     case 'lemonade': return process.env.LEMONADE_MODEL;
     case 'openrouter': return process.env.OPENROUTER_MODEL;
     case 'grok': return process.env.GROK_MODEL || process.env.XAI_MODEL;
@@ -418,7 +434,7 @@ function buildOne(
     explicitModel,
     allowGlobalModel,
     providerEnvModel: providerModel(id),
-    specDefaultModel: spec.defaultModel,
+    specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
   }).model;
   try {
     const client = new CodeBuddyClient(
@@ -483,7 +499,7 @@ export function resolveProviderFromEnv(
         provider: preferred,
         allowGlobalModel: true,
         providerEnvModel: providerModel(preferred),
-        specDefaultModel: spec.defaultModel,
+        specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
       }).model,
       isLocal: spec.isLocal,
       egress: classifyProviderModelEgress(preferred, resolved.baseUrl, spec.isLocal),
@@ -510,7 +526,7 @@ export function resolveProviderFromEnv(
           provider: id,
           allowGlobalModel: true,
           providerEnvModel: providerModel(id),
-          specDefaultModel: spec.defaultModel,
+          specDefaultModel: spec.isLocal ? installedLocalModel(resolved.baseUrl, spec.defaultModel) : spec.defaultModel,
         }).model,
         isLocal: spec.isLocal,
         egress: classifyProviderModelEgress(id, resolved.baseUrl, spec.isLocal),

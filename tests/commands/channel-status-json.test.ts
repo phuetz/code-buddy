@@ -14,7 +14,7 @@ describe('buildChannelStatusReport', () => {
           type: 'telegram',
           enabled: true,
           token: 'secret-token',
-          allowedUsers: ['patrice'],
+          allowedUsers: ['Auteur'],
           options: { parseMode: 'markdown' },
         },
         {

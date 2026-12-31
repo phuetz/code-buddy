@@ -20,16 +20,30 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllEnvs();
   process.chdir(cwd);
-  await rm(home, { recursive: true, force: true });
+  if (process.env.CODEBUDDY_KEEP_QA_ARTIFACTS !== 'true') await rm(home, { recursive: true, force: true });
 });
 describe('profile paths after module import', () => {
   it('writes history into the current home', async () => {
     new HistoryManager().add('profile isolation example');
     expect(await readFile(join(home, '.codebuddy/history.json'), 'utf8')).toContain('profile isolation example');
   });
-  it('persists auth state into the current home', async () => {
-    new AuthProfileManager().shutdown();
-    expect(JSON.parse(await readFile(join(home, '.codebuddy/auth-profiles.json'), 'utf8')).cooldowns).toEqual({});
+  it.each([undefined, 'configured-codebuddy-home'])('persists auth profiles in the current profile (%s)', async (override) => {
+    const profileRoot = override ? join(home, override) : join(home, '.codebuddy');
+    vi.stubEnv('CODEBUDDY_HOME', override ? profileRoot : undefined);
+    const manager = new AuthProfileManager();
+    manager.addProfile({
+      id: 'profile-isolation-example',
+      provider: 'local-fixture',
+      type: 'api-key',
+      credentials: {},
+      priority: 0,
+      metadata: {},
+    });
+    manager.shutdown();
+
+    const record = JSON.parse(await readFile(join(profileRoot, 'auth-profiles.json'), 'utf8'));
+    expect(record.profiles).toMatchObject([{ id: 'profile-isolation-example' }]);
+    expect(record.cooldowns).toEqual({});
   });
   it('writes user memory into the current home', async () => {
     const profileRoot = join(home, 'configured-codebuddy-home');

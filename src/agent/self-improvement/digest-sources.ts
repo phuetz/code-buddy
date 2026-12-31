@@ -20,7 +20,7 @@ import type {
   ImprovementDigestSources,
 } from './digest.js';
 import { EvolutionaryArchive } from './evolutionary-archive.js';
-import { createWorkspaceLearningStore } from './index.js';
+import { createWorkspaceLearningStore } from './workspace-learning-store.js';
 import type { Experience } from './types.js';
 import {
   queryEvolutionNotes,
@@ -60,7 +60,7 @@ export class EvolutionNotesExperienceSource {
     let notes: EvolutionNote[];
     try {
       notes = queryEvolutionNotes(
-        await (this.options.readNotes ?? (() => readEvolutionNotes({ workDir })))(),
+        await (this.options.readNotes ?? readEvolutionNotes)(),
         { limit: Math.max(1, Math.min(20, this.options.limit ?? 10)) },
       );
     } catch (error) {

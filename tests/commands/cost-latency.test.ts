@@ -69,4 +69,17 @@ describe('buddy cost --latency', () => {
 
     expect(output).toEqual(['No LLM latency measurements recorded.']);
   });
+
+  it.each([
+    ['--last'],
+    ['--session', 'session-1'],
+    ['--since', '7d'],
+    ['--by', 'provider'],
+  ])('rejects session filter %s instead of silently ignoring it', async (...filter) => {
+    await expect(createCostCommand({ loadLatency: () => aggregates })
+      .exitOverride()
+      .configureOutput({ writeErr: () => undefined })
+      .parseAsync(['node', 'cost', '--latency', ...filter]))
+      .rejects.toThrow(/cannot be combined with --latency/);
+  });
 });

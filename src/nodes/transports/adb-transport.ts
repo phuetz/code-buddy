@@ -5,7 +5,7 @@
  * Uses spawn('adb', ...) for all operations.
  */
 
-import { spawn } from 'child_process';
+import { TransportProcessRunner } from './process-runner.js';
 import type {
   DeviceTransport,
   DeviceCapability,
@@ -19,6 +19,7 @@ import { logger } from '../../utils/logger.js';
 export class ADBTransport implements DeviceTransport {
   readonly type = 'adb' as const;
   private connected = false;
+  private readonly processes = new TransportProcessRunner();
   private config: TransportConfig;
 
   constructor(config: TransportConfig) {
@@ -47,13 +48,14 @@ export class ADBTransport implements DeviceTransport {
   }
 
   async disconnect(): Promise<void> {
+    this.connected = false;
+    await this.processes.stopAll();
     if (this.config.address) {
       const target = this.config.port
         ? `${this.config.address}:${this.config.port}`
         : this.config.address;
       await this.adb(['disconnect', target]);
     }
-    this.connected = false;
     logger.info('ADB transport disconnected', { device: this.config.deviceId });
   }
 
@@ -68,22 +70,7 @@ export class ADBTransport implements DeviceTransport {
 
     args.push('shell', fullCommand);
 
-    return new Promise<ExecuteResult>((resolve) => {
-      const proc = spawn('adb', args, { timeout });
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-
-      proc.on('close', (code) => {
-        resolve({ exitCode: code ?? 1, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-      });
-
-      proc.on('error', (err) => {
-        resolve({ exitCode: 1, stdout: '', stderr: err.message });
-      });
-    });
+    return this.processes.run('adb', args, timeout);
   }
 
   async uploadFile(localPath: string, remotePath: string): Promise<void> {
@@ -384,21 +371,6 @@ export class ADBTransport implements DeviceTransport {
   }
 
   private adb(args: string[]): Promise<ExecuteResult> {
-    return new Promise<ExecuteResult>((resolve) => {
-      const proc = spawn('adb', args, { timeout: 30000 });
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-
-      proc.on('close', (code) => {
-        resolve({ exitCode: code ?? 1, stdout: stdout.trimEnd(), stderr: stderr.trimEnd() });
-      });
-
-      proc.on('error', (err) => {
-        resolve({ exitCode: 1, stdout: '', stderr: err.message });
-      });
-    });
+    return this.processes.run('adb', args, 30_000);
   }
 }

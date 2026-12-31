@@ -268,7 +268,7 @@ describe('audit bridge run search', () => {
     mockedLoadCoreModule.mockResolvedValue({ buildRunRecallPackAsync });
 
     const response = await buildRecallPack({
-      cwd: ' D:\\CascadeProjects\\grok-cli-weekend ',
+      cwd: ' D:\\ExampleProjects\\grok-cli-weekend ',
       query: ' architect lead discovery ',
       includeLessons: true,
       includeMemories: true,
@@ -283,7 +283,7 @@ describe('audit bridge run search', () => {
 
     expect(mockedLoadCoreModule).toHaveBeenCalledWith('observability/run-recall-pack.js');
     expect(buildRunRecallPackAsync).toHaveBeenCalledWith('architect lead discovery', {
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -646,7 +646,7 @@ describe('audit bridge run search', () => {
     mockedLoadCoreModule.mockResolvedValue({ buildMobileSupervisionSnapshot });
 
     const response = await buildMobileSnapshot({
-      cwd: ' D:\\CascadeProjects\\grok-cli-weekend ',
+      cwd: ' D:\\ExampleProjects\\grok-cli-weekend ',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -660,7 +660,7 @@ describe('audit bridge run search', () => {
 
     expect(mockedLoadCoreModule).toHaveBeenCalledWith('observability/mobile-supervision-snapshot.js');
     expect(buildMobileSupervisionSnapshot).toHaveBeenCalledWith('architect handoff', {
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -735,7 +735,7 @@ describe('audit bridge run search', () => {
     mockedLoadCoreModule.mockResolvedValue({ buildMobileSupervisionGatewayContract });
 
     const response = await buildMobileGatewayContract({
-      cwd: ' D:\\CascadeProjects\\grok-cli-weekend ',
+      cwd: ' D:\\ExampleProjects\\grok-cli-weekend ',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -750,7 +750,7 @@ describe('audit bridge run search', () => {
 
     expect(mockedLoadCoreModule).toHaveBeenCalledWith('observability/mobile-supervision-gateway-contract.js');
     expect(buildMobileSupervisionGatewayContract).toHaveBeenCalledWith('mobile gateway', {
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -839,7 +839,7 @@ describe('audit bridge run search', () => {
 
     const response = await buildMobileGatewayReviewDraft({
       action: ' draft_followup_prompt ',
-      cwd: ' D:\\CascadeProjects\\grok-cli-weekend ',
+      cwd: ' D:\\ExampleProjects\\grok-cli-weekend ',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -856,7 +856,7 @@ describe('audit bridge run search', () => {
     });
 
     expect(buildMobileSupervisionGatewayContract).toHaveBeenCalledWith('mobile gateway', {
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -981,7 +981,7 @@ describe('audit bridge run search', () => {
     });
 
     const response = await buildMobileGatewayListenerShell({
-      cwd: ' D:\\CascadeProjects\\grok-cli-weekend ',
+      cwd: ' D:\\ExampleProjects\\grok-cli-weekend ',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -994,7 +994,7 @@ describe('audit bridge run search', () => {
     });
 
     expect(buildMobileSupervisionGatewayContract).toHaveBeenCalledWith('mobile gateway', {
-      cwd: 'D:\\CascadeProjects\\grok-cli-weekend',
+      cwd: 'D:\\ExampleProjects\\grok-cli-weekend',
       includeLessons: true,
       includeMemories: true,
       includeSessions: true,
@@ -1124,7 +1124,7 @@ describe('audit bridge run search', () => {
     });
 
     const response = await buildMobilePairingState({
-      deviceLabel: ' Patrice phone ',
+      deviceLabel: ' Auteur phone ',
       limit: 5,
       query: ' mobile pairing ',
       sources: ['Mobile'],
@@ -1132,13 +1132,13 @@ describe('audit bridge run search', () => {
     });
 
     expect(buildMobileSupervisionPairingState).toHaveBeenCalledWith(shell, {
-      deviceLabel: 'Patrice phone',
+      deviceLabel: 'Auteur phone',
       ttlSeconds: 120,
     });
     expect(response).toMatchObject({
       kind: 'mobile_supervision_pairing_state',
       pairing: {
-        deviceLabel: 'Patrice phone',
+        deviceLabel: 'Auteur phone',
         status: 'preview_only',
         tokenIssued: false,
       },
@@ -1213,7 +1213,7 @@ describe('audit bridge run search', () => {
       pairing: {
         acceptedByListener: false as const,
         codeFingerprint: 'abc123abc123abcd',
-        deviceLabel: 'Patrice phone',
+        deviceLabel: 'Auteur phone',
         expiresAt: '2026-05-18T23:57:00.000Z',
         persisted: false as const,
         previewCode: '123456',
@@ -1315,14 +1315,14 @@ describe('audit bridge run search', () => {
     });
 
     const response = await buildMobilePairingAcceptancePlan({
-      deviceLabel: ' Patrice phone ',
-      localOperatorLabel: ' Patrice ',
+      deviceLabel: ' Auteur phone ',
+      localOperatorLabel: ' Auteur ',
       query: ' mobile pairing ',
       ttlSeconds: 120,
     });
 
     expect(buildMobileSupervisionPairingAcceptancePlan).toHaveBeenCalledWith(pairingState, {
-      localOperatorLabel: 'Patrice',
+      localOperatorLabel: 'Auteur',
     });
     expect(response).toMatchObject({
       kind: 'mobile_supervision_pairing_acceptance_plan',
@@ -1402,7 +1402,7 @@ describe('audit bridge run search', () => {
       pairing: {
         acceptedByListener: false as const,
         codeFingerprint: 'abc123abc123abcd',
-        deviceLabel: 'Patrice phone',
+        deviceLabel: 'Auteur phone',
         expiresAt: '2026-05-19T00:07:00.000Z',
         persisted: false as const,
         previewCode: '123456',
@@ -1495,7 +1495,7 @@ describe('audit bridge run search', () => {
     });
 
     const response = await buildMobileApprovalQueue({
-      deviceLabel: ' Patrice phone ',
+      deviceLabel: ' Auteur phone ',
       query: ' mobile approval ',
       ttlSeconds: 300,
     });

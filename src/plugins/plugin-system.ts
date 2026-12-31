@@ -8,10 +8,10 @@
  * - Integration plugins
  */
 
+import { moduleDirectories } from '../security/project-trust.js';
 import { EventEmitter } from 'events';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
 
 export type PluginType = 'tool' | 'middleware' | 'theme' | 'integration';
 
@@ -98,18 +98,7 @@ export class PluginManager extends EventEmitter {
 
   constructor(pluginDirs?: string[]) {
     super();
-    this.pluginDirs = pluginDirs || this.getDefaultPluginDirs();
-  }
-
-  /**
-   * Get default plugin directories
-   */
-  private getDefaultPluginDirs(): string[] {
-    const homeDir = process.env.HOME || process.env.USERPROFILE || os.homedir();
-    return [
-      path.join(homeDir, '.codebuddy', 'plugins'),
-      path.join(process.cwd(), '.codebuddy', 'plugins'),
-    ];
+    this.pluginDirs = pluginDirs || moduleDirectories('plugins');
   }
 
   /**

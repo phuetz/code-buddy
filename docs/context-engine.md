@@ -85,7 +85,7 @@ Rotates 3 presentation templates per turn to prevent repetitive patterns in the 
 
 ## JIT Context Discovery
 
-When a tool accesses a file path, the system walks upward from that path to the project root, loading any `CODEBUDDY.md`, `CONTEXT.md`, `INSTRUCTIONS.md`, `AGENTS.md`, or `README.md` files found in the path or `.codebuddy/`/`.claude/` subdirectories. Already-loaded files are tracked to avoid duplication. Max 4KB per discovery.
+When a tool accesses a file path, the system walks upward from that path to the project root, loading any `AGENTS.md`, `CODEBUDDY.md`, `CLAUDE.md`, `GEMINI.md`, `CONTEXT.md`, or `INSTRUCTIONS.md` files found in the path or `.codebuddy/`/`.claude/` subdirectories. Already-loaded files are tracked to avoid duplication. Max 4KB per discovery.
 
 **@import directives**: `CODEBUDDY.md` files support `@path/to/file` directives that inline referenced files. Recursive to 5 levels with cycle detection.
 

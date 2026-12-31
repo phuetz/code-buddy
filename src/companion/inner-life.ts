@@ -1,3 +1,4 @@
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Inner life — Lisa's own small interior: what she did with her time while he was away, and a mood
  * that drifts a little on its own.
@@ -181,7 +182,7 @@ function defaultSources(): InnerLifeSources {
       return new Promise((resolve) => {
         execFile(
           'git',
-          ['-C', repoDir, 'rev-list', '--count', '--since=24.hours', 'HEAD'],
+          withGitSafety(['-C', repoDir, 'rev-list', '--count', '--since=24.hours', 'HEAD']),
           { timeout: 3000 },
           (error, stdout) => {
             const count = Number.parseInt(String(stdout).trim(), 10);

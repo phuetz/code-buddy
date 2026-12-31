@@ -32,36 +32,10 @@ describe('Security Handlers', () => {
       expect(result.entry?.content).toBeDefined();
     });
 
-    it('should set approval mode to read-only', () => {
-      const result = handleSecurity(['mode', 'read-only']);
-
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content?.toUpperCase()).toContain('READ-ONLY');
-      expect(result.entry?.content?.toLowerCase()).toContain('security mode set');
-    });
-
-    it('should set approval mode to auto', () => {
-      const result = handleSecurity(['mode', 'auto']);
-
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content?.toUpperCase()).toContain('AUTO');
-    });
-
-    it('should set approval mode to full-access', () => {
-      const result = handleSecurity(['mode', 'full-access']);
-
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content?.toUpperCase()).toContain('FULL-ACCESS');
-    });
-
-    it('should show usage for invalid mode', () => {
-      const result = handleSecurity(['mode', 'invalid']);
-
-      expect(result.handled).toBe(true);
-      expect(result.entry?.content).toContain('Usage:');
-      expect(result.entry?.content).toContain('read-only');
-      expect(result.entry?.content).toContain('auto');
-      expect(result.entry?.content).toContain('full-access');
+    it.each(['auto', 'full-access', 'invalid'])('rejects mode %s without reporting it as set', (mode) => {
+      const result = handleSecurity(['mode', mode]);
+      expect(result.failed).toBe(true);
+      expect(result.entry?.content).not.toContain('→ permission mode');
     });
 
     it('should reset security stats', () => {

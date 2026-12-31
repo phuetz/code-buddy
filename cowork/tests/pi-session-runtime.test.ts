@@ -56,3 +56,10 @@ describe('pi session runtime signature', () => {
     expect(normalized).toBe(original);
   });
 });
+
+it('refreshes a cached session on new limits for the same model', () => {
+  const limits = { modelProvider: 'custom', contextWindow: 48000, maxTokens: 3072 };
+  const initial = buildPiSessionRuntimeSignature(limits);
+  expect(buildPiSessionRuntimeSignature({ ...limits, contextWindow: 96000 })).not.toBe(initial);
+  expect(buildPiSessionRuntimeSignature({ ...limits, maxTokens: 4096 })).not.toBe(initial);
+});

@@ -13,6 +13,7 @@
 
 import type { CodeBuddyMessage } from '../../codebuddy/client.js';
 import { getUserHooksManager } from '../../hooks/user-hooks.js';
+import { secDefaultPreToolFeedback } from '../../security/sec-default-hook.js';
 // Phase (d).2 V0.4.1 — eager import so concurrent tool emits don't get
 // serialized through dynamic-import promise chains (same fix as (d).3
 // for workflow events). fleet-bridge stays lean; it lazy-imports its
@@ -100,21 +101,35 @@ export interface PreHookResult {
 }
 
 /**
- * Run PreToolUse hooks for a tool call. Hook errors are swallowed
- * (non-critical) and treated as "allowed".
+ * Run PreToolUse hooks for a tool call. Only permissive mode can continue on a hook error.
  */
 export async function runPreToolUseHook(
   cwd: string,
   toolCall: { function: { name: string; arguments?: string } }
 ): Promise<PreHookResult> {
+  // sec-default is outside the try that swallows user-hook errors, and it is
+  // not a hooks.json entry: a project hook cannot unregister or override it.
+  let toolArgs: Record<string, unknown> = {};
   try {
-    const toolArgs = JSON.parse(toolCall.function.arguments || '{}');
+    const parsed = JSON.parse(toolCall.function.arguments || '{}') as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      toolArgs = parsed as Record<string, unknown>;
+    }
+  } catch {
+    toolArgs = {};
+  }
+  const secDefault = secDefaultPreToolFeedback(cwd, toolCall.function.name, toolArgs);
+  if (secDefault) return { allowed: false, feedback: secDefault };
+  try {
     const r = await getUserHooksManager(cwd).executeHooks('PreToolUse', {
       toolName: toolCall.function.name,
       toolInput: toolArgs,
     });
     return { allowed: r.allowed, feedback: r.feedback };
   } catch {
+    if (process.env.CODEBUDDY_HOOKS_STRICT === 'true') {
+      return { allowed: false, feedback: 'Hook strict mode refused action: handler failed' };
+    }
     return { allowed: true };
   }
 }
@@ -163,7 +178,9 @@ export async function runPostToolUseHook(
 export async function recordToolMetric(
   toolName: string,
   success: boolean,
-  durationMs: number
+  durationMs: number,
+  failedTools?: Set<string> | null,
+  workDir?: string,
 ): Promise<void> {
   try {
     const { getToolMetricsTracker } = await import('../../observability/tool-metrics.js');
@@ -172,11 +189,10 @@ export async function recordToolMetric(
 
   // Session-level counters for the skill generator (best-effort, never throws).
   try {
-    const { recordToolCall, recordRecoveredError } = await import(
+    const { recordSessionToolResult } = await import(
       '../../memory/session-metrics-tracker.js'
     );
-    recordToolCall();
-    if (!success) recordRecoveredError();
+    recordSessionToolResult(toolName, success, failedTools, workDir);
   } catch {
     /* tracker is optional; keep tool execution fast */
   }

@@ -137,8 +137,8 @@ describe('MediaGenService', () => {
       });
 
       const historyPath = path.join(directory, '.codebuddy', 'media-generation', '.design-view-history', 'index.json');
-      expect(statSync(path.dirname(historyPath)).mode & 0o777).toBe(0o700);
-      expect(statSync(historyPath).mode & 0o777).toBe(0o600);
+      if (process.platform !== 'win32') expect(statSync(path.dirname(historyPath)).mode & 0o777).toBe(0o700);
+      if (process.platform !== 'win32') expect(statSync(historyPath).mode & 0o777).toBe(0o600);
       expect(readFileSync(historyPath, 'utf8')).not.toContain('Change this region');
 
       // A new main-process service instance recovers the same chain after an

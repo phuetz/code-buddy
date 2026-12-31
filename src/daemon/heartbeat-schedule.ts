@@ -45,17 +45,30 @@ function weekdayIn(text: string): number | null {
 }
 
 function cronDue(line: string, clock: HeartbeatClock): boolean | null {
-  const match = line.match(/\b(?:SCHEDULE:\s*)?([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)\b/);
+  const match = line.match(/(?<!\S)(?:SCHEDULE:\s*)?([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)\s+([0-9*,/-]+)(?=\s|$)/);
   if (!match) return null;
   const hourField = match[2];
   const dowField = match[5];
   // noUncheckedIndexedAccess : un groupe de capture peut manquer.
   if (hourField === undefined || dowField === undefined) return null;
-  const hourOk = hourField === '*' || hourField.split(',').some((part) => Number(part) === clock.hour);
-  const dowOk =
-    dowField === '*' ||
-    dowField.split(',').some((part) => Number(part) === clock.weekday);
-  return hourOk && dowOk;
+  return cronFieldMatches(hourField, clock.hour, 23) && cronFieldMatches(dowField, clock.weekday, 7);
+}
+
+// Un champ cron : `*`, `n`, `a-b`, `*/pas` ou `a-b/pas`, séparés par des virgules.
+function cronFieldMatches(field: string, value: number, max: number): boolean {
+  return field.split(',').some((part) => {
+    const match = /^(\*|\d+)(?:-(\d+))?(?:\/(\d+))?$/.exec(part);
+    if (!match) return false;
+    const step = match[3] === undefined ? 1 : Number(match[3]);
+    const low = match[1] === '*' ? 0 : Number(match[1]);
+    const high = match[2] !== undefined ? Number(match[2])
+      : match[1] === '*' || match[3] !== undefined ? max : low;
+    if (step < 1 || low > high || high > max) return false;
+    for (let candidate = low; candidate <= high; candidate += step) {
+      if ((max === 7 ? candidate % 7 : candidate) === value) return true;
+    }
+    return false;
+  });
 }
 
 export function isHeartbeatSectionDue(section: string, now: Date = new Date()): boolean {

@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Local HTML → PNG rendering for channels that cannot display inline widgets.
  * Browser dependencies stay optional: Playwright is preferred, then
@@ -79,7 +80,10 @@ function launcherFromPlaywright(): WidgetLauncher | null {
   const chromium = asRecord(module?.chromium);
   if (!chromium || typeof chromium.launch !== 'function') return null;
   const launch = chromium.launch as (options: Record<string, unknown>) => Promise<WidgetBrowser>;
-  return { launch: (options) => launch.call(chromium, options) };
+  return { launch: (options) => {
+    assertHostLaunch();
+    return launch.call(chromium, options);
+  } };
 }
 
 function chromiumExecutable(): string | null {
@@ -100,11 +104,14 @@ function launcherFromPuppeteer(): WidgetLauncher | null {
   if (!executablePath) return null;
   const launch = module.launch as (options: Record<string, unknown>) => Promise<WidgetBrowser>;
   return {
-    launch: (options) => launch.call(module, {
-      ...options,
-      executablePath,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    }),
+    launch: (options) => {
+      assertHostLaunch();
+      return launch.call(module, {
+        ...options,
+        executablePath,
+        args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      });
+    },
   };
 }
 
@@ -141,6 +148,7 @@ async function renderWithLauncher(
   const deadline = Date.now() + timeoutMs;
   let browser: WidgetBrowser | undefined;
   try {
+    assertHostLaunch();
     browser = await within(launcher.launch({ headless: true, timeout: remaining(deadline) }), remaining(deadline));
     const page = await within(browser.newPage(), remaining(deadline));
     if (page.setViewportSize) {

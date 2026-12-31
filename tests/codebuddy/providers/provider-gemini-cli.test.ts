@@ -1,3 +1,7 @@
+// This suite supplies a fake spawn and tests the command before the OS wrapper.
+vi.mock('../../../src/utils/windows-job.js', () => ({
+  windowsJobCommand: (command: string, args: string[], options: object) => ({ command, args, options }),
+}));
 /**
  * Tests for the Gemini CLI subprocess provider.
  *
@@ -14,7 +18,7 @@ import { PassThrough } from 'node:stream';
 const state = vi.hoisted(() => {
   return {
     spawnCalls: [] as Array<{ command: string; args: string[] }>,
-    spawnedChildren: [] as Array<{
+    spawnedChildren: [] as Array<EventEmitter & {
       killed: boolean;
       kill: ReturnType<typeof vi.fn>;
     }>,
@@ -24,6 +28,8 @@ const state = vi.hoisted(() => {
       exitCode: 0 as number | null,
       killExitCode: null as number | null,
       streamLines: [] as string[],
+      holdClose: false,
+      failPipe: false,
       delayMs: 0,
     },
   };
@@ -46,11 +52,14 @@ vi.mock('node:child_process', async () => {
       child.stdout = stdout;
       child.stderr = stderr;
       child.killed = false;
+      if (state.nextRun.holdClose) Object.defineProperty(child, 'pid', { value: 12345 });
       child.exitCode = null;
       let completionTimer: ReturnType<typeof setTimeout> | undefined;
       child.kill = vi.fn((_sig?: string) => {
         child.killed = true;
         if (completionTimer) clearTimeout(completionTimer);
+        if (state.nextRun.failPipe) stdout.emit('error', new Error('fixture-pipe'));
+        if (state.nextRun.holdClose) return true;
         setImmediate(() => {
           stdout.end();
           stderr.end();
@@ -73,6 +82,7 @@ vi.mock('node:child_process', async () => {
         } else if (state.nextRun.stdout) {
           stdout.write(state.nextRun.stdout);
         }
+        if (state.nextRun.holdClose) return;
         stdout.end();
 
         // Wait one more tick so the readable side flushes 'end' before close.
@@ -100,6 +110,8 @@ beforeEach(() => {
     exitCode: 0,
     killExitCode: null,
     streamLines: [],
+    holdClose: false,
+    failPipe: false,
     delayMs: 0,
   };
 });
@@ -281,6 +293,19 @@ describe('GeminiCliProvider — chat() (non-streaming)', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(state.spawnedChildren[0]?.kill).toHaveBeenCalledWith('SIGTERM');
     expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+  });
+
+  it('settles a deadline even when termination never produces close', async () => {
+    state.nextRun.delayMs = 60_000;
+    const provider = new GeminiCliProvider({ binaryPath: 'fixture', model: 'fixture', defaultMaxTokens: 10, requestTimeoutMs: 20 });
+    const pending = provider.chat([{ role: 'user', content: 'fixture' }]);
+    await vi.waitFor(() => expect(state.spawnedChildren.length).toBe(1), { interval: 1 });
+    state.spawnedChildren[0]!.kill.mockReturnValue(false);
+    const outcome = await Promise.race([
+      pending.catch(error => String(error)),
+      new Promise(resolve => setTimeout(() => resolve('pending'), 300)),
+    ]);
+    expect(outcome).toMatch(/timeout after 20ms/);
   });
 
   it('rejects a timeout even when the killed process closes with code 0', async () => {
@@ -494,4 +519,36 @@ describe('GeminiCliProvider — model + provider name', () => {
       defaultMaxTokens: 1024,
     })).toThrow(/binaryPath is required/);
   });
+});
+
+it('stops and awaits the streaming child on early iterator return', async () => {
+  state.nextRun.streamLines = [JSON.stringify({ type: 'message', delta: 'fixture' })];
+  const provider = new GeminiCliProvider({ binaryPath: '/fixture', model: 'fixture', defaultMaxTokens: 32 });
+  const stream = provider.chatStream([]);
+  state.nextRun.holdClose = true;
+  // Never send a real POSIX group signal for the synthetic PID.
+  const signal = vi.spyOn(process, 'kill').mockImplementation(() => { throw new Error('fixture-group'); });
+  try {
+    expect((await stream.next()).done).toBe(false);
+    const child = state.spawnedChildren[0]!;
+    let settled = false;
+    const returned = stream.return(undefined).then(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(child.kill).toHaveBeenCalledOnce();
+    expect.soft(settled).toBe(false);
+    child.emit('close', null);
+    await returned;
+    expect(settled).toBe(true);
+  } finally { signal.mockRestore(); }
+});
+
+it('preserves the abort reason when the streaming pipe fails during cancellation', async () => {
+  state.nextRun.delayMs = 60_000;
+  state.nextRun.failPipe = true;
+  const controller = new AbortController();
+  const provider = new GeminiCliProvider({ binaryPath: '/fixture', model: 'fixture', defaultMaxTokens: 32 });
+  const pending = provider.chatStream([], undefined, { signal: controller.signal }).next();
+  await vi.waitFor(() => expect(state.spawnedChildren).toHaveLength(1));
+  controller.abort();
+  await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
 });

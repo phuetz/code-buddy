@@ -25,6 +25,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { logger } from '../utils/logger.js';
+import { readProjectSettings } from '../security/project-settings.js';
 import { resolveSecretRefs } from './secret-ref.js';
 
 // ============================================================================
@@ -89,6 +90,8 @@ export interface CodeBuddySettings {
   // -- Model & provider --------------------------------------------------
   /** Default model identifier (e.g. 'grok-3-fast', 'claude-sonnet') */
   model?: string;
+  /** Codex client version announced to the ChatGPT model catalogue. */
+  codexClientVersion?: string;
 
   // -- Security ----------------------------------------------------------
   /** Permission mode: 'suggest' (confirm all), 'auto-edit', 'full-auto' */
@@ -226,11 +229,11 @@ export class SettingsHierarchy {
     this.levels.push({ level: SettingsLevel.CliFlags, settings: cliFlags || {} });
 
     // Level 2: Project Local
-    const projectLocalSettings = this.loadJsonFile(this.getProjectLocalPath());
+    const projectLocalSettings = this.loadProjectFile('settings.local.json');
     this.levels.push({ level: SettingsLevel.ProjectLocal, settings: projectLocalSettings });
 
     // Level 3: Project
-    const projectSettings = this.loadJsonFile(this.getProjectPath());
+    const projectSettings = this.loadProjectFile('settings.json');
     this.levels.push({ level: SettingsLevel.Project, settings: projectSettings });
 
     // Level 4: User
@@ -335,12 +338,12 @@ export class SettingsHierarchy {
     return path.join(os.homedir(), '.codebuddy', 'settings.json');
   }
 
-  private getProjectPath(): string {
-    return path.join(this.projectDir, '.codebuddy', 'settings.json');
-  }
-
-  private getProjectLocalPath(): string {
-    return path.join(this.projectDir, '.codebuddy', 'settings.local.json');
+  private loadProjectFile(name: string): Record<string, unknown> {
+    try { return readProjectSettings(this.projectDir, name); }
+    catch (error) {
+      logger.warn(`Failed to load settings from ${path.join(this.projectDir, '.codebuddy', name)}: ${error}`, { source: 'SettingsHierarchy' });
+      return {};
+    }
   }
 
   // ============================================================================
@@ -349,7 +352,7 @@ export class SettingsHierarchy {
 
   private loadJsonFile(filePath: string): Record<string, unknown> {
     try {
-      if (!fs.existsSync(filePath)) {
+      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })) {
         return {};
       }
       const content = fs.readFileSync(filePath, 'utf-8');
@@ -359,7 +362,7 @@ export class SettingsHierarchy {
       }
       return {};
     } catch (error) {
-      logger.debug(`Failed to load settings from ${filePath}: ${error}`, { source: 'SettingsHierarchy' });
+      logger.warn(`Failed to load settings from ${filePath}: ${error}`, { source: 'SettingsHierarchy' });
       return {};
     }
   }

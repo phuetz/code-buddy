@@ -36,8 +36,8 @@ describe('self-improvement rollback preserves pre-existing WIP', () => {
   });
 
   it('restores tracked modifications and untracked files after a failed sandbox run', async () => {
-    await writeFile(path.join(repo, 'notes.txt'), 'Patrice tracked WIP\n', 'utf8');
-    await writeFile(path.join(repo, 'scratch.txt'), 'Patrice untracked WIP\n', 'utf8');
+    await writeFile(path.join(repo, 'notes.txt'), 'Auteur tracked WIP\n', 'utf8');
+    await writeFile(path.join(repo, 'scratch.txt'), 'Auteur untracked WIP\n', 'utf8');
     const taskFile = path.join(tempRoot, 'task.json');
     await writeFile(taskFile, JSON.stringify({
       repo,
@@ -68,8 +68,8 @@ describe('self-improvement rollback preserves pre-existing WIP', () => {
 
     expect(report.status).toBe('blocked');
     await expect(readFile(path.join(repo, 'README.md'), 'utf8')).resolves.toBe('initial readme\n');
-    await expect(readFile(path.join(repo, 'notes.txt'), 'utf8')).resolves.toBe('Patrice tracked WIP\n');
-    await expect(readFile(path.join(repo, 'scratch.txt'), 'utf8')).resolves.toBe('Patrice untracked WIP\n');
+    await expect(readFile(path.join(repo, 'notes.txt'), 'utf8')).resolves.toBe('Auteur tracked WIP\n');
+    await expect(readFile(path.join(repo, 'scratch.txt'), 'utf8')).resolves.toBe('Auteur untracked WIP\n');
 
     const { stdout: status } = await execFileAsync(
       'git',

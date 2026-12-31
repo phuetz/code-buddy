@@ -24,7 +24,6 @@ Configurer le raisonnement ou soumettre un problème.
 
 Attendu : Configuration du mode de reflexion Tree-of-Thought
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/think/terminal.txt)
 
 ## Invocation prévue
 

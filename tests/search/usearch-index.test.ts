@@ -145,6 +145,19 @@ describe('USearch Vector Index', () => {
     });
   });
 
+  describe('empty vector searches', () => {
+    it('returns no hits on a fresh index while still validating the query', async () => {
+      await expect(index.search([1, 0, 0], 2)).resolves.toEqual([]);
+      await expect(index.search([1, 0], 2)).rejects.toThrow('expected 3, got 2');
+    });
+
+    it('returns no hits after clearing a populated native index', async () => {
+      await index.add({ id: 'before-clear', embedding: [1, 0, 0] });
+      index.clear();
+      await expect(index.search([1, 0, 0], 2)).resolves.toEqual([]);
+    });
+  });
+
   describe('Searching', () => {
     beforeEach(async () => {
       await index.addBatch([

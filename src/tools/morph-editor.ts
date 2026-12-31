@@ -1,9 +1,13 @@
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
+import { previewLines } from './tool-preview.js';
+import { modelHttp } from '../providers/model-http.js';
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import * as path from "path";
-import axios from "axios";
 import { ToolResult, getErrorMessage } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
 import { logger } from "../utils/logger.js";
 import { UnifiedVfsRouter } from "../services/vfs/unified-vfs-router.js";
+import { resolveSessionPath, sessionOutputPath, validateWorkspacePath } from "../workspace/workspace-isolation.js";
 import { generateDiff as sharedGenerateDiff } from "../utils/diff-generator.js";
 
 export class MorphEditorTool {
@@ -48,7 +52,12 @@ export class MorphEditorTool {
     codeEdit: string
   ): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(targetFile);
+      const resolvedPath = path.resolve(sessionOutputPath(targetFile));
+      // Before the text of the file is sent to the Morph service.
+      const checked = validateWorkspacePath(resolvedPath, "edit_file", "write");
+      if (!checked.valid) {
+        return { success: false, error: checked.error };
+      }
 
       if (!(await this.vfs.exists(resolvedPath))) {
         return {
@@ -73,7 +82,10 @@ export class MorphEditorTool {
         const confirmationResult = await this.confirmationService.requestConfirmation(
           {
             operation: "Edit file with Morph Fast Apply",
-            filename: targetFile,
+            filename: resolvedPath,
+            approvalKey: buildToolApprovalKey('file', {
+              path: resolvedPath, before: initialCode, instructions, codeEdit,
+            }, process.cwd()),
             showVSCodeOpen: false,
             content: `Instructions: ${instructions}\n\nEdit:\n${codeEdit}`,
           },
@@ -91,6 +103,7 @@ export class MorphEditorTool {
       // Call Morph Fast Apply API
       const mergedCode = await this.callMorphApply(instructions, initialCode, codeEdit);
 
+      if (isTurnCancelled()) return { success: false, error: TURN_CANCELLED_FEEDBACK };
       // Write the merged code back to file
       await this.vfs.writeFile(resolvedPath, mergedCode, "utf-8");
 
@@ -117,7 +130,7 @@ export class MorphEditorTool {
     editSnippet: string
   ): Promise<string> {
     try {
-      const response = await axios.post(`${this.morphBaseUrl}/chat/completions`, {
+      const response = await modelHttp.post(`${this.morphBaseUrl}/chat/completions`, {
         model: "morph-v3-large",
         messages: [
           {
@@ -169,7 +182,7 @@ export class MorphEditorTool {
     viewRange?: [number, number]
   ): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(filePath);
+      const resolvedPath = resolveSessionPath(filePath, "edit_file");
 
       if (await this.vfs.exists(resolvedPath)) {
         const stats = await this.vfs.stat(resolvedPath);
@@ -183,7 +196,7 @@ export class MorphEditorTool {
         }
 
         const content = await this.vfs.readFile(resolvedPath, "utf-8");
-        const lines = content.split("\n");
+        const lines = previewLines(content);
 
         if (viewRange) {
           const [start, end] = viewRange;

@@ -1,4 +1,5 @@
 import { useEffect, useRef, Suspense } from 'react';
+import { useTranslation } from 'react-i18next';
 import DockLayout, { LayoutData } from 'rc-dock';
 import 'rc-dock/dist/rc-dock.css';
 import { useAppStore } from '../store';
@@ -31,7 +32,9 @@ function ContextPanelFallback() {
 
 function ReactiveChatTab() {
   const activeSessionId = useActiveSessionId();
-  const splitPaneEnabled = useAppStore((s) => s.splitPaneEnabled);
+  // E8: in Fils (new shell) the Result panel is the preview; a split inherited from the old shell
+  // (persisted flag) would show a second one beside it.
+  const splitPaneEnabled = useAppStore((s) => s.splitPaneEnabled && !s.newShellEnabled);
   if (activeSessionId) {
     return (
       <PanelErrorBoundary name="ChatView" resetKey={activeSessionId} fallback={<MainPanelFallback />}>
@@ -58,12 +61,19 @@ function ReactiveContextTab() {
   return <ContextPanelFallback />;
 }
 
+/** Titre d'onglet du dock : un composant, pour suivre la langue active sans reconstruire la disposition. */
+function DockTitle({ id, fallback }: { id: 'chat' | 'context' | 'reasoning' | 'autonomy'; fallback: string }) {
+  const { t } = useTranslation();
+  return <>{t(`dock.tabs.${id}`, fallback)}</>;
+}
+
 export function DockWorkspace() {
   const dockRef = useRef<DockLayout>(null);
   const activeSessionId = useActiveSessionId();
   const contextPanelCollapsed = useAppStore((s) => s.contextPanelCollapsed);
   const showReasoningViewer = useAppStore((s) => s.showReasoningViewer);
   const showAutonomyPanel = useAppStore((s) => s.showAutonomyPanel);
+  const newShellEnabled = useAppStore((s) => s.newShellEnabled);
 
   const setShowReasoningViewer = useAppStore((s) => s.setShowReasoningViewer);
   const setShowAutonomyPanel = useAppStore((s) => s.setShowAutonomyPanel);
@@ -75,10 +85,14 @@ export function DockWorkspace() {
       children: [
         {
           id: 'mainPanel',
+          // rc-dock sizes are flex weights (default 200): beside Context (300) the conversation got 40 %
+          // of the dock — 443 px of 1112 at 1440×900 in Fils, too narrow for the Result panel (E8 recette).
+          // Fils gives the conversation the priority; the old shell keeps its proportions until E13.
+          ...(newShellEnabled ? { size: 1000 } : {}),
           tabs: [
             {
               id: 'chat',
-              title: 'Chat',
+              title: <DockTitle id="chat" fallback="Chat" />,
               closable: false,
               content: <ReactiveChatTab />,
             }
@@ -90,7 +104,7 @@ export function DockWorkspace() {
           tabs: [
             {
               id: 'context',
-              title: 'Context',
+              title: <DockTitle id="context" fallback="Context" />,
               closable: false,
               content: <ReactiveContextTab />
             }
@@ -105,7 +119,7 @@ export function DockWorkspace() {
       if (!dockRef.current.find('reasoning')) {
         dockRef.current.dockMove({
           id: 'reasoning',
-          title: 'Reasoning Trace',
+          title: <DockTitle id="reasoning" fallback="Reasoning Trace" />,
           closable: true,
           content: (
             <Suspense fallback={<MainPanelFallback />}>
@@ -129,7 +143,7 @@ export function DockWorkspace() {
       if (!dockRef.current.find('autonomy')) {
         dockRef.current.dockMove({
           id: 'autonomy',
-          title: 'Autonomy',
+          title: <DockTitle id="autonomy" fallback="Autonomy" />,
           closable: true,
           content: (
             <Suspense fallback={<MainPanelFallback />}>

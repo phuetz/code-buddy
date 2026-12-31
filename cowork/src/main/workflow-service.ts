@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../../../src/security/imported-skill-host.js';
+import { modelFetch } from '../../../src/providers/model-egress';
 import { spawn, ChildProcess } from 'child_process';
 import { join } from 'path';
 import { log, logError } from './utils/logger';
@@ -55,7 +57,7 @@ async function probe(url: string, signal?: AbortSignal): Promise<{ reachable: bo
   const timer = setTimeout(abort, PROBE_TIMEOUT_MS);
   let reachable = false;
   try {
-    const response = await fetch(url, { signal: controller.signal, redirect: 'error', cache: 'no-store' });
+    const response = await modelFetch(url, { signal: controller.signal, redirect: 'error', cache: 'no-store' });
     reachable = true;
     // Cowork has a different origin. Without an explicit embedding contract,
     // honor restrictive response headers and offer the browser instead.
@@ -131,6 +133,7 @@ async function launch(controller: AbortController): Promise<Result> {
     if (before.reachable) throw new Error('Local port is already occupied; use CODEBUDDY_WORKFLOW_URL to connect to an existing WorkflowBuilder');
     log('[WorkflowService] Starting external workflow builder...');
     pushBootLog(`Starting WorkflowBuilder (npm run dev); waiting for ${settings.url}`);
+    assertHostLaunch();
     const child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'dev'], {
       cwd: settings.directory,
       shell: process.platform === 'win32',

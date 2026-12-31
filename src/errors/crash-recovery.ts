@@ -7,7 +7,7 @@
  */
 
 import { readFile, readdir, rm, writeFile, mkdir } from 'fs/promises';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
@@ -51,10 +51,20 @@ export async function recordRecoveryAttempt(): Promise<number> {
 }
 
 /**
+ * The recovery directory is global, so a crash recorded in another project
+ * must not be offered (the CLI resumes it and switches to its directory).
+ * Files without a working directory (older crash handlers) stay eligible.
+ */
+function crashedElsewhere(workingDirectory: unknown, cwd: string): boolean {
+  return typeof workingDirectory === 'string' && workingDirectory.length > 0
+    && resolve(workingDirectory) !== resolve(cwd);
+}
+
+/**
  * Check if there's a pending crash recovery.
  * Returns recovery info if found, null otherwise.
  */
-export async function checkCrashRecovery(_cwd: string = process.cwd()): Promise<RecoveryInfo | null> {
+export async function checkCrashRecovery(cwd: string = process.cwd()): Promise<RecoveryInfo | null> {
   // Check the global recovery dir (where CrashHandler writes)
   const recoveryDir = RECOVERY_DIR;
   if (!existsSync(recoveryDir)) return null;
@@ -95,6 +105,7 @@ export async function checkCrashRecovery(_cwd: string = process.cwd()): Promise<
         try {
           const crashContent = await readFile(latestData.recoveryFilePath, 'utf-8');
           const crashData = JSON.parse(crashContent);
+          if (crashedElsewhere(crashData.workingDirectory, cwd)) return null;
           const messages = crashData.lastMessages || [];
           messageCount = messages.length;
 
@@ -131,6 +142,7 @@ export async function checkCrashRecovery(_cwd: string = process.cwd()): Promise<
     const latest = recoveryFiles.pop()!;
     const content = await readFile(join(recoveryDir, latest), 'utf-8');
     const data = JSON.parse(content);
+    if (crashedElsewhere(data.workingDirectory, cwd)) return null;
 
     // Only offer recovery for crashes within the last hour
     const age = Date.now() - new Date(data.timestamp).getTime();

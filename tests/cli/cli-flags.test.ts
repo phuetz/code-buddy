@@ -197,6 +197,15 @@ describe('Headless output option resolution', () => {
     expect(resolveHeadlessResultExitCode('Sorry, I encountered an error: provider failed')).toBe(1);
     expect(resolveHeadlessResultExitCode('Normal assistant answer')).toBe(0);
   });
+
+  // Banc v2 rejoué (19/10) : `buddy -p` arrêté par le garde-boucle après
+  // trois `npm test` rouges identiques sortait en 0 ; un CI y voyait un succès.
+  it('marks a turn stopped by the loop guard as a failed headless run', () => {
+    expect(resolveHeadlessResultExitCode(
+      'Stopped by the loop guard: bash failed 3 times with the same arguments. Review the last error or rephrase the task.',
+    )).toBe(1);
+    expect(resolveHeadlessResultExitCode('Le garde-boucle (loop guard) a été évoqué, tout va bien.')).toBe(0);
+  });
 });
 
 // ============================================================================

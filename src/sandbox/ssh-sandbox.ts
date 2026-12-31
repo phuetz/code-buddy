@@ -1,3 +1,4 @@
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * SSH sandbox backend
  *
@@ -6,6 +7,7 @@
  * or an existing identity file path — never a password on the command line.
  */
 
+import { isLocalOnly, isLoopbackHostOrAddress } from '../providers/model-egress.js';
 import { spawn as defaultSpawn, spawnSync } from 'child_process';
 import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
@@ -39,7 +41,7 @@ export interface SshChildProcessLike {
   pid?: number;
   stdout?: EventEmitter | null;
   stderr?: EventEmitter | null;
-  stdin?: { write: (chunk: string) => unknown; end: () => void } | null;
+  stdin?: { on?: (event: 'error', listener: (error: Error) => void) => unknown; write: (chunk: string) => unknown; end: () => void } | null;
   kill: (signal?: NodeJS.Signals) => boolean;
   on: (event: 'close' | 'error', listener: (...args: unknown[]) => void) => unknown;
 }
@@ -113,6 +115,8 @@ export function buildSshClientArgs(host: SshHostDefinition, extra: string[] = []
     '-o', `ConnectTimeout=${connectTimeout}`,
     '-o', 'RequestTTY=no',
   ];
+  // Ignore client aliases and forwarding configuration for loopback-only sessions.
+  if (isLocalOnly()) args.unshift('-F', 'none');
   if (host.port) {
     args.push('-p', String(host.port));
   }
@@ -256,18 +260,20 @@ export class SshSandbox implements SandboxBackendInterface {
     this.defaultHost = config.defaultHost;
     this.timeoutMs = config.timeoutMs ?? DEFAULT_SSH_TIMEOUT_MS;
     this.maxOutputBytes = config.maxOutputBytes ?? DEFAULT_SSH_MAX_OUTPUT_BYTES;
-    this.spawnImpl = config.spawn ?? ((command, args) =>
-      defaultSpawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'] }) as SshChildProcessLike);
+    // Node's default stdio is already three pipes. Keep a single guarded call site.
+    this.spawnImpl = config.spawn ?? defaultSpawn;
     this.hasSshClient = config.hasSshClient ?? hasSshClientDefault;
     this.evaluatePolicy = config.evaluatePolicy ?? defaultEvaluatePolicy;
   }
 
   async isAvailable(): Promise<boolean> {
-    return this.hasSshClient() && Object.keys(this.catalog.hosts).length > 0;
+    return !importedHostRefusal() && this.hasSshClient() && Object.keys(this.catalog.hosts).length > 0;
   }
 
   async execute(command: string, opts?: SshSandboxExecOptions): Promise<SandboxExecResult> {
     const startTime = Date.now();
+    const refusal = importedHostRefusal();
+    if (refusal) return failedResult(startTime, refusal.error);
     const logicalName = opts?.host ?? this.defaultHost;
 
     if (!logicalName) {
@@ -278,6 +284,10 @@ export class SshSandbox implements SandboxBackendInterface {
     if (!host) {
       logger.warn(`SSH sandbox refused undeclared host '${logicalName}'`);
       return failedResult(startTime, `SSH host '${logicalName}' is not declared`);
+    }
+
+    if (isLocalOnly() && !isLoopbackHostOrAddress(host.host)) {
+      return failedResult(startTime, 'Local-only mode refuses remote SSH sandbox');
     }
 
     if (!this.hasSshClient()) {
@@ -377,6 +387,9 @@ export class SshSandbox implements SandboxBackendInterface {
   }): Promise<SandboxExecResult> {
     const { jobId, logicalName, host, sshArgs, script, startTime, timeoutMs, signal } = params;
 
+    if (isLocalOnly() && !isLoopbackHostOrAddress(host.host)) {
+      return Promise.resolve(failedResult(startTime, 'Local-only mode refuses remote SSH sandbox'));
+    }
     return new Promise<SandboxExecResult>((resolve) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -394,6 +407,7 @@ export class SshSandbox implements SandboxBackendInterface {
 
       let proc: SshChildProcessLike;
       try {
+        assertHostLaunch();
         proc = this.spawnImpl('ssh', sshArgs);
       } catch (error) {
         settle(failedResult(
@@ -433,6 +447,7 @@ export class SshSandbox implements SandboxBackendInterface {
       });
 
       try {
+        proc.stdin?.on?.('error', () => {});
         proc.stdin?.write(script);
         proc.stdin?.end();
       } catch {
@@ -520,9 +535,11 @@ export class SshSandbox implements SandboxBackendInterface {
   }
 
   private sendRemoteKill(job: ActiveJob): void {
+    if (isLocalOnly() && !isLoopbackHostOrAddress(job.host.host)) return;
     try {
       const killer = this.spawnImpl('ssh', buildSshClientArgs(job.host));
       try {
+        killer.stdin?.on?.('error', () => {});
         killer.stdin?.write(buildRemoteKillScript(job.id));
         killer.stdin?.end();
       } catch {

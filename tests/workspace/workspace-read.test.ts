@@ -71,3 +71,13 @@ describe('workspace_read', () => {
     expect(result.error).toContain('Unknown workspace repository');
   });
 });
+
+it('reads a single interior line without losing the key boundary above the offset', async () => {
+  const { repo, tool } = fixture();
+  fs.writeFileSync(path.join(repo, 'block.md'), [
+    '-----BEGIN ' + 'PRIVATE KEY-----', 'fixture-marker', '-----END ' + 'PRIVATE KEY-----', 'public',
+  ].join('\n'));
+  const result = await tool.execute({ repo: 'repo', path: 'block.md', offset: 1, limit: 3 });
+  expect(result.output).toBe('2: [REDACTED:private_key]\n3: [REDACTED:private_key]\n4: public');
+  expect(JSON.stringify(result)).not.toContain('marker');
+});

@@ -56,6 +56,10 @@ describe('ConfigStore lightweight reads', () => {
     );
 
     const provider = store.get('provider');
+    // The encrypted store opens lazily and normalizes exactly once.
+    expect(normalizeSpy).toHaveBeenCalledTimes(1);
+    normalizeSpy.mockClear();
+    expect(store.get('provider')).toBe(provider);
 
     expect(provider).toBe('openrouter');
     expect(normalizeSpy).not.toHaveBeenCalled();
@@ -68,6 +72,8 @@ describe('ConfigStore lightweight reads', () => {
       'normalizeConfig'
     );
 
+    store.get('provider');
+    normalizeSpy.mockClear();
     const model = store.get('model');
 
     expect(typeof model).toBe('string');

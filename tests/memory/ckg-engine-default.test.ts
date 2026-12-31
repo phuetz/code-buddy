@@ -6,6 +6,9 @@ import {
   resetCollectiveKnowledgeGraph,
 } from '../../src/memory/collective-knowledge-graph.js';
 
+// The engine and ledger checks need no model download or native inference.
+const embedder = { embed: async () => ({ embedding: new Float32Array([1, 0]) }) };
+
 const workRoot = join(process.cwd(), '.gk6-work', 'ckg-engine-default');
 
 function findBin(): string | null {
@@ -50,7 +53,7 @@ describe('CKG engine default switchover', () => {
   it('CODEBUDDY_CKG_ENGINE=ts stays on the in-process path even if a binary exists', async () => {
     process.env.CODEBUDDY_CKG_ENGINE = 'ts';
     if (realBin) process.env.CODEBUDDY_BUDDY_MEMORY_BIN = realBin;
-    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo' });
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder });
     const stored = await ckg.ingest({
       name: 'voice',
       text: 'La réponse vocale est trop lente, router vers le local.',
@@ -66,7 +69,7 @@ describe('CKG engine default switchover', () => {
     chmodSync(fakeBin, 0o755);
     process.env.CODEBUDDY_BUDDY_MEMORY_BIN = fakeBin;
     process.env.CODEBUDDY_CKG_ENGINE = 'rust';
-    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo' });
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder });
     const stored = await ckg.ingest({
       name: 'voice',
       text: 'La réponse vocale est trop lente, repli typescript obligatoire.',
@@ -87,7 +90,7 @@ describe('CKG engine default switchover', () => {
     writeFileSync(`${ledgerPath}.snap`, '{not-json', { encoding: 'utf8' });
     process.env.CODEBUDDY_BUDDY_MEMORY_BIN = fakeBin;
     process.env.CODEBUDDY_CKG_ENGINE = 'auto';
-    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo' });
+    const ckg = new CollectiveKnowledgeGraph({ ledgerPath, agentId: 'host/repo', embedder });
     const stored = await ckg.ingest({ name: 'alpha', text: 'alpha beta gamma topic' });
     expect(stored).not.toBeNull();
     expect(existsSync(marker)).toBe(false);

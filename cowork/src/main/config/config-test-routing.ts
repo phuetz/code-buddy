@@ -1,3 +1,5 @@
+import { checkModelAddress } from './model-address';
+import { defaultModelOf } from '../../shared/model-data';
 import type { ApiTestInput, ApiTestResult } from '../../renderer/types';
 import type { AppConfig } from './config-store';
 import { probeWithClaudeSdk } from '../claude/claude-sdk-one-shot';
@@ -11,7 +13,8 @@ interface CoreClientModule {
   CodeBuddyClient: new (
     apiKey: string,
     model?: string,
-    baseURL?: string
+    baseURL?: string,
+    options?: { explicitModel: boolean; enableFallbacks: boolean }
   ) => {
     chat(
       messages: Array<{ role: string; content: string }>
@@ -36,8 +39,8 @@ async function probeChatGptOAuth(payload: ApiTestInput, config: AppConfig): Prom
         details: 'Code Buddy core introuvable (dist non buildé ?) — impossible de sonder ChatGPT OAuth.',
       };
     }
-    const model = (typeof payload.model === 'string' && payload.model.trim()) || config.model || 'gpt-5.5';
-    const client = new core.CodeBuddyClient(core.CHATGPT_OAUTH_SENTINEL, model);
+    const model = (typeof payload.model === 'string' && payload.model.trim()) || config.model || defaultModelOf('chatgpt');
+    const client = new core.CodeBuddyClient(core.CHATGPT_OAUTH_SENTINEL, model, undefined, { explicitModel: true, enableFallbacks: false });
     const response = await Promise.race([
       client.chat([{ role: 'user', content: "Réponds uniquement: ok" }]),
       new Promise<never>((_, reject) =>
@@ -75,6 +78,7 @@ export async function runConfigApiTest(
   payload: ApiTestInput,
   config: AppConfig,
 ): Promise<ApiTestResult> {
+  checkModelAddress(payload);
   // ChatGPT OAuth (Codex Responses backend) speaks its own protocol — the
   // generic one-shot probe returns an empty body there (known false negative).
   if (payload.provider === 'chatgpt') {

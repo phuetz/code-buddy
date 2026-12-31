@@ -117,7 +117,10 @@ export function typecheckProvisionedProject(projectRoot: string): { ok: boolean;
     noUncheckedIndexedAccess: true,
     esModuleInterop: true,
     allowSyntheticDefaultImports: true,
-    baseUrl: root,
+    // Stylesheet side-effect imports (`import './index.css'`) are Vite's job;
+    // TypeScript 6 checks them by default, 5.x did not.
+    noUncheckedSideEffectImports: false,
+    // Absolute targets: no `baseUrl` (deprecated in TypeScript 6, removed in 7).
     paths: {
       'react': [reactFile],
       'react/jsx-runtime': [jsxFile],

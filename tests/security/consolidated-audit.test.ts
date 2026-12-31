@@ -83,6 +83,45 @@ describe('buddy security audit', () => {
     expect(report.passed).toBe(false);
   });
 
+  itPosix('accepts public-read project settings but rejects writable, local and secret configs', () => {
+    const { profile, project } = workspace();
+    mkdirSync(path.join(project, '.codebuddy'));
+    const file = path.join(project, '.codebuddy/settings.json');
+    writeFileSync(file, '{"model":"demo"}');
+    chmodSync(file, 0o644);
+    const audit = () => runConsolidatedSecurityAudit({ profileDir: profile, projectDir: project, env: {}, sandbox: sandboxReady });
+    expect(audit().passed).toBe(true);
+    chmodSync(file, 0o664);
+    expect(audit().findings.some(f => f.checkId === 'profile.file.loose_permissions')).toBe(true);
+    chmodSync(file, 0o644);
+    writeFileSync(file, JSON.stringify({ token: `ghp_${'a'.repeat(36)}` }));
+    expect(audit().findings.some(f => f.checkId === 'config.plaintext_secret')).toBe(true);
+    writeFileSync(file, JSON.stringify({ apiKey: 'unrecognized-credential-fixture' }));
+    expect(audit().findings.some(f => f.checkId === 'profile.file.loose_permissions')).toBe(true);
+    writeFileSync(file, JSON.stringify({ apiKey: '${env:EXAMPLE_KEY}' }));
+    expect(audit().passed).toBe(true);
+    writeFileSync(file, '{}');
+    const local = path.join(project, '.codebuddy/settings.local.json');
+    writeFileSync(local, '{}');
+    chmodSync(local, 0o644);
+    expect(audit().findings.some(f => f.checkId === 'profile.file.loose_permissions')).toBe(true);
+  });
+
+  for (const [config, privateOnly] of [
+    [{ env: { GITHUB_TOKEN: '${GITHUB_TOKEN}' } }, false],
+    [{ args: ['--token', 'opaque-credential'] }, true],
+    [{ env: { SERVICE_KEY: 'opaque-credential' } }, true],
+    [{ url: 'https://user:opaque-credential@example.com/mcp' }, true],
+  ] as const) itPosix(`keeps credential-bearing MCP config owner-only: ${JSON.stringify(config)}`, () => {
+    const { profile, project } = workspace();
+    mkdirSync(path.join(project, '.codebuddy'));
+    const file = path.join(project, '.codebuddy/mcp.json');
+    writeFileSync(file, JSON.stringify({ mcpServers: { example: { enabled: false, ...config } } }));
+    chmodSync(file, 0o644);
+    const report = runConsolidatedSecurityAudit({ profileDir: profile, projectDir: project, env: {}, sandbox: sandboxReady });
+    expect(report.findings.some(f => f.checkId === 'profile.file.loose_permissions')).toBe(privateOnly);
+  });
+
   it('flags an enabled stdio server that inherits the process environment', () => {
     const { profile, project } = workspace();
     writeFileSync(path.join(profile, 'mcp.json'), `${JSON.stringify({

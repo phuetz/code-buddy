@@ -1,4 +1,6 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 import { randomUUID } from 'crypto';
+import { assertAddressAllowed, keyForAddress } from '../providers/address-key.js';
 import { constants as fsConstants } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
@@ -875,7 +877,6 @@ export function detectInstalledLisaLoraSync(
     const home = osMod.homedir();
     roots.push(
       pathMod.join(home, 'ComfyUI'),
-      pathMod.join(home, 'DEV', 'ComfyUI'),
       pathMod.join(home, '.codebuddy', 'comfyui'),
     );
     for (const root of roots) {
@@ -1826,7 +1827,7 @@ async function generateComfyUIImage(
     base,
     `/view?filename=${encodeURIComponent(image.filename)}&subfolder=${encodeURIComponent(image.subfolder)}&type=${encodeURIComponent(image.type)}`,
   );
-  const viewResponse = await fetchImpl(viewUrl);
+  const viewResponse = await guardedModelFetch(fetchImpl)(viewUrl);
   if (!viewResponse.ok) {
     throw new Error(`ComfyUI /view returned ${viewResponse.status} for ${image.filename}`);
   }
@@ -2240,6 +2241,15 @@ export function resolveImageProvider(
   envSource: NodeJS.ProcessEnv = process.env,
   options?: { hasAuthOverride?: boolean },
 ): ProviderConfig {
+  const config = chooseImageProvider(envSource, options);
+  assertAddressAllowed(config.provider, config.baseUrl, 'the image generation', envSource);
+  return config;
+}
+
+function chooseImageProvider(
+  envSource: NodeJS.ProcessEnv,
+  options?: { hasAuthOverride?: boolean },
+): ProviderConfig {
   let requested = (envSource.CODEBUDDY_IMAGE_PROVIDER ?? '').trim().toLowerCase();
   // Prefer ComfyUI when explicitly requested OR when a ComfyUI endpoint is
   // declared and no other provider was chosen (selfie / local-first companion
@@ -2293,6 +2303,7 @@ export function resolveImageProvider(
       ?? CHATGPT_RESPONSES_URL
     ).trim().replace(/\/+$/, '');
     const model = (envSource.CODEBUDDY_IMAGE_MODEL ?? 'gpt-image-2.5-flare').trim();
+    if (baseUrl !== CHATGPT_RESPONSES_URL) throw new Error('Unrecognized ChatGPT image endpoint');
     assertProviderReady('chatgpt', '', baseUrl, 'image', { hasCredentials: hasChatGptAuth });
     return { provider: 'chatgpt', model, baseUrl, apiKey: '' };
   }
@@ -2301,9 +2312,11 @@ export function resolveImageProvider(
   const baseUrl = (envSource.CODEBUDDY_IMAGE_BASE_URL
     ?? (provider === 'xai' ? envSource.XAI_BASE_URL : (provider === 'fal' ? 'https://queue.fal.run' : envSource.OPENAI_BASE_URL))
     ?? (provider === 'xai' ? 'https://api.x.ai/v1' : 'https://api.openai.com/v1')).trim().replace(/\/+$/, '');
-  const apiKey = (envSource.CODEBUDDY_IMAGE_API_KEY
-    ?? (provider === 'xai' ? envSource.XAI_API_KEY : (provider === 'fal' ? (envSource.FAL_KEY ?? envSource.FAL_API_KEY) : envSource.OPENAI_API_KEY))
-    ?? '').trim();
+  const ownKey = provider === 'xai' ? envSource.XAI_API_KEY
+    : provider === 'fal' ? (envSource.FAL_KEY ?? envSource.FAL_API_KEY) : envSource.OPENAI_API_KEY;
+  const ownBase = provider === 'xai' ? envSource.XAI_BASE_URL ?? 'https://api.x.ai/v1'
+    : provider === 'fal' ? 'https://queue.fal.run' : envSource.OPENAI_BASE_URL ?? 'https://api.openai.com/v1';
+  const apiKey = mediaKey(baseUrl, envSource.CODEBUDDY_IMAGE_API_KEY, { apiKey: ownKey, baseURL: ownBase }, envSource);
   const model = (envSource.CODEBUDDY_IMAGE_MODEL
     ?? (provider === 'xai' ? envSource.XAI_IMAGE_MODEL : envSource.OPENAI_IMAGE_MODEL)
     ?? getImageGenerationModel()
@@ -2312,7 +2325,7 @@ export function resolveImageProvider(
   // token substitution); otherwise use the direct provider.
   const route = resolveToolGatewayRoute('image_gen', envSource);
   const effectiveBaseUrl = route ? route.baseUrl : baseUrl;
-  const effectiveApiKey = route?.token ?? apiKey;
+  const effectiveApiKey = route ? route.token : apiKey;
   assertProviderReady(provider, effectiveApiKey, effectiveBaseUrl, 'image');
   return { provider, model, baseUrl: effectiveBaseUrl, apiKey: effectiveApiKey };
 }
@@ -2351,7 +2364,7 @@ async function uploadComfyH3Reference(
     bytes = Buffer.from(dataMatch[2] ?? '', 'base64');
     filename = `codebuddy-h3-ref-${index}.${(dataMatch[1] ?? 'png').replace('jpeg', 'jpg')}`;
   } else if (/^https?:\/\//i.test(trimmed)) {
-    const response = await fetchImpl(trimmed);
+    const response = await guardedModelFetch(fetchImpl)(trimmed);
     if (!response.ok) throw new Error(`Reference image fetch returned ${response.status} for ${trimmed}`);
     bytes = Buffer.from(await response.arrayBuffer());
   } else {
@@ -2367,7 +2380,7 @@ async function uploadComfyH3Reference(
   const form = new FormData();
   form.append('image', new Blob([new Uint8Array(bytes)]), filename);
   form.append('overwrite', 'true');
-  const response = await fetchImpl(joinUrl(baseUrl, '/upload/image'), { method: 'POST', body: form });
+  const response = await guardedModelFetch(fetchImpl)(joinUrl(baseUrl, '/upload/image'), { method: 'POST', body: form });
   if (!response.ok) throw new Error(`ComfyUI /upload/image returned ${response.status}`);
   const body = await response.json() as { name?: string; subfolder?: string };
   if (!body.name) throw new Error('ComfyUI /upload/image returned no file name');
@@ -2568,6 +2581,12 @@ async function generateComfyUiH3Video(
 }
 
 function resolveVideoProvider(modelOverride: string | undefined, envSource: NodeJS.ProcessEnv): ProviderConfig {
+  const config = chooseVideoProvider(modelOverride, envSource);
+  assertAddressAllowed(config.provider, config.baseUrl, 'the video generation', envSource);
+  return config;
+}
+
+function chooseVideoProvider(modelOverride: string | undefined, envSource: NodeJS.ProcessEnv): ProviderConfig {
   const requested = (envSource.CODEBUDDY_VIDEO_PROVIDER ?? '').trim().toLowerCase();
   const provider: MediaProvider = requested === 'fal' ? 'fal'
     : requested === 'comfyui' ? 'comfyui'
@@ -2583,18 +2602,29 @@ function resolveVideoProvider(modelOverride: string | undefined, envSource: Node
   const baseUrl = (envSource.CODEBUDDY_VIDEO_BASE_URL
     ?? (provider === 'fal' ? envSource.FAL_BASE_URL : envSource.XAI_BASE_URL)
     ?? (provider === 'fal' ? 'https://queue.fal.run' : 'https://api.x.ai/v1')).trim().replace(/\/+$/, '');
-  const apiKey = (envSource.CODEBUDDY_VIDEO_API_KEY
-    ?? (provider === 'fal' ? envSource.FAL_KEY : envSource.XAI_API_KEY)
-    ?? '').trim();
+  const apiKey = mediaKey(baseUrl, envSource.CODEBUDDY_VIDEO_API_KEY, provider === 'fal'
+    ? { apiKey: envSource.FAL_KEY, baseURL: envSource.FAL_BASE_URL ?? 'https://queue.fal.run' }
+    : { apiKey: envSource.XAI_API_KEY, baseURL: envSource.XAI_BASE_URL ?? 'https://api.x.ai/v1' }, envSource);
   const model = (modelOverride
     ?? envSource.CODEBUDDY_VIDEO_MODEL
     ?? (provider === 'fal' ? envSource.FAL_VIDEO_MODEL : envSource.XAI_VIDEO_MODEL)
     ?? (provider === 'fal' ? 'pixverse-v6' : 'grok-imagine-video')).trim();
   const route = resolveToolGatewayRoute('video_gen', envSource);
   const effectiveBaseUrl = route ? route.baseUrl : baseUrl;
-  const effectiveApiKey = route?.token ?? apiKey;
+  const effectiveApiKey = route ? route.token : apiKey;
   assertProviderReady(provider, effectiveApiKey, effectiveBaseUrl, 'video');
   return { provider, model, baseUrl: effectiveBaseUrl, apiKey: effectiveApiKey };
+}
+
+/** The key of the provider stays with its own address; a server of the user gets none. */
+function mediaKey(
+  baseUrl: string,
+  explicit: string | undefined,
+  found: { apiKey: string | undefined; baseURL: string },
+  envSource: NodeJS.ProcessEnv,
+): string {
+  const key = keyForAddress(baseUrl, { explicit, found, env: envSource });
+  return !key || key === 'local' ? '' : key;
 }
 
 function assertProviderReady(
@@ -2616,7 +2646,7 @@ function assertProviderReady(
     return;
   }
   if (!apiKey && !isLocalBaseUrl(baseUrl)) {
-    throw new Error(`No ${kind} generation credentials configured for provider ${provider}`);
+    throw new Error(`No ${kind} generation credentials configured for provider ${provider} at ${baseUrl}. Set CODEBUDDY_${kind.toUpperCase()}_API_KEY.`);
   }
 }
 
@@ -2916,7 +2946,8 @@ async function fetchWithTimeout(
   if (signal?.aborted) controller.abort();
   else signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    return await fetchImpl(url, { ...init, signal: controller.signal });
+    assertAddressAllowed(undefined, url, 'media');
+    return await guardedModelFetch(fetchImpl)(url, { ...init, redirect: 'error', signal: controller.signal });
   } finally {
     clearTimeout(timeout);
     signal?.removeEventListener('abort', onAbort);

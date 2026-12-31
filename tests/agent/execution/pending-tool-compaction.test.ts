@@ -111,14 +111,16 @@ describe('compactTurnMessagesInPlace with pending tool calls', () => {
     ];
 
     compactTurnMessagesInPlace(repairOnlyManager, messages, { pendingToolCallIds: ['call1'] });
-    expect(toolMessages(messages, 'old-orphan').map((m) => m.content)).toEqual([LOST]);
+    expect(toolMessages(messages, 'old-orphan')).toEqual([]);
+    expect(messages).toContainEqual({ role: 'assistant', content: '[Missing tool result: view_file (old-orphan)]' });
     expect(toolMessages(messages, 'ghost')).toEqual([]);
     expect(toolMessages(messages, 'call1')).toEqual([]);
 
     // A call that never gets its result (for example an aborted batch) is
     // still closed before the provider sees the transcript.
     const outgoing = prepareTurnMessages(repairOnlyManager, messages);
-    expect(toolMessages(outgoing, 'call1').map((m) => m.content)).toEqual([LOST]);
+    expect(toolMessages(outgoing, 'call1')).toEqual([]);
+    expect(outgoing).toContainEqual({ role: 'assistant', content: '[Missing tool result: view_file (call1)]' });
   });
 
   it('a pending id that is not the current call does not protect a stale placeholder', () => {
@@ -192,12 +194,13 @@ describe('compactTurnMessagesInPlace with pending tool calls', () => {
       .toEqual(['{"invoice":"DS-8F32"}']);
   });
 
-  it('without pending ids the historical behaviour is unchanged (repair closes the open call)', () => {
+  it('without pending ids repair closes the open call with a notice', () => {
     const messages: CodeBuddyMessage[] = [
       { role: 'user', content: 'Read invoice.json' },
       { role: 'assistant', content: null, tool_calls: [call('call1', 'invoice.json')] } as CodeBuddyMessage,
     ];
     compactTurnMessagesInPlace(repairOnlyManager, messages);
-    expect(toolMessages(messages, 'call1').map((m) => m.content)).toEqual([LOST]);
+    expect(toolMessages(messages, 'call1')).toEqual([]);
+    expect(messages).toContainEqual({ role: 'assistant', content: '[Missing tool result: view_file (call1)]' });
   });
 });

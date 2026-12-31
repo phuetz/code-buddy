@@ -23,14 +23,14 @@
  * Each lifecycle event (`start` / `continue` success / `end`) also
  * emits a `fleet:chat-session:*` broadcast so `/fleet listen`
  * consumers and `/fleet history` see chat-session activity. Payloads
- * are metadata only (sessionId, turnCount, usage) — never prompt
- * content or assistant text — so a remote listener can monitor
- * activity without sniffing conversations.
+ * are metadata only (activityId, turnCount, usage) — never the resume
+ * key, prompt content or assistant text — so a remote listener can
+ * monitor activity without resuming the conversation.
  *
  * Idempotent (mirror of peer-chat-bridge): a second wire call is a no-op.
  */
 
-import type { CodeBuddyClient, ChatOptions } from '../codebuddy/client.js';
+import type { CodeBuddyClient } from '../codebuddy/client.js';
 import {
   normalizePeerChatProviderId,
   type PeerChatProviderId,
@@ -38,7 +38,11 @@ import {
 } from './peer-chat-client-factory.js';
 import { beginFleetWork } from './fleet-load.js';
 import { executeCostCappedFleetCall } from './fleet-cost-cap.js';
-import { registerPeerMethod, unregisterPeerMethod } from '../server/websocket/peer-rpc.js';
+import {
+  registerPeerMethod,
+  unregisterPeerMethod,
+  type PeerMethodContext,
+} from '../server/websocket/peer-rpc.js';
 import {
   broadcastChatSessionEnd,
   broadcastChatSessionGoal,
@@ -91,6 +95,10 @@ interface ChatSessionMessage {
 
 interface ChatSession {
   sessionId: string;
+  /** `user:<principal>` or `conn:<socket>`. Empty means nobody may resume. */
+  ownerKey: string;
+  /** Broadcast correlation id. Distinct from `sessionId`. */
+  activityId: string;
   systemPrompt: string;
   provider?: PeerChatProviderId;
   model?: string;
@@ -281,6 +289,25 @@ function newSessionId(): string {
   return `sess_${ts}_${rand}`;
 }
 
+function newActivityId(): string {
+  const ts = Date.now().toString(36);
+  const rand = Math.floor(Math.random() * 1e9).toString(36);
+  return `act_${ts}_${rand}`;
+}
+
+/** Stable owner of a peer session. Same principal, any socket; otherwise the socket itself. */
+export function peerSessionCallerKey(ctx: { principalId?: string; connectionId: string }): string {
+  const principal = typeof ctx.principalId === 'string' ? ctx.principalId.trim() : '';
+  if (principal.length > 0) return `user:${principal}`;
+  return `conn:${ctx.connectionId}`;
+}
+
+function assertSessionOwner(session: ChatSession, ctx: PeerMethodContext, method: string): void {
+  if (!session.ownerKey || session.ownerKey !== peerSessionCallerKey(ctx)) {
+    throw new Error(`SESSION_FORBIDDEN: ${method} caller is not the session owner`);
+  }
+}
+
 function resolvePeerGoalMaxTurns(raw: unknown): number {
   if (raw === undefined) return resolveGoalsConfig().maxTurns;
   if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) {
@@ -298,30 +325,45 @@ function resolvePeerGoalMaxTurns(raw: unknown): number {
  * each session that gets dropped.
  */
 async function purgeExpired(now: number, idleMs: number): Promise<void> {
-  const dropped: string[] = [];
+  const dropped: Array<{ id: string; activityId: string }> = [];
   for (const [id, session] of sessions) {
     if (now - session.lastUsedAt > idleMs) {
       sessions.delete(id);
-      dropped.push(id);
+      dropped.push({ id, activityId: session.activityId });
     }
   }
-  for (const id of dropped) {
+  for (const item of dropped) {
     try {
-      await getPeerSessionStore().delete(id);
+      await getPeerSessionStore().delete(item.id);
     } catch (err) {
       logger.warn('[peer-session-bridge] purgeExpired disk delete failed', {
-        sessionId: id,
+        sessionId: item.id,
         error: err instanceof Error ? err.message : String(err),
       });
     }
-    broadcastChatSessionEnd({ sessionId: id, reason: 'expired' });
+    broadcastChatSessionEnd({ activityId: item.activityId, reason: 'expired' });
   }
+}
+
+/**
+ * Persist a session snapshot only while it is still the live entry of
+ * the in-memory map. A turn in flight keeps its own reference to the
+ * session: if `peer.chat-session.end` or the idle-TTL purge removed it
+ * meanwhile, writing would resurrect a closed conversation on disk (and
+ * re-hydrate it at the next boot). Returns false when the write is skipped.
+ */
+async function saveIfLive(session: ChatSession): Promise<boolean> {
+  if (sessions.get(session.sessionId) !== session) return false;
+  await getPeerSessionStore().save(snapshot(session), () => sessions.get(session.sessionId) === session);
+  return true;
 }
 
 /** Build a {@link PersistedChatSession} snapshot from an in-memory session. */
 function snapshot(session: ChatSession): PersistedChatSession {
   return {
     sessionId: session.sessionId,
+    ownerKey: session.ownerKey,
+    activityId: session.activityId,
     systemPrompt: session.systemPrompt,
     provider: session.provider,
     model: session.model,
@@ -377,7 +419,7 @@ async function evaluateSessionGoalAfterTurn(
       message: '⏸ Goal paused — the peer produced no judgeable response.',
     };
     broadcastChatSessionGoal({
-      sessionId: session.sessionId,
+      activityId: session.activityId,
       status: report.status,
       verdict: report.verdict,
       turnsUsed: report.turnsUsed,
@@ -418,7 +460,7 @@ async function evaluateSessionGoalAfterTurn(
   }
 
   broadcastChatSessionGoal({
-    sessionId: session.sessionId,
+    activityId: session.activityId,
     status: report.status,
     verdict: report.verdict,
     turnsUsed: report.turnsUsed,
@@ -455,14 +497,23 @@ export async function wirePeerSessionBridge(
     const store = getPeerSessionStore();
     const idleMs = getIdleMs();
     const now = Date.now();
-    await store.purgeExpired(now, idleMs);
     const persisted = await store.loadAll();
     for (const p of persisted) {
-      if (now - p.lastUsedAt > idleMs) continue; // double-check vs the boundary
+      if (now - p.lastUsedAt > idleMs) {
+        await store.delete(p.sessionId);
+        continue;
+      }
       const goal = p.goal ? normalizeGoalState(p.goal) : null;
       const persistedProvider = normalizePeerChatProviderId(p.provider);
+      const activityId = typeof p.activityId === 'string'
+        && p.activityId.length > 0
+        && p.activityId !== p.sessionId
+        ? p.activityId
+        : newActivityId();
       sessions.set(p.sessionId, {
         sessionId: p.sessionId,
+        ownerKey: typeof p.ownerKey === 'string' ? p.ownerKey : '',
+        activityId,
         systemPrompt: p.systemPrompt,
         ...(persistedProvider ? { provider: persistedProvider } : {}),
         model: p.model,
@@ -505,6 +556,8 @@ export async function wirePeerSessionBridge(
     const sessionId = newSessionId();
     const session: ChatSession = {
       sessionId,
+      ownerKey: peerSessionCallerKey(ctx),
+      activityId: newActivityId(),
       systemPrompt,
       provider,
       model,
@@ -524,7 +577,7 @@ export async function wirePeerSessionBridge(
     // the record on disk. Failure logs but doesn't fail the RPC: the
     // in-memory state is authoritative within this process.
     try {
-      await getPeerSessionStore().save(snapshot(session));
+      await getPeerSessionStore().save(snapshot(session), () => sessions.get(session.sessionId) === session);
     } catch (err) {
       logger.warn('[peer-session-bridge] save on start failed', {
         sessionId,
@@ -532,7 +585,7 @@ export async function wirePeerSessionBridge(
       });
     }
     broadcastChatSessionStart({
-      sessionId,
+      activityId: session.activityId,
       model,
       ...(profile.dispatchProfile ? { dispatchProfile: profile.dispatchProfile } : {}),
     });
@@ -562,6 +615,12 @@ export async function wirePeerSessionBridge(
 
     const idleMs = getIdleMs();
     const now = Date.now();
+    // Owner check before any delete: a stranger who knows the resume key
+    // must not purge an idle session.
+    const held = sessions.get(sessionId);
+    if (held) {
+      assertSessionOwner(held, ctx, 'peer.chat-session.continue');
+    }
     await purgeExpired(now, idleMs);
 
     const session = sessions.get(sessionId);
@@ -577,7 +636,7 @@ export async function wirePeerSessionBridge(
       } catch {
         /* best-effort */
       }
-      broadcastChatSessionEnd({ sessionId, reason: 'expired' });
+      broadcastChatSessionEnd({ activityId: session.activityId, reason: 'expired' });
       throw new Error(`SESSION_EXPIRED: session "${sessionId}" idled past ${idleMs}ms`);
     }
     assertPeerSessionContinueProfile(params, session, 'peer.chat-session.continue');
@@ -655,7 +714,7 @@ export async function wirePeerSessionBridge(
       // logs but doesn't fail the turn: the caller already got an
       // answer; losing only the disk record is acceptable.
       try {
-        await getPeerSessionStore().save(snapshot(session));
+        await saveIfLive(session);
       } catch (err) {
         logger.warn('[peer-session-bridge] save on continue failed', {
           sessionId: session.sessionId,
@@ -668,7 +727,7 @@ export async function wirePeerSessionBridge(
       // count of completed exchanges.
       const turnCount = Math.floor(session.messages.length / 2);
       broadcastChatSessionTurn({
-        sessionId: session.sessionId,
+        activityId: session.activityId,
         turnCount,
         elapsedMs: Date.now() - turnStartedAt,
         usage: response?.usage,
@@ -711,6 +770,10 @@ export async function wirePeerSessionBridge(
 
     const idleMs = getIdleMs();
     const now = Date.now();
+    const held = sessions.get(sessionId);
+    if (held) {
+      assertSessionOwner(held, ctx, 'peer.chat-session.continue-stream');
+    }
     await purgeExpired(now, idleMs);
 
     const session = sessions.get(sessionId);
@@ -724,7 +787,7 @@ export async function wirePeerSessionBridge(
       } catch {
         /* best-effort */
       }
-      broadcastChatSessionEnd({ sessionId, reason: 'expired' });
+      broadcastChatSessionEnd({ activityId: session.activityId, reason: 'expired' });
       throw new Error(`SESSION_EXPIRED: session "${sessionId}" idled past ${idleMs}ms`);
     }
     assertPeerSessionContinueProfile(params, session, 'peer.chat-session.continue-stream');
@@ -755,29 +818,42 @@ export async function wirePeerSessionBridge(
         { role: 'system' as const, content: session.systemPrompt },
         ...session.messages,
       ];
-      const chatOptions: ChatOptions | undefined = session.model
-        ? { model: session.model }
-        : undefined;
-
       const turnStartedAt = Date.now();
       let aggregate = '';
       let finishReason: string | null | undefined;
-      let usage: unknown;
+      let usage: { prompt_tokens?: number; completion_tokens?: number } | undefined;
       try {
-        const stream = client.chatStream(requestMessages, undefined, chatOptions);
-        for await (const chunk of stream as AsyncIterable<{
-          choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
-          usage?: unknown;
-        }>) {
-          const delta = chunk?.choices?.[0]?.delta?.content ?? '';
-          if (delta) {
-            aggregate += delta;
-            ctx.emitChunk?.(delta);
-          }
-          const fr = chunk?.choices?.[0]?.finish_reason;
-          if (fr) finishReason = fr;
-          if (chunk?.usage) usage = chunk.usage;
-        }
+        const capped = await executeCostCappedFleetCall({
+          peerId: ctx.connectionId,
+          provider: selected.providerResolved ?? session.provider ?? cachedProviderInfo?.provider,
+          model: session.model,
+          sagaId: ctx.traceId,
+          runId: session.sessionId,
+          requestedMaxTokens: params.maxTokens,
+          inputText: requestMessages.map((message) => message.content).join('\n'),
+          client,
+          invoke: async (maxTokens) => {
+            const stream = client.chatStream(requestMessages, undefined, {
+              ...(session.model ? { model: session.model } : {}),
+              maxTokens,
+            });
+            for await (const chunk of stream as AsyncIterable<{
+              choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>;
+              usage?: { prompt_tokens?: number; completion_tokens?: number };
+            }>) {
+              const delta = chunk?.choices?.[0]?.delta?.content ?? '';
+              if (delta) {
+                aggregate += delta;
+                ctx.emitChunk?.(delta);
+              }
+              const fr = chunk?.choices?.[0]?.finish_reason;
+              if (fr) finishReason = fr;
+              if (chunk?.usage) usage = chunk.usage;
+            }
+            return { usage };
+          },
+        });
+        usage = capped.usage ?? usage;
       } catch (err) {
         // Mirror the non-streaming `continue` rollback: if the model
         // bailed before producing any answer we drop the user turn
@@ -791,7 +867,7 @@ export async function wirePeerSessionBridge(
           session.messages.push({ role: 'assistant', content: aggregate });
           session.lastUsedAt = Date.now();
           try {
-            await getPeerSessionStore().save(snapshot(session));
+            await saveIfLive(session);
           } catch {
             /* best-effort */
           }
@@ -806,7 +882,7 @@ export async function wirePeerSessionBridge(
       const goalReport = await evaluateSessionGoalAfterTurn(session, aggregate, client);
 
       try {
-        await getPeerSessionStore().save(snapshot(session));
+        await saveIfLive(session);
       } catch (err) {
         logger.warn('[peer-session-bridge] save on continue-stream failed', {
           sessionId: session.sessionId,
@@ -816,7 +892,7 @@ export async function wirePeerSessionBridge(
 
       const turnCount = Math.floor(session.messages.length / 2);
       broadcastChatSessionTurn({
-        sessionId: session.sessionId,
+        activityId: session.activityId,
         turnCount,
         elapsedMs: Date.now() - turnStartedAt,
         usage,
@@ -842,17 +918,19 @@ export async function wirePeerSessionBridge(
   // Read-only snapshot of the in-memory sessions on this peer. Useful
   // for /fleet status --with-sessions and any external monitoring
   // tool that wants to know what conversations are open without
-  // sniffing content. Metadata only — sessionId, turnCount,
-  // ageMs, lastUsedMs, model. NEVER returns systemPrompt, messages,
-  // or any conversation text.
+  // sniffing content. Metadata only — session id for the owner (activity
+  // id for anyone else), turnCount, ageMs, lastUsedMs, model. NEVER
+  // returns systemPrompt, messages, or any conversation text. The resume
+  // key is omitted from a non-owner snapshot.
   registerPeerMethod('peer.chat-session.list', async (_params, ctx) => {
     const idleMs = getIdleMs();
     const now = Date.now();
+    const callerKey = peerSessionCallerKey(ctx);
     // Drop expired entries before reporting so the caller doesn't
     // see ghosts that will vanish on the next dispatch.
     await purgeExpired(now, idleMs);
     const items = Array.from(sessions.values()).map((s) => ({
-      sessionId: s.sessionId,
+      sessionId: s.ownerKey.length > 0 && s.ownerKey === callerKey ? s.sessionId : s.activityId,
       turnCount: Math.floor(s.messages.length / 2),
       model: s.model,
       provider: s.provider,
@@ -887,10 +965,11 @@ export async function wirePeerSessionBridge(
     if (!session) {
       throw new Error(`SESSION_NOT_FOUND: no session with id "${sessionId}"`);
     }
+    assertSessionOwner(session, ctx, 'peer.chat-session.goal');
 
     const persist = async (): Promise<void> => {
       try {
-        await getPeerSessionStore().save(snapshot(session));
+        await saveIfLive(session);
       } catch (err) {
         logger.warn('[peer-session-bridge] save on goal mutation failed', {
           sessionId,
@@ -900,7 +979,7 @@ export async function wirePeerSessionBridge(
     };
     const emitGoal = (status: string): void => {
       broadcastChatSessionGoal({
-        sessionId,
+        activityId: session.activityId,
         status,
         ...(session.goal ? { turnsUsed: session.goal.turnsUsed, maxTurns: session.goal.maxTurns } : {}),
       });
@@ -1028,19 +1107,22 @@ export async function wirePeerSessionBridge(
     if (!sessionId) {
       throw new Error('peer.chat-session.end: sessionId is required (string)');
     }
-    const closed = sessions.delete(sessionId);
-    if (closed) {
-      try {
-        await getPeerSessionStore().delete(sessionId);
-      } catch (err) {
-        logger.warn('[peer-session-bridge] delete on end failed', {
-          sessionId,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
-      broadcastChatSessionEnd({ sessionId, reason: 'end' });
+    const session = sessions.get(sessionId);
+    if (!session) {
+      return { closed: false, traceId: ctx.traceId };
     }
-    return { closed, traceId: ctx.traceId };
+    assertSessionOwner(session, ctx, 'peer.chat-session.end');
+    sessions.delete(sessionId);
+    try {
+      await getPeerSessionStore().delete(sessionId);
+    } catch (err) {
+      logger.warn('[peer-session-bridge] delete on end failed', {
+        sessionId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+    broadcastChatSessionEnd({ activityId: session.activityId, reason: 'end' });
+    return { closed: true, traceId: ctx.traceId };
   });
 
   wired = true;

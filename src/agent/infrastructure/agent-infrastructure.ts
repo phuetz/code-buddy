@@ -496,7 +496,7 @@ export async function createAgentInfrastructure(
   const deps: AgentInfrastructureDeps = {
     container,
     tokenCounter: createTokenCounter(model),
-    contextManager: createContextManager(model),
+    contextManager: createContextManager(model, undefined, undefined, baseURL),
     modeManager: getAgentModeManager(),
     sandboxManager: getSandboxManager(),
     mcpClient: getMCPClient(),
@@ -613,7 +613,7 @@ export function createAgentInfrastructureSync(
   const deps: AgentInfrastructureDeps = {
     container,
     tokenCounter: createTokenCounter(options.model),
-    contextManager: createContextManager(options.model, options.maxContextTokens, options.workingDirectory),
+    contextManager: createContextManager(options.model, options.maxContextTokens, options.workingDirectory, options.baseURL),
     modeManager: getAgentModeManager(),
     sandboxManager: getSandboxManager(),
     mcpClient: getMCPClient(),

@@ -81,15 +81,21 @@ export const ALLOWED_ENV_OVERRIDES: Set<string> = new Set([
  */
 export function sanitizeEnvVars(env: Record<string, string>): Record<string, string> {
   const sanitized: Record<string, string> = {};
+  // On Windows, the case of a name does not matter: git_dir is GIT_DIR.
+  const windows = process.platform === 'win32';
 
   for (const [key, value] of Object.entries(env)) {
-    if (BLOCKED_ENV_VARS.has(key)) {
+    const upper = key.toUpperCase();
+    if (BLOCKED_ENV_VARS.has(windows ? upper : key)) {
       logger.debug(`Blocked env var (exact match): ${key}`);
       continue;
     }
 
+    // npm reads its settings from `npm_config_*` in either case. Elsewhere than
+    // on Windows, git only reads the upper case names: a lower case one is another variable.
+    const name = windows || upper.startsWith('NPM_CONFIG_') ? upper : key;
     const prefixBlocked =
-      !ALLOWED_ENV_OVERRIDES.has(key) && BLOCKED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+      !ALLOWED_ENV_OVERRIDES.has(name) && BLOCKED_ENV_PREFIXES.some((prefix) => name.startsWith(prefix));
     if (prefixBlocked) {
       logger.debug(`Blocked env var (prefix match): ${key}`);
       continue;

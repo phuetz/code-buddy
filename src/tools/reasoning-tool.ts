@@ -5,6 +5,7 @@
  * that can be used by the agent to solve complex problems.
  */
 
+import { requireReasoningEndpoint } from "../providers/auxiliary-llm.js";
 import { ToolResult } from "../types/index.js";
 import { getTreeOfThoughtReasoner, TreeOfThoughtReasoner, ThinkingMode } from "../agent/reasoning/index.js";
 import { Tool } from "./tool-manager.js";
@@ -38,15 +39,9 @@ export class ReasoningTool implements Tool {
     required: ["problem"],
   };
 
-  private reasoner: TreeOfThoughtReasoner | null = null;
-
   private getReasoner(): TreeOfThoughtReasoner {
-    if (!this.reasoner) {
-      const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || "";
-      const baseURL = process.env.GROK_BASE_URL;
-      this.reasoner = getTreeOfThoughtReasoner(apiKey, baseURL);
-    }
-    return this.reasoner;
+    const { apiKey, baseURL, model } = requireReasoningEndpoint();
+    return getTreeOfThoughtReasoner(apiKey, baseURL, { model });
   }
 
   async execute(args: {

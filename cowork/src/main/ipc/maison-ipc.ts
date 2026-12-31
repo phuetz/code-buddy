@@ -80,6 +80,12 @@ function mapPresence(
     return {
       state: 'present',
       ...(!guestMode && context.name ? { displayName: context.name } : {}),
+      // detailCode : traduit par l'interface (recette du 11/10, DEF-05) ; detail reste le repli.
+      ...(guestMode
+        ? { detailCode: 'confirmed-masked' as const }
+        : context.confidence !== undefined
+          ? { detailCode: 'camera-confidence' as const, confidence: context.confidence }
+          : { detailCode: 'camera' as const }),
       detail: guestMode
         ? 'Présence locale confirmée · identité masquée'
         : context.confidence !== undefined
@@ -90,10 +96,11 @@ function mapPresence(
   if (context.hasUnknownFace) {
     return {
       state: 'unknown',
+      detailCode: 'unidentified',
       detail: 'Une présence non identifiée est détectée · mode discret',
     };
   }
-  return { state: 'unknown', detail: 'Aucune présence récente confirmée' };
+  return { state: 'unknown', detailCode: 'none-recent', detail: 'Aucune présence récente confirmée' };
 }
 
 async function foodSummary(
@@ -109,18 +116,12 @@ async function foodSummary(
       unknownCount: profile.constraints.filter((constraint) => constraint.status === 'unknown').length,
     };
   } catch {
-    warnings.push('Le résumé du profil alimentaire chiffré est indisponible.');
+    warnings.push('maison.warnings.foodUnavailable');
     return { configured: true, constraintCount: 0, unknownCount: 0 };
   }
 }
 
 function mapUpcomingMeal(upcoming: UpcomingMealPlanEntry): NonNullable<MaisonSnapshot['nextMeal']> {
-  const slotLabels = {
-    breakfast: 'Petit-déjeuner',
-    lunch: 'Déjeuner',
-    dinner: 'Dîner',
-    snack: 'En-cas',
-  } as const;
   const source = upcoming.entry.provenance.source;
   const origin = source === 'leftover'
     ? 'leftovers'
@@ -131,10 +132,11 @@ function mapUpcomingMeal(upcoming: UpcomingMealPlanEntry): NonNullable<MaisonSna
         : 'unknown';
   return {
     title: upcoming.entry.recipeTitle,
-    whenLabel: `${slotLabels[upcoming.entry.slot]} · ${upcoming.entry.localDate} ${upcoming.entry.localTime}`,
-    detail: upcoming.adjustment === 'gap-forward'
-      ? 'Heure ajustée au premier instant valide après le changement d’heure.'
-      : `Plan local · ${upcoming.entry.timeZone}`,
+    slot: upcoming.entry.slot,
+    localDate: upcoming.entry.localDate,
+    localTime: upcoming.entry.localTime,
+    timeZone: upcoming.entry.timeZone,
+    detailCode: upcoming.adjustment === 'gap-forward' ? 'gap-forward' : 'local-plan',
     origin,
     state: upcoming.entry.status === 'planned' ? 'planned' : 'suggested',
   };
@@ -149,7 +151,7 @@ async function nextMeal(
     const upcoming = await (deps.mealPlanStore ?? new MealPlanStore()).nextUpcoming(now);
     return upcoming ? mapUpcomingMeal(upcoming) : null;
   } catch {
-    warnings.push('Le prochain repas planifié est momentanément indisponible.');
+    warnings.push('maison.warnings.mealUnavailable');
     return null;
   }
 }
@@ -168,7 +170,7 @@ async function activeTimerSummary(
       remainingMs: timer.remainingMs,
     }));
   } catch {
-    warnings.push('Les minuteurs de cuisine sont momentanément indisponibles.');
+    warnings.push('maison.warnings.timersUnavailable');
     return [];
   }
 }
@@ -193,10 +195,10 @@ export async function readMaisonSnapshot(deps: MaisonIpcDeps = {}): Promise<Mais
     homeMode: mode,
   });
   if (context.dayKind === 'unknown') {
-    warnings.push('Le calendrier officiel est indisponible : jour ouvré non supposé.');
+    warnings.push('maison.warnings.calendarUnavailable');
   }
   if (presence.hasUnknownFace) {
-    warnings.push('Présence détectée mais identité non confirmée.');
+    warnings.push('maison.warnings.unknownPresence');
   }
 
   const [activeTimers, upcomingMeal, profileSummary] = await secondarySources;
@@ -210,12 +212,13 @@ export async function readMaisonSnapshot(deps: MaisonIpcDeps = {}): Promise<Mais
     : now.getTime();
   const privateDetailsHidden = mode.mode === 'guests' || presence.hasUnknownFace;
   const visibleTimers = privateDetailsHidden
-    ? activeTimers.map((timer, index) => ({ ...timer, label: `Minuteur ${index + 1}` }))
+    ? activeTimers.map((timer, index) => ({ ...timer, label: '', privateLabelIndex: index + 1 }))
     : activeTimers;
   const visibleMeal = privateDetailsHidden && upcomingMeal
     ? {
-        title: 'Repas planifié',
-        detail: 'Titre et horaire masqués pour protéger la vie privée.',
+        title: '',
+        private: true,
+        detailCode: 'private' as const,
         origin: 'unknown' as const,
         ...(upcomingMeal.state ? { state: upcomingMeal.state } : {}),
       }
@@ -233,6 +236,13 @@ export async function readMaisonSnapshot(deps: MaisonIpcDeps = {}): Promise<Mais
     mode: mode.mode,
     provenance: {
       kind: 'calendar',
+      // basis + source : traduits par l'interface (recette du 11/10, DEF-05) ; label reste le repli.
+      basis: context.holidayProvenance.source === 'unavailable'
+        ? 'clock'
+        : presence.hasMatch || presence.hasUnknownFace
+          ? 'calendar-presence'
+          : 'calendar',
+      ...(context.holidayProvenance.source === 'unavailable' ? {} : { source: context.holidayProvenance.source }),
       label: context.holidayProvenance.source === 'unavailable'
         ? 'Horloge locale · calendrier à confirmer'
         : presence.hasMatch || presence.hasUnknownFace

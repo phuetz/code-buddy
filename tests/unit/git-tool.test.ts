@@ -14,15 +14,49 @@
 
 // Mock child_process spawn
 
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 import { spawn, ChildProcess } from 'child_process';
+import { resolve } from 'node:path';
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { GitTool, GitStatus, getGitTool } from '../../src/tools/git-tool';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 
-jest.mock('child_process', () => ({
-  spawn: jest.fn(),
+const { gitSpawnMock, configMock } = vi.hoisted(() => ({
+  gitSpawnMock: vi.fn(), configMock: vi.fn<() => string>(),
 }));
+// This suite supplies a synthetic filesystem and Git process. Admission on real
+// repositories is exercised by tracked-secret-admission.test.ts (including GitTool).
+vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => undefined }));
+vi.mock('child_process', () => ({
+  spawn: (file: string, args: string[], options: unknown) => {
+    if (!args.includes('--get-regexp')) return gitSpawnMock(file, args, options);
+    const output = args.includes('--no-includes') ? configMock() : '';
+    return createMockProcess(output ?? '', '', output ? 0 : 1);
+  },
+}));
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>();
+  const path = await import('node:path');
+  // The fixture's POSIX spelling resolves to a drive-qualified path on Windows.
+  const root = path.resolve('/test/repo');
+  const isFixture = (p: string) => {
+    const resolved = path.resolve(p);
+    return resolved === root || resolved.startsWith(root + path.sep);
+  };
+  // realPathOf uses the default fs import. The two fictitious spawn directories
+  // have no second spelling, including on hosts with drive-qualified paths.
+  const realpathSync = Object.assign(
+    (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync(p),
+    { native: (p: string) => {
+      if (p === '/test/repo' || p === '/custom/path') return p;
+      return isFixture(p) ? path.resolve(p) : actual.realpathSync.native(p);
+    } },
+  );
+  return { ...actual, default: { ...actual.default, realpathSync }, realpathSync,
+    statSync: (p: string) => isFixture(p) ? { isFile: () => true } : actual.statSync(p),
+  };
+});
 
 // Mock ConfirmationService
 jest.mock('../../src/utils/confirmation-service', () => ({
@@ -34,7 +68,7 @@ jest.mock('../../src/utils/confirmation-service', () => ({
   },
 }));
 
-const mockSpawn = spawn as jest.MockedFunction<typeof spawn>;
+const mockSpawn = gitSpawnMock as jest.MockedFunction<typeof spawn>;
 
 /**
  * Create a mock readable stream that is also an EventEmitter
@@ -73,6 +107,15 @@ function createMockProcess(stdout: string, stderr: string, exitCode: number): Ch
   return mockProcess;
 }
 
+// This synthetic Git has no configuration. Supply the test operator explicitly.
+beforeEach(() => {
+  for (const role of ['AUTHOR', 'COMMITTER']) {
+    vi.stubEnv(`GIT_${role}_NAME`, 'Test User');
+    vi.stubEnv(`GIT_${role}_EMAIL`, 'test@example.invalid');
+  }
+});
+afterEach(() => vi.unstubAllEnvs());
+
 describe('GitTool', () => {
   let gitTool: GitTool;
 
@@ -82,22 +125,99 @@ describe('GitTool', () => {
   });
 
   describe('isGitRepo', () => {
+    it.each(['win32', 'linux', 'darwin'] as const)('filters inherited Git names for %s before spawn', async platform => {
+      const original = process.env;
+      const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      const mixed = {
+        git_dir: 'other', Git_Config_Count: '1', git_config_key_0: 'x', git_config_value_0: 'y',
+        git_ssh_command: 'parent', git_config_global: 'parent', Git_AskPass: 'parent',
+        git_terminal_prompt: '1', git_work_tree: 'other', Git_Exec_Path: 'other',
+      };
+      try {
+        // A plain object keeps the original spellings even on a Windows test host.
+        const ceiling = platform === 'win32' ? 'Git_Ceiling_Directories' : 'GIT_CEILING_DIRECTORIES';
+        process.env = { ...mixed, GIT_DIR: 'other', [ceiling]: '/test',
+          Path: 'bin', PATH: 'second', github_url: 'keep' };
+        mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
+        expect(await gitTool.isGitRepo()).toBe(true);
+        const { env } = gitSpawnMock.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+        const expectedNull = platform === 'win32' ? 'NUL' : '/dev/null';
+        expect(env).toMatchObject({
+          GIT_CEILING_DIRECTORIES: resolve('/test'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+          GIT_CONFIG_GLOBAL: expectedNull,
+          GIT_SSH_COMMAND: 'false', GIT_ASKPASS: 'false', github_url: 'keep',
+        });
+        expect(env).not.toHaveProperty('GIT_DIR');
+        if (platform === 'win32') {
+          expect(Object.keys(env).filter(key => /^git_/i.test(key)).sort()).toEqual([
+            'GIT_ASKPASS', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM',
+            'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT',
+          ]);
+          const names = Object.keys(env).map(key => key.toUpperCase());
+          expect(new Set(names).size).toBe(names.length);
+          expect(env.PATH).toBe('second');
+          expect(env).not.toHaveProperty('Path');
+        } else {
+          expect(env).toMatchObject({ ...mixed, Path: 'bin', PATH: 'second' });
+        }
+      } finally {
+        process.env = original;
+        host.mockRestore();
+      }
+    });
+
+    it.each([
+      [{ Path: undefined, PATH: 'bin' }, { PATH: 'bin' }],
+      [{ PATH: 'bin', Path: undefined }, { PATH: 'bin' }],
+      [{ PATH: 'old', Path: 'new' }, { Path: 'new' }],
+      [{ Path: 'old', PATH: 'new' }, { PATH: 'new' }],
+    ] as const)('keeps the last defined Windows override in %j', async (input, expected) => {
+      const original = process.env;
+      const host = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      try {
+        process.env = { ...input, GIT_CEILING_DIRECTORIES: '/old', Git_Ceiling_Directories: '/test',
+          git_ceiling_directories: undefined };
+        mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
+        expect(await gitTool.isGitRepo()).toBe(true);
+        const { env } = gitSpawnMock.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+        expect(Object.fromEntries(Object.entries(env).filter(([key]) => /^path$/i.test(key)))).toStrictEqual(expected);
+        expect(env.GIT_CEILING_DIRECTORIES).toBe(resolve('/test'));
+        expect(Object.keys(env).filter(key => /^git_ceiling_directories$/i.test(key))).toEqual(['GIT_CEILING_DIRECTORIES']);
+      } finally {
+        process.env = original;
+        host.mockRestore();
+      }
+    });
+
     it('should return true for a valid git repository', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
 
       const result = await gitTool.isGitRepo();
 
       expect(result).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['rev-parse', '--git-dir'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'rev-parse', '--git-dir'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
+    it('points GIT_CONFIG_GLOBAL at NUL when the host reports win32', async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
+        await gitTool.isGitRepo();
+        const env = (mockSpawn.mock.calls.at(-1)?.[2] as { env?: NodeJS.ProcessEnv } | undefined)?.env;
+        expect(env?.GIT_CONFIG_GLOBAL).toBe('NUL');
+      } finally {
+        if (descriptor) Object.defineProperty(process, 'platform', descriptor);
+      }
+    });
+
     it('should return false for a non-git directory', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'fatal: not a git repository', 128)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'fatal: not a git repository', 128)
       );
 
       const result = await gitTool.isGitRepo();
@@ -122,14 +242,31 @@ describe('GitTool', () => {
     });
   });
 
+  it.each(['win32', 'linux'] as const)('passes only supported worktree defaults to pull on %s', async platform => {
+    const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    try {
+      configMock.mockReturnValueOnce('system\0core.longpaths\nYES\0global\0core.safecrlf\nWARN\0local\0core.eol\nlf\0');
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
+      expect((await gitTool.pull()).success).toBe(true);
+      expect(configMock).toHaveBeenCalledTimes(1);
+      expect(gitSpawnMock.mock.calls[0]![1]).toEqual([
+        '-c', 'core.safecrlf=warn',
+        ...(platform === 'win32' ? ['-c', 'core.longpaths=yes'] : []),
+        ...GIT_SAFETY_ARGS, 'pull',
+      ]);
+    } finally {
+      host.mockRestore();
+    }
+  });
+
   describe('getStatus', () => {
     it('should parse git status correctly with staged files', async () => {
       const porcelainOutput = 'M  src/file1.ts\nA  src/file2.ts\n';
       const branchOutput = '# branch.head main\n# branch.ab +2 -1\n';
 
       mockSpawn
-        .mockReturnValueOnce(createMockProcess(porcelainOutput, '', 0))
-        .mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+        .mockImplementationOnce(() => createMockProcess(porcelainOutput, '', 0))
+        .mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const status = await gitTool.getStatus();
 
@@ -146,8 +283,8 @@ describe('GitTool', () => {
       const branchOutput = '# branch.head develop\n';
 
       mockSpawn
-        .mockReturnValueOnce(createMockProcess(porcelainOutput, '', 0))
-        .mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+        .mockImplementationOnce(() => createMockProcess(porcelainOutput, '', 0))
+        .mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const status = await gitTool.getStatus();
 
@@ -162,8 +299,8 @@ describe('GitTool', () => {
       const branchOutput = '# branch.head feature/test\n';
 
       mockSpawn
-        .mockReturnValueOnce(createMockProcess(porcelainOutput, '', 0))
-        .mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+        .mockImplementationOnce(() => createMockProcess(porcelainOutput, '', 0))
+        .mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const status = await gitTool.getStatus();
 
@@ -178,8 +315,8 @@ describe('GitTool', () => {
       const branchOutput = '# branch.head main\n# branch.ab +0 -3\n';
 
       mockSpawn
-        .mockReturnValueOnce(createMockProcess(porcelainOutput, '', 0))
-        .mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+        .mockImplementationOnce(() => createMockProcess(porcelainOutput, '', 0))
+        .mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const status = await gitTool.getStatus();
 
@@ -195,8 +332,8 @@ describe('GitTool', () => {
       const branchOutput = '# branch.head main\n';
 
       mockSpawn
-        .mockReturnValueOnce(createMockProcess(porcelainOutput, '', 0))
-        .mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+        .mockImplementationOnce(() => createMockProcess(porcelainOutput, '', 0))
+        .mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const status = await gitTool.getStatus();
 
@@ -218,35 +355,35 @@ index abc123..def456 100644
 +new line
  line2`;
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(diffOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(diffOutput, '', 0));
 
       const diff = await gitTool.getDiff();
 
       expect(diff).toBe(diffOutput);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['diff'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'diff', '--no-ext-diff', '--no-textconv'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should return staged diff when staged=true', async () => {
       const diffOutput = 'staged diff content';
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(diffOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(diffOutput, '', 0));
 
       const diff = await gitTool.getDiff(true);
 
       expect(diff).toBe(diffOutput);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['diff', '--cached'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'diff', '--no-ext-diff', '--no-textconv', '--cached'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should return empty string when no changes', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const diff = await gitTool.getDiff();
 
@@ -262,34 +399,34 @@ ghi9012 Third commit
 jkl3456 Fourth commit
 mno7890 Fifth commit`;
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(logOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(logOutput, '', 0));
 
       const log = await gitTool.getLog();
 
       expect(log).toBe(logOutput);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['log', '--oneline', '-5', '--format=%h %s'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'log', '--no-ext-diff', '--no-textconv', '--oneline', '-5', '--format=%h %s'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should return log with custom count', async () => {
       const logOutput = 'abc1234 Commit message';
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(logOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(logOutput, '', 0));
 
       await gitTool.getLog(1);
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['log', '--oneline', '-1', '--format=%h %s'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'log', '--no-ext-diff', '--no-textconv', '--oneline', '-1', '--format=%h %s'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle empty log (new repo)', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const log = await gitTool.getLog();
 
@@ -299,7 +436,7 @@ mno7890 Fifth commit`;
 
   describe('add', () => {
     it('should add all files when "all" is passed', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.add('all');
 
@@ -307,13 +444,13 @@ mno7890 Fifth commit`;
       expect(result.output).toContain('all changes');
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['add', '.'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'add', '.'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should add specific files', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.add(['file1.ts', 'file2.ts']);
 
@@ -322,14 +459,14 @@ mno7890 Fifth commit`;
       expect(result.output).toContain('file2.ts');
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['add', 'file1.ts', 'file2.ts'],
-        { cwd: '/test/repo' }
+        ['--literal-pathspecs', ...GIT_SAFETY_ARGS, 'add', '--', 'file1.ts', 'file2.ts'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle add errors', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'pathspec did not match any files', 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'pathspec did not match any files', 1)
       );
 
       const result = await gitTool.add(['nonexistent.ts']);
@@ -343,7 +480,7 @@ mno7890 Fifth commit`;
     it('should commit with message when confirmation is bypassed', async () => {
       const commitOutput = '[main abc1234] Test commit message\n 1 file changed';
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(commitOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(commitOutput, '', 0));
 
       const result = await gitTool.commit('Test commit message');
 
@@ -351,8 +488,8 @@ mno7890 Fifth commit`;
       expect(result.output).toContain('Test commit message');
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['commit', '-m', 'Test commit message\n\nCo-Authored-By: Code Buddy <noreply@codebuddy.dev>'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'commit', '-m', 'Test commit message\n\nCo-Authored-By: Code Buddy <noreply@example.com>'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
@@ -360,21 +497,21 @@ mno7890 Fifth commit`;
       const messageWithTrailer = 'feat: add feature\n\nCo-Authored-By: Someone <someone@example.com>';
       const commitOutput = '[main abc1234] feat: add feature\n 1 file changed';
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(commitOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(commitOutput, '', 0));
 
       await gitTool.commit(messageWithTrailer);
 
       // Should NOT append a second Co-Authored-By trailer
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['commit', '-m', messageWithTrailer],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'commit', '-m', messageWithTrailer],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle commit errors', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'nothing to commit, working tree clean', 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'nothing to commit, working tree clean', 1)
       );
 
       const result = await gitTool.commit('Test message');
@@ -387,7 +524,7 @@ mno7890 Fifth commit`;
       const maliciousMessage = 'test"; rm -rf /; echo "';
       const commitOutput = '[main abc1234] test"; rm -rf /; echo "';
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(commitOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(commitOutput, '', 0));
 
       await gitTool.commit(maliciousMessage);
 
@@ -395,16 +532,16 @@ mno7890 Fifth commit`;
       // Attribution trailer is appended but the malicious content remains safely quoted
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['commit', '-m', `${maliciousMessage}\n\nCo-Authored-By: Code Buddy <noreply@codebuddy.dev>`],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'commit', '-m', `${maliciousMessage}\n\nCo-Authored-By: Code Buddy <noreply@example.com>`],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
   });
 
   describe('push', () => {
     it('should push to remote', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'Everything up-to-date', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'Everything up-to-date', 0)
       );
 
       const result = await gitTool.push();
@@ -412,14 +549,14 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['push'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'push'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should push with upstream when setUpstream=true', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Branch set up to track remote', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Branch set up to track remote', '', 0)
       );
 
       const result = await gitTool.push(true);
@@ -427,18 +564,18 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['push', '-u', 'origin', 'HEAD'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'push', '-u', 'origin', 'HEAD'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should retry with upstream when no upstream branch error', async () => {
       mockSpawn
-        .mockReturnValueOnce(
-          createMockProcess('', 'fatal: The current branch has no upstream branch', 1)
+        .mockImplementationOnce(
+          () => createMockProcess('', 'fatal: The current branch has no upstream branch', 1)
         )
-        .mockReturnValueOnce(
-          createMockProcess('Branch set up to track', '', 0)
+        .mockImplementationOnce(
+          () => createMockProcess('Branch set up to track', '', 0)
         );
 
       const result = await gitTool.push();
@@ -450,8 +587,8 @@ mno7890 Fifth commit`;
 
   describe('pull', () => {
     it('should pull from remote', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Updating abc123..def456\nFast-forward', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Updating abc123..def456\nFast-forward', '', 0)
       );
 
       const result = await gitTool.pull();
@@ -459,13 +596,13 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['pull'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'pull'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle already up to date', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.pull();
 
@@ -474,8 +611,8 @@ mno7890 Fifth commit`;
     });
 
     it('should handle pull errors', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'Merge conflict in file.ts', 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'Merge conflict in file.ts', 1)
       );
 
       const result = await gitTool.pull();
@@ -487,8 +624,8 @@ mno7890 Fifth commit`;
 
   describe('stash', () => {
     it('should stash changes without message', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Saved working directory and index state', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Saved working directory and index state', '', 0)
       );
 
       const result = await gitTool.stash();
@@ -496,14 +633,14 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['stash'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'stash'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should stash changes with message', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Saved working directory', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Saved working directory', '', 0)
       );
 
       const result = await gitTool.stash('WIP: feature work');
@@ -511,13 +648,13 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['stash', '-m', 'WIP: feature work'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'stash', '-m', 'WIP: feature work'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle stash with no local changes', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.stash();
 
@@ -528,8 +665,8 @@ mno7890 Fifth commit`;
 
   describe('stashPop', () => {
     it('should pop stashed changes', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Dropped refs/stash@{0}', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Dropped refs/stash@{0}', '', 0)
       );
 
       const result = await gitTool.stashPop();
@@ -537,14 +674,14 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['stash', 'pop'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'stash', 'pop'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle no stash entries', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'No stash entries found', 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'No stash entries found', 1)
       );
 
       const result = await gitTool.stashPop();
@@ -556,8 +693,8 @@ mno7890 Fifth commit`;
 
   describe('checkout', () => {
     it('should checkout existing branch', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', "Switched to branch 'develop'", 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', "Switched to branch 'develop'", 0)
       );
 
       const result = await gitTool.checkout('develop');
@@ -565,14 +702,14 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['checkout', 'develop'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'checkout', 'develop'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should create and checkout new branch', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', "Switched to a new branch 'feature/new'", 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', "Switched to a new branch 'feature/new'", 0)
       );
 
       const result = await gitTool.checkout('feature/new', true);
@@ -580,13 +717,13 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['checkout', '-b', 'feature/new'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'checkout', '-b', 'feature/new'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle checkout file', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.checkout('src/file.ts');
 
@@ -595,8 +732,8 @@ mno7890 Fifth commit`;
     });
 
     it('should handle checkout errors', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', "error: pathspec 'nonexistent' did not match", 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', "error: pathspec 'nonexistent' did not match", 1)
       );
 
       const result = await gitTool.checkout('nonexistent');
@@ -613,7 +750,7 @@ mno7890 Fifth commit`;
   feature/test
   remotes/origin/main`;
 
-      mockSpawn.mockReturnValueOnce(createMockProcess(branchOutput, '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess(branchOutput, '', 0));
 
       const result = await gitTool.branch();
 
@@ -621,13 +758,13 @@ mno7890 Fifth commit`;
       expect(result.output).toContain('main');
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['branch', '-a'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'branch', '-a'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should create new branch', async () => {
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
 
       const result = await gitTool.branch('feature/new');
 
@@ -635,14 +772,14 @@ mno7890 Fifth commit`;
       expect(result.output).toContain('Created branch feature/new');
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['branch', 'feature/new'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'branch', 'feature/new'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should delete branch', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('Deleted branch feature/old', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('Deleted branch feature/old', '', 0)
       );
 
       const result = await gitTool.branch('feature/old', true);
@@ -650,14 +787,14 @@ mno7890 Fifth commit`;
       expect(result.success).toBe(true);
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
-        ['branch', '-d', 'feature/old'],
-        { cwd: '/test/repo' }
+        [...GIT_SAFETY_ARGS, 'branch', '-d', 'feature/old'],
+        expect.objectContaining({ cwd: '/test/repo' })
       );
     });
 
     it('should handle branch already exists error', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', "fatal: A branch named 'existing' already exists", 1)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', "fatal: A branch named 'existing' already exists", 1)
       );
 
       const result = await gitTool.branch('existing');
@@ -669,8 +806,8 @@ mno7890 Fifth commit`;
 
   describe('autoCommit', () => {
     it('should return error if not a git repo', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'fatal: not a git repository', 128)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'fatal: not a git repository', 128)
       );
 
       const result = await gitTool.autoCommit();
@@ -681,12 +818,12 @@ mno7890 Fifth commit`;
 
     it('should return error if no changes to commit', async () => {
       // isGitRepo check
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
       // getStatus - porcelain
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
       // getStatus - branch info
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('# branch.head main\n', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('# branch.head main\n', '', 0)
       );
 
       const result = await gitTool.autoCommit();
@@ -697,26 +834,26 @@ mno7890 Fifth commit`;
 
     it('should auto-commit with generated message', async () => {
       // isGitRepo check
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
       // getStatus - porcelain (has changes)
-      mockSpawn.mockReturnValueOnce(createMockProcess('M  src/file.ts\n', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('M  src/file.ts\n', '', 0));
       // getStatus - branch info
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('# branch.head main\n', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('# branch.head main\n', '', 0)
       );
       // add
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
       // generateCommitMessage - getStatus porcelain
-      mockSpawn.mockReturnValueOnce(createMockProcess('M  src/file.ts\n', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('M  src/file.ts\n', '', 0));
       // generateCommitMessage - getStatus branch
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('# branch.head main\n', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('# branch.head main\n', '', 0)
       );
       // getDiff
-      mockSpawn.mockReturnValueOnce(createMockProcess('diff content', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('diff content', '', 0));
       // commit
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('[main abc1234] feat: update file.ts', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('[main abc1234] feat: update file.ts', '', 0)
       );
 
       const result = await gitTool.autoCommit();
@@ -726,30 +863,30 @@ mno7890 Fifth commit`;
 
     it('should push after commit when push=true', async () => {
       // isGitRepo
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
       // getStatus - porcelain
-      mockSpawn.mockReturnValueOnce(createMockProcess('M  src/file.ts\n', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('M  src/file.ts\n', '', 0));
       // getStatus - branch
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('# branch.head main\n', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('# branch.head main\n', '', 0)
       );
       // add
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
       // generateCommitMessage - getStatus porcelain
-      mockSpawn.mockReturnValueOnce(createMockProcess('M  src/file.ts\n', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('M  src/file.ts\n', '', 0));
       // generateCommitMessage - getStatus branch
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('# branch.head main\n', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('# branch.head main\n', '', 0)
       );
       // getDiff
-      mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
       // commit
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('[main abc1234] feat: update file.ts', '', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('[main abc1234] feat: update file.ts', '', 0)
       );
       // push
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'Everything up-to-date', 0)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'Everything up-to-date', 0)
       );
 
       const result = await gitTool.autoCommit({ push: true });
@@ -840,10 +977,9 @@ mno7890 Fifth commit`;
       mockProcess.stdout = createMockReadable();
       mockProcess.stderr = createMockReadable();
 
-      mockSpawn.mockReturnValueOnce(mockProcess);
-
-      setImmediate(() => {
-        mockProcess.emit('error', new Error('spawn ENOENT'));
+      mockSpawn.mockImplementationOnce(() => {
+        setImmediate(() => mockProcess.emit('error', new Error('spawn ENOENT')));
+        return mockProcess;
       });
 
       // getStatus uses Promise.all, which catches the error from the spawn
@@ -851,8 +987,8 @@ mno7890 Fifth commit`;
     });
 
     it('should handle non-zero exit codes', async () => {
-      mockSpawn.mockReturnValueOnce(
-        createMockProcess('', 'fatal: ambiguous argument', 128)
+      mockSpawn.mockImplementationOnce(
+        () => createMockProcess('', 'fatal: ambiguous argument', 128)
       );
 
       const result = await gitTool.add(['bad-path']);
@@ -863,29 +999,29 @@ mno7890 Fifth commit`;
   });
 
   describe('Constructor', () => {
-    it('should use provided cwd', () => {
+    it('should use provided cwd', async () => {
       const tool = new GitTool('/custom/path');
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
 
-      tool.isGitRepo();
+      await tool.isGitRepo();
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
         expect.any(Array),
-        { cwd: '/custom/path' }
+        expect.objectContaining({ cwd: '/custom/path' })
       );
     });
 
-    it('should default to process.cwd when no cwd provided', () => {
+    it('should default to process.cwd when no cwd provided', async () => {
       const tool = new GitTool();
-      mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+      mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
 
-      tool.isGitRepo();
+      await tool.isGitRepo();
 
       expect(mockSpawn).toHaveBeenCalledWith(
         'git',
         expect.any(Array),
-        { cwd: process.cwd() }
+        expect.objectContaining({ cwd: process.cwd() })
       );
     });
   });
@@ -923,30 +1059,30 @@ describe('GitTool Commit Message Generation', () => {
 
   it('should generate test commit type for test files', async () => {
     // isGitRepo
-    mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
     // getStatus - porcelain
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('M  tests/file.test.ts\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('M  tests/file.test.ts\n', '', 0)
     );
     // getStatus - branch
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('# branch.head main\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('# branch.head main\n', '', 0)
     );
     // add
-    mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
     // generateCommitMessage - getStatus porcelain
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('M  tests/file.test.ts\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('M  tests/file.test.ts\n', '', 0)
     );
     // generateCommitMessage - getStatus branch
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('# branch.head main\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('# branch.head main\n', '', 0)
     );
     // getDiff
-    mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
     // commit - capture the message
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('[main abc1234] test: update file.test.ts', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('[main abc1234] test: update file.test.ts', '', 0)
     );
 
     await gitTool.autoCommit();
@@ -961,26 +1097,26 @@ describe('GitTool Commit Message Generation', () => {
 
   it('should generate docs commit type for documentation files', async () => {
     // isGitRepo
-    mockSpawn.mockReturnValueOnce(createMockProcess('.git', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
     // getStatus - porcelain
-    mockSpawn.mockReturnValueOnce(createMockProcess('M  README.md\n', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('M  README.md\n', '', 0));
     // getStatus - branch
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('# branch.head main\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('# branch.head main\n', '', 0)
     );
     // add
-    mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
     // generateCommitMessage - getStatus porcelain
-    mockSpawn.mockReturnValueOnce(createMockProcess('M  README.md\n', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('M  README.md\n', '', 0));
     // generateCommitMessage - getStatus branch
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('# branch.head main\n', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('# branch.head main\n', '', 0)
     );
     // getDiff
-    mockSpawn.mockReturnValueOnce(createMockProcess('', '', 0));
+    mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
     // commit
-    mockSpawn.mockReturnValueOnce(
-      createMockProcess('[main abc1234] docs: update README.md', '', 0)
+    mockSpawn.mockImplementationOnce(
+      () => createMockProcess('[main abc1234] docs: update README.md', '', 0)
     );
 
     await gitTool.autoCommit();

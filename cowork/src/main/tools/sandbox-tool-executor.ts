@@ -1,3 +1,4 @@
+import { modelFetch } from '../../../../src/providers/model-egress';
 /**
  * Sandbox Tool Executor - Secure tool execution using SandboxAdapter
  *
@@ -317,7 +318,7 @@ export class SandboxToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(parsed.toString(), {
+      response = await modelFetch(parsed.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(15000),
       });
@@ -326,7 +327,7 @@ export class SandboxToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }
@@ -364,7 +365,7 @@ export class SandboxToolExecutor {
 
     let response: Response;
     try {
-      response = await fetch(searchUrl.toString(), {
+      response = await modelFetch(searchUrl.toString(), {
         headers: { 'User-Agent': 'code-buddy' },
         signal: AbortSignal.timeout(10000),
       });
@@ -373,7 +374,7 @@ export class SandboxToolExecutor {
         error instanceof Error &&
         (error.name === 'AbortError' || error.name === 'TimeoutError')
       ) {
-        throw new Error('请求超时，请检查网络连接后重试');
+        throw new Error('[REQUEST_TIMEOUT] Request timed out. Check the network connection and try again.');
       }
       throw error;
     }

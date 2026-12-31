@@ -5,16 +5,21 @@
  * independent sub-tasks concurrently. Advanced enterprise architecture for.
  */
 
-import { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import { worktreeIsolationProperty } from '../../codebuddy/tool-definitions/subagent-isolation.js';
 import { ToolResult } from '../../types/index.js';
-import { getParallelSubagentRunner, ParallelTask } from '../../agent/subagents.js';
+import { getParallelSubagentRunner, type ParallelSubagentRunner, ParallelTask } from '../../agent/subagents.js';
 import { logger } from '../../utils/logger.js';
+import { runRequestedSubagentIsolation } from './subagent-isolation.js';
 
 export class ParallelAgentTool implements ITool {
   readonly name = 'spawn_parallel_agents';
   readonly description = 'Execute multiple sub-tasks concurrently using parallel sub-agents. Best for independent tasks like analyzing multiple files, searching different topics, or running multiple tests.';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, execution?: IToolExecutionContext): Promise<ToolResult> {
+    const isolation = await runRequestedSubagentIsolation(input, true, execution);
+    if (isolation) return isolation;
+
     const tasks = input.tasks as Array<{
       id?: string;
       type?: string;
@@ -27,13 +32,15 @@ export class ParallelAgentTool implements ITool {
       return { success: false, error: 'No tasks provided for parallel execution.' };
     }
 
-    const apiKey = process.env.GROK_API_KEY || process.env.XAI_API_KEY || '';
-    if (!apiKey) {
-      return { success: false, error: 'No API key available for sub-agents.' };
+    let runner: ParallelSubagentRunner;
+    try {
+      const { requireAuxiliaryEndpoint } = await import('../../providers/auxiliary-llm.js');
+      const { apiKey, baseURL, model } = requireAuxiliaryEndpoint('subagent', { purpose: 'the subagents', ownRoleOnly: true });
+      runner = getParallelSubagentRunner(apiKey, baseURL, undefined, model);
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
 
-    const runner = getParallelSubagentRunner(apiKey, process.env.GROK_BASE_URL);
-    
     // Pipeline integration: if no tasks but has _input, treat _input as a list of tasks or a single task
     let finalTasks = tasks;
     if ((!tasks || tasks.length === 0) && input._input) {
@@ -96,6 +103,7 @@ export class ParallelAgentTool implements ITool {
       parameters: {
         type: 'object',
         properties: {
+          isolation: worktreeIsolationProperty,
           tasks: {
             type: 'array',
             description: 'List of tasks to execute in parallel',
@@ -110,6 +118,7 @@ export class ParallelAgentTool implements ITool {
                 },
                 task: { type: 'string', description: 'The specific instructions for this sub-agent' },
                 context: { type: 'string', description: 'Additional context for this specific task' },
+                isolation: worktreeIsolationProperty,
               },
               required: ['task'],
             },

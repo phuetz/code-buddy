@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare, X, Loader2 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { useNavigationBlocker } from '../hooks/useNavigationBlocker';
 import { listRunningTasks, type RunningTaskLine } from '../utils/running-tasks';
 
 interface BtwQuickAskProps {
@@ -15,7 +16,7 @@ interface BtwQuickAskProps {
   variant?: 'modal' | 'panel';
 }
 
-type AppshotPreview = { dataUrl: string; windowName: string } | null;
+type AppshotPreview = { filePath: string; dataUrl: string; windowName: string } | null;
 
 export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
   const { t } = useTranslation();
@@ -26,6 +27,8 @@ export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
   const [remoteTasks, setRemoteTasks] = useState<RunningTaskLine[]>([]);
   const [appshot, setAppshot] = useState<AppshotPreview>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // E7, reprise 4 : une question saisie ou en attente de réponse ne se perd pas sur une navigation sans confirmation.
+  useNavigationBlocker(prompt.trim() !== '' || loading);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const sessions = useAppStore((s) => s.sessions);
   const sessionStates = useAppStore((s) => s.sessionStates);
@@ -194,12 +197,14 @@ export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
                   className="px-3 py-1.5 text-xs rounded-md bg-accent text-background"
                   onClick={async () => {
                     try {
-                      const res = await window.electronAPI?.appshot?.confirm();
+                      const res = await window.electronAPI?.appshot?.confirm(appshot.filePath);
                       if (res && res.ok === false) {
                         setError(
                           res.error === 'no_active_session'
                             ? t('btw.noActiveSession', 'No active session. Open or create a conversation first.')
-                            : (res.error ?? t('appshot.confirmFailed', 'Failed to send screenshot.')),
+                            : res.error === 'capture_changed'
+                              ? t('appshot.changed', 'La capture ou la conversation a changé. Vérifiez l’aperçu.')
+                              : (res.error ?? t('appshot.confirmFailed', 'Failed to send screenshot.')),
                         );
                         return;
                       }

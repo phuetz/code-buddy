@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 export type SpotifyToolName =
   | 'spotify_playback'
   | 'spotify_devices'
@@ -578,7 +579,7 @@ async function spotifyRequest<T = unknown>(options: SpotifyRequestOptions): Prom
     }
   }
 
-  const response = await options.fetchImpl(url, {
+  const response = await integrationFetch(options.fetchImpl)(url, {
     method: options.method,
     headers: {
       Authorization: `Bearer ${options.token}`,

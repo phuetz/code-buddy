@@ -1,3 +1,4 @@
+import { integrationFetch } from '../providers/model-egress.js';
 export type HomeAssistantToolName =
   | 'ha_list_entities'
   | 'ha_get_state'
@@ -177,7 +178,7 @@ async function callService(
 }
 
 async function homeAssistantRequest<T>(options: HomeAssistantRequestOptions): Promise<T> {
-  const response = await options.fetchImpl(new URL(options.path.replace(/^\/+/, ''), normalizeBaseUrl(options.baseUrl)), {
+  const response = await integrationFetch(options.fetchImpl)(new URL(options.path.replace(/^\/+/, ''), normalizeBaseUrl(options.baseUrl)), {
     method: options.method,
     headers: {
       Authorization: `Bearer ${options.token}`,

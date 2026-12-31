@@ -42,12 +42,18 @@ interface PdfParseResult {
   info: PdfInfo;
   metadata: unknown;
   text: string;
+  pages?: PDFPage[];
 }
 
 type PdfParseLegacyFn = (buffer: Buffer) => Promise<PdfParseResult>;
 
 interface PdfParseLegacyModule {
   default?: PdfParseLegacyFn;
+  PDFParse?: new (options: { data: Uint8Array }) => {
+    getText(): Promise<{ text: string; total: number; pages: Array<{ num: number; text: string }> }>;
+    getInfo(): Promise<{ info?: PdfInfo; metadata?: unknown }>;
+    destroy(): Promise<void>;
+  };
 }
 
 const PDF_PARSE_SPECIFIER = 'pdf-parse';
@@ -81,8 +87,32 @@ export class PDFAgent extends SpecializedAgent {
     try {
       // Dynamic import of pdf-parse
       const pdfParseModule = await import(PDF_PARSE_SPECIFIER) as unknown as PdfParseLegacyModule;
-      this.pdfParse = pdfParseModule.default
-        ?? (pdfParseModule as unknown as PdfParseLegacyFn);
+      const Parser = pdfParseModule.PDFParse;
+      if (typeof Parser === 'function') {
+        this.pdfParse = async buffer => {
+          const parser = new Parser({ data: new Uint8Array(buffer) });
+          try {
+            const text = await parser.getText();
+            const info = await parser.getInfo();
+            return {
+              numpages: text.total,
+              numrender: text.pages.length,
+              info: info.info ?? {},
+              metadata: info.metadata,
+              text: text.text,
+              pages: text.pages.map(page => ({ pageNumber: page.num, text: page.text })),
+            };
+          } finally {
+            await parser.destroy();
+          }
+        };
+      } else if (typeof pdfParseModule.default === 'function') {
+        this.pdfParse = pdfParseModule.default;
+      } else if (typeof pdfParseModule === 'function') {
+        this.pdfParse = pdfParseModule;
+      } else {
+        throw new Error('Unsupported pdf-parse API');
+      }
       this.isInitialized = true;
       this.emit('initialized');
     } catch (_error) {
@@ -290,10 +320,12 @@ export class PDFAgent extends SpecializedAgent {
     const extractResult = result.data as PDFExtractResult;
     const regex = new RegExp(pattern, 'gi');
     const matches: Array<{ page: number; context: string; position: number }> = [];
+    const matchLimit = 10_000;
 
     for (const page of extractResult.pages) {
+      regex.lastIndex = 0;
       let match;
-      while ((match = regex.exec(page.text)) !== null) {
+      while (matches.length < matchLimit && (match = regex.exec(page.text)) !== null) {
         // Get context around match
         const start = Math.max(0, match.index - 50);
         const end = Math.min(page.text.length, match.index + match[0].length + 50);
@@ -304,13 +336,16 @@ export class PDFAgent extends SpecializedAgent {
           context: `...${context}...`,
           position: match.index,
         });
+        // RegExp.exec does not advance after an empty match (including at EOF).
+        if (match[0].length === 0) regex.lastIndex++;
       }
+      if (matches.length >= matchLimit) break;
     }
 
     return {
       success: true,
-      data: { pattern, matches, matchCount: matches.length },
-      output: `Found ${matches.length} matches for "${pattern}"`,
+      data: { pattern, matches, matchCount: matches.length, truncated: matches.length >= matchLimit, matchLimit },
+      output: `Found ${matches.length} matches for "${pattern}"${matches.length >= matchLimit ? ' (match limit reached)' : ''}`,
       duration: Date.now() - startTime,
     };
   }
@@ -372,9 +407,9 @@ export class PDFAgent extends SpecializedAgent {
 
         // Split text by page (approximate)
         const textPerPage = Math.ceil(data.text.length / data.numpages);
-        const pages: PDFPage[] = [];
+        const pages: PDFPage[] = data.pages ?? [];
 
-        for (let i = 0; i < data.numpages; i++) {
+        for (let i = 0; !data.pages && i < data.numpages; i++) {
           const start = i * textPerPage;
           const end = Math.min((i + 1) * textPerPage, data.text.length);
           pages.push({

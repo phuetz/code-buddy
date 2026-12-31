@@ -2,8 +2,7 @@
 
 ## Plan de modernisation opérationnel (2026-07-17)
 
-Vagues **A–E** (ops persona/doctor, cerveau ancré, LoRA E2E, mémoire typée, voix/MetaHuman) :
-[`docs/plans/2026-07-17-lisa-modernization.md`](plans/2026-07-17-lisa-modernization.md).
+Vagues **A–E** : ops persona/doctor, cerveau ancré, LoRA E2E, mémoire typée et voix/MetaHuman.
 
 Alignement : Vague A–B ≈ P0/P1 ci-dessous · D ≈ P2 · E ≈ P3/P4 · C = identité visuelle transverse.
 

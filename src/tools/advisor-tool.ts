@@ -3,7 +3,7 @@
  *
  * The tool takes no parameters. It reads the current conversation history
  * via an injected provider, instantiates a dedicated CodeBuddyClient for
- * the advisor model (default claude-opus-4-7), and forwards the history
+ * the advisor model (default: the configured economical reviewer), and forwards the history
  * with a reviewer system prompt.
  *
  * Wiring: codebuddy-agent.ts registers the conversation provider via
@@ -11,6 +11,8 @@
  * messages is the current history at call time.
  */
 
+import { getAdvisorSettings, warnExpensiveAdvisor } from '../config/advisor-config.js';
+import { advisorCostParts, type AdvisorCostPart } from '../codebuddy/providers/anthropic-advisor.js';
 import type { ToolResult } from '../types/index.js';
 import type { CodeBuddyMessage } from '../codebuddy/client.js';
 import { logger } from '../utils/logger.js';
@@ -22,6 +24,7 @@ import { logger } from '../utils/logger.js';
 export interface AdvisorContext {
   /** Snapshot of the current conversation history */
   messages: CodeBuddyMessage[];
+  recordCost?: (part: AdvisorCostPart) => void;
 }
 
 let _advisorContextProvider: (() => AdvisorContext | null) | null = null;
@@ -48,19 +51,13 @@ export function resetAdvisorContextProvider(): void {
 export interface AdvisorConfig {
   /** Whether the advisor tool is enabled (default: true) */
   enabled?: boolean;
-  /** Model to use for the advisor call (default: claude-opus-4-7) */
+  /** Model to use for the advisor call (default: the configured economical reviewer) */
   model?: string;
   /** Environment variable name for the API key (default: ANTHROPIC_API_KEY) */
   api_key_env?: string;
   /** Custom base URL (optional — overrides provider default) */
   base_url?: string;
 }
-
-const DEFAULT_ADVISOR_CONFIG: Required<Omit<AdvisorConfig, 'base_url'>> & { base_url?: string } = {
-  enabled: true,
-  model: 'claude-opus-4-7',
-  api_key_env: 'ANTHROPIC_API_KEY',
-};
 
 // ============================================================================
 // System prompt
@@ -90,7 +87,14 @@ Do not restate the task or summarize the history back. The assistant has it. Get
 export async function executeAdvisor(
   config: AdvisorConfig = {},
 ): Promise<ToolResult> {
-  const cfg = { ...DEFAULT_ADVISOR_CONFIG, ...config };
+  const defaults = getAdvisorSettings();
+  const cfg = {
+    ...config,
+    enabled: config.enabled ?? defaults.enabled,
+    model: config.model ?? defaults.legacy_model,
+    api_key_env: config.api_key_env ?? defaults.api_key_env,
+  };
+  if (config.model) warnExpensiveAdvisor(config.model, defaults);
 
   if (cfg.enabled === false) {
     return {
@@ -146,7 +150,7 @@ export async function executeAdvisor(
   // Build the advisor call: system prompt + verbatim history + final user prompt asking for review
   const advisorMessages: CodeBuddyMessage[] = [
     { role: 'system', content: ADVISOR_SYSTEM_PROMPT },
-    ...ctx.messages.filter(m => m.role !== 'system'),
+    ...ctx.messages.filter(m => m.role !== 'system').map(({ anthropic_content: _blocks, anthropic_advisor_state: _state, ...message }) => message),
     {
       role: 'user',
       content:
@@ -157,8 +161,21 @@ export async function executeAdvisor(
   ];
 
   try {
-    const response = await client.chat(advisorMessages, undefined, {});
+    const response = await client.chat(advisorMessages, undefined, { skipAdvisor: true, maxTokens: defaults.max_tokens });
 
+    if (response.usage && ctx.recordCost) {
+      const usage = response.usage;
+      const parts = usage.costParts ?? (typeof usage.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0
+        ? [{ role: 'advisor' as const, model: cfg.model, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, cost: usage.cost }]
+        : advisorCostParts({
+        input_tokens: usage.input_tokens ?? usage.prompt_tokens - (usage.cached_tokens ?? 0),
+        output_tokens: usage.completion_tokens,
+        cache_read_input_tokens: usage.cache_read_input_tokens ?? usage.cached_tokens,
+        cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        cache_creation: usage.cache_creation,
+      }, cfg.model, defaults));
+      for (const part of parts) ctx.recordCost({ ...part, role: 'advisor' });
+    }
     const content = response.choices[0]?.message?.content;
     if (!content || content.trim().length === 0) {
       return {

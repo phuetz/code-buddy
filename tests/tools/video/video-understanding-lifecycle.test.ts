@@ -33,7 +33,7 @@ describe('understandVideo process lifecycle', () => {
 `, 'utf8');
 
       const script = `
-        import { understandVideo } from './src/tools/video/video-understanding.ts';
+        import { understandVideo } from ${JSON.stringify(new URL('../../../src/tools/video/video-understanding.ts', import.meta.url).href)};
         const result = await understandVideo({ source: ${JSON.stringify(video)}, language: 'en' }, { outDir: ${JSON.stringify(dir)} });
         if ('error' in result) throw new Error(result.error);
         const active = process._getActiveHandles().filter((handle) =>
@@ -43,8 +43,8 @@ describe('understandVideo process lifecycle', () => {
         if (active.length) throw new Error('active handles after result: ' + active.map((h) => h.constructor?.name).join(','));
         console.log('DONE');
       `;
-      const { stdout } = await run(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
-        cwd: process.cwd(),
+      const { stdout } = await run(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '-e', script], {
+        cwd: dir,
         env: {
           ...process.env,
           HOME: home,

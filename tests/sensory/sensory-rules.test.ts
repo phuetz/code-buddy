@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { __test as engine, type SensoryRule } from '../../src/sensory/sensory-rules-engine';
 import { __test as exec, executeSensoryAction } from '../../src/sensory/sensory-action-executor';
+import {
+  getShellConfiguration,
+  quoteShellArgument,
+  type ShellConfiguration,
+} from '../../src/utils/shell-configuration.js';
+
+const shellConfiguration = getShellConfiguration();
+
+function nodeCommand(script: string): string {
+  return `node -e ${quoteShellArgument(script, shellConfiguration)}`;
+}
 
 const rule = (over: Partial<SensoryRule> = {}): SensoryRule => ({
   id: 'r1',
@@ -45,11 +56,45 @@ describe('withinWindow (time-of-day)', () => {
 });
 
 describe('shell action safety', () => {
+  const powerShellConfiguration: ShellConfiguration = {
+    executable: 'pwsh.exe',
+    argsPrefix: ['-NoProfile', '-NonInteractive', '-Command'],
+    shell: 'powershell',
+  };
+
   it('blocks destructive commands (even a user rule)', () => {
     expect(exec.isDestructive('rm -rf /home/x')).toBe(true);
     expect(exec.isDestructive('sudo reboot')).toBe(true);
     expect(exec.isDestructive('dd if=/dev/zero of=/dev/sda')).toBe(true);
     expect(exec.isDestructive('echo hello >> ~/log.txt')).toBe(false);
+  });
+
+  it.each([
+    'Remove-Item -LiteralPath C:\\data -Recurse -Force',
+    'Remove-Item -Force -Recurse C:\\data',
+    'Remove-Item -LiteralPath C:\\data -Recurse',
+    'Clear-Disk -Number 0 -RemoveData -Confirm:$false',
+    'Initialize-Disk -Number 0 -PartitionStyle GPT',
+    'Remove-Partition -DiskNumber 0 -PartitionNumber 1 -Confirm:$false',
+    'Stop-Computer -Force',
+    'Restart-Computer -Force',
+    'Stop-Process -Id 42 -Force',
+    'Invoke-Expression $payload',
+    'Set-ExecutionPolicy Bypass -Scope Process -Force',
+    'reg delete HKLM\\Software\\CodeBuddy /f',
+    'diskpart /s destructive.txt',
+    'Start-Process powershell -Verb RunAs',
+    '.\\script.ps1 -Mode audit',
+  ])('blocks destructive PowerShell command without executing it: %s', (command) => {
+    expect(exec.isDestructive(command, powerShellConfiguration)).toBe(true);
+  });
+
+  it.each([
+    'Write-Output safe',
+    'Get-ChildItem -LiteralPath C:\\data',
+    'Remove-Item -LiteralPath C:\\data\\one.txt -Force',
+  ])('allows benign PowerShell command: %s', (command) => {
+    expect(exec.isDestructive(command, powerShellConfiguration)).toBe(false);
   });
 
   it('a refused destructive shell action returns ok:false and runs nothing', async () => {
@@ -64,7 +109,7 @@ describe('shell action safety', () => {
     expect(env.VISION_DESC).toBe('; rm -rf ~ #');
     // A benign command that *reads* the env is safe — the text is data, not code.
     const res = await executeSensoryAction(
-      { type: 'shell', command: 'printf "%s" "$VISION_DESC"' },
+      { type: 'shell', command: nodeCommand("process.stdout.write(process.env.VISION_DESC ?? '')") },
       { kind: 'person_entered', description: '; rm -rf ~ #' },
     );
     expect(res.ok).toBe(true);
@@ -79,7 +124,7 @@ describe('shell action safety', () => {
       expect(env.OPENAI_API_KEY).toBeUndefined();
 
       const res = await executeSensoryAction(
-        { type: 'shell', command: 'env' },
+        { type: 'shell', command: nodeCommand("process.stdout.write(Object.keys(process.env).join('\\n'))") },
         { kind: 'person_entered' },
       );
       expect(res.ok).toBe(true);

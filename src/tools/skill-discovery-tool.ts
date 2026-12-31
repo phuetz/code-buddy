@@ -10,6 +10,7 @@
  */
 
 import type { ToolResult } from '../types/index.js';
+import { SkillRegistryShutdownError } from '../skills/registry-errors.js';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -144,6 +145,7 @@ export class SkillDiscoveryTool {
 
       logger.debug('Skills refreshed after discovery install');
     } catch (err) {
+      if (err instanceof SkillRegistryShutdownError) return;
       logger.warn('Failed to refresh skills after install', {
         error: err instanceof Error ? err.message : String(err),
       });

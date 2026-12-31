@@ -1,3 +1,4 @@
+import { guardedModelFetch } from './address-key.js';
 /**
  * Local LLM Providers
  *
@@ -9,11 +10,13 @@
  * These providers allow Code Buddy to function without cloud API dependencies.
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { EventEmitter } from 'events';
 import fs from 'fs-extra';
 import * as path from 'path';
 import * as os from 'os';
 import { logger } from '../utils/logger.js';
+import { loadLocalModelCatalogue } from '../config/local-model-policy.js';
 import { retry, RetryStrategies, RetryPredicates } from '../utils/retry.js';
 import { safeStreamRead, handleStreamError } from '../utils/stream-helpers.js';
 import { UserFriendlyError, ModelNotFoundError, ProviderNotAvailableError } from '../utils/errors.js';
@@ -104,9 +107,11 @@ interface ChatCompletionChunk {
 }
 
 /**
- * WebGPU navigator interface (browser-only API)
+ * WebGPU navigator interface (browser-only API).
+ * Only the `gpu` slot read by the probe: extending `Navigator` broke under
+ * TypeScript 7 lib.dom, which declares `readonly gpu: GPU` (TS2430).
  */
-interface NavigatorWithGPU extends Navigator {
+interface NavigatorWithGPU {
   gpu?: {
     requestAdapter(): Promise<unknown | null>;
   };
@@ -154,7 +159,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
     await fs.ensureDir(this.modelsDir);
 
     // Check if model path exists
-    const modelPath = config.modelPath || path.join(this.modelsDir, 'llama-3.1-8b-q4_k_m.gguf');
+    const modelPath = config.modelPath || path.join(this.modelsDir, fallbackData.embeddedModels.llamaFile);
 
     if (!await fs.pathExists(modelPath)) {
       // Get available models for helpful error message
@@ -164,7 +169,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
         model: path.basename(modelPath),
         provider: 'local-llama',
         availableModels: availableModels.length > 0 ? availableModels : undefined,
-        downloadCommand: `wget -P ~/.codebuddy/models/ https://huggingface.co/lmstudio-community/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf`,
+        downloadCommand: `wget -P ~/.codebuddy/models/ ${fallbackData.embeddedModels.llamaDownload}`,
       });
     }
 
@@ -347,7 +352,7 @@ export class NodeLlamaCppProvider extends EventEmitter implements LocalLLMProvid
  * Usage:
  * ```typescript
  * const provider = new WebLLMProvider();
- * await provider.initialize({ model: 'Llama-3.1-8B-Instruct-q4f16_1-MLC' });
+ * await provider.initialize({ model: fallbackData.embeddedModels.webLlm });
  * const response = await provider.complete([{ role: 'user', content: 'Hello!' }]);
  * ```
  */
@@ -374,7 +379,7 @@ export class WebLLMProvider extends EventEmitter implements LocalLLMProvider {
         });
       }
 
-      const model = config.model || 'Llama-3.1-8B-Instruct-q4f16_1-MLC';
+      const model = config.model || fallbackData.embeddedModels.webLlm;
 
       this.engine = new webllm.MLCEngine() as ChatCompletionEngine;
 
@@ -468,14 +473,8 @@ export class WebLLMProvider extends EventEmitter implements LocalLLMProvider {
   }
 
   async getModels(): Promise<string[]> {
-    // WebLLM supported models
-    return [
-      'Llama-3.1-8B-Instruct-q4f16_1-MLC',
-      'Llama-3.1-70B-Instruct-q4f16_1-MLC',
-      'Mistral-7B-Instruct-v0.3-q4f16_1-MLC',
-      'Phi-3.5-mini-instruct-q4f16_1-MLC',
-      'Qwen2.5-7B-Instruct-q4f16_1-MLC',
-    ];
+    // WebLLM supported models (from validated local-model-policy.json)
+    return [...loadLocalModelCatalogue().webLlmModels];
   }
 
   dispose(): void {
@@ -529,7 +528,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     }
 
     // Check if model is available
-    const model = config.model || 'llama3.1';
+    const model = config.model || loadLocalModelCatalogue().ollamaLocalDefault;
     const models = await this.getModels();
 
     if (!models.includes(model)) {
@@ -547,7 +546,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
 
   async isAvailable(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.endpoint}/api/tags`, {
+      const response = await guardedModelFetch()(`${this.endpoint}/api/tags`, {
         method: 'GET',
         signal: AbortSignal.timeout(2000),
       });
@@ -558,7 +557,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
   }
 
   async pullModel(model: string): Promise<void> {
-    const response = await fetch(`${this.endpoint}/api/pull`, {
+    const response = await guardedModelFetch()(`${this.endpoint}/api/pull`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: model, stream: true }),
@@ -627,12 +626,12 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
     }
 
     const startTime = Date.now();
-    const model = options?.model || this.config?.model || 'llama3.1';
+    const model = options?.model || this.config?.model || loadLocalModelCatalogue().ollamaLocalDefault;
 
     // Use retry with exponential backoff for Ollama API calls
     const response = await retry(
       async () => {
-        const res = await fetch(`${this.endpoint}/api/chat`, {
+        const res = await guardedModelFetch()(`${this.endpoint}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -690,12 +689,12 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
       throw new Error('Local LLM provider not initialized. Call initialize() with a valid model path first.');
     }
 
-    const model = options?.model || this.config?.model || 'llama3.1';
+    const model = options?.model || this.config?.model || loadLocalModelCatalogue().ollamaLocalDefault;
 
     // Use retry with exponential backoff for stream initialization
     const response = await retry(
       async () => {
-        const res = await fetch(`${this.endpoint}/api/chat`, {
+        const res = await guardedModelFetch()(`${this.endpoint}/api/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -735,7 +734,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
       throw new UserFriendlyError({
         message: 'Ollama returned an empty response body',
         suggestion: 'Check if the Ollama server is running correctly with: ollama list',
-        docs: 'https://docs.codebuddy.dev/providers/ollama#troubleshooting',
+        docs: 'https://github.com/phuetz/code-buddy/blob/main/docs/troubleshooting.md',
         context: { endpoint: this.endpoint, model },
       });
     }
@@ -796,7 +795,7 @@ export class OllamaProvider extends EventEmitter implements LocalLLMProvider {
 
   async getModels(): Promise<string[]> {
     try {
-      const response = await fetch(`${this.endpoint}/api/tags`, {
+      const response = await guardedModelFetch()(`${this.endpoint}/api/tags`, {
         method: 'GET',
       });
 

@@ -1,3 +1,9 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+// Never rotate another worker's logs, even across simultaneous Vitest runs.
+let testData: string | undefined;
 const noop = (): void => {};
 const noopAsync = async (): Promise<void> => {};
 
@@ -66,7 +72,7 @@ export const app = {
   },
   disableHardwareAcceleration: noop,
   requestSingleInstanceLock: () => true,
-  getPath: (_name: string) => '/tmp/open-cowork-test',
+  getPath: (_name: string) => testData ??= mkdtempSync(join(tmpdir(), 'open-cowork-test-')),
   getVersion: () => '0.0.0-test',
   getName: () => 'open-cowork-test',
   getLocale: () => 'en',

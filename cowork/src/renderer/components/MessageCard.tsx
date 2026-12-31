@@ -1,6 +1,6 @@
 // MessageCard — top-level chat message renderer.
 // Delegates block rendering to ContentBlockView and its sub-components.
-import { useState, useCallback, memo, useMemo } from 'react';
+import { useState, memo, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Copy, Check, Clock, XCircle, Code2, Star, Pencil, RefreshCw, Target } from 'lucide-react';
 import type { Message, ContentBlock, ToolUseContent, ToolResultContent } from '../types';
@@ -10,6 +10,7 @@ import { ActivityGroupBlock } from './message/ActivityGroupBlock';
 import { detectArtifacts, type RenderableArtifact } from '../utils/artifact-detector';
 import { useAppStore } from '../store';
 import { ForkFromMessageButton } from './ForkFromMessageButton';
+import { assistantDisplayText } from '../utils/assistant-text';
 
 type TranslateFn = (key: string, opts?: Record<string, unknown>) => string;
 
@@ -55,12 +56,22 @@ export const MessageCard = memo(function MessageCard({
   const isTransparentStream = activityDisplayMode === 'transparent_stream';
   const rawContent = message.content as unknown;
   const contentBlocks = useMemo(
-    () => Array.isArray(rawContent)
+    () => (Array.isArray(rawContent)
       ? (rawContent as ContentBlock[])
-      : [{ type: 'text', text: String(rawContent ?? '') } as ContentBlock],
-    [rawContent]
+      : [{ type: 'text', text: String(rawContent ?? '') } as ContentBlock])
+      .filter(block => block && (block.type !== 'text' || typeof block.text === 'string')
+        && (block.type !== 'thinking' || typeof block.thinking === 'string'))
+      .map((block) => !isUser && block.type === 'text'
+        ? { ...block, text: assistantDisplayText(block.text) }
+        : block),
+    [rawContent, isUser]
   );
   const [copied, setCopied] = useState(false);
+  const showEmptyResponse = !isUser && !isStreaming && !contentBlocks.some((block) => {
+    if (block.type === 'text') return Boolean(block.text.trim());
+    if (block.type === 'thinking') return Boolean(block.thinking.trim());
+    return true;
+  });
 
   // Build a set of tool_result IDs that have a matching tool_use (for merging)
   const mergedResultIds = useMemo(() => {
@@ -139,20 +150,26 @@ export const MessageCard = memo(function MessageCard({
   const activeProjectId = useAppStore((s) => s.activeProjectId);
   const bookmarkedMessageIds = useAppStore((s) => s.bookmarkedMessageIds);
   const toggleBookmarkedMessage = useAppStore((s) => s.toggleBookmarkedMessage);
+  const [bookmarkFailed, setBookmarkFailed] = useState(false);
+  const bookmarkPending = useRef(false);
   const isBookmarked = bookmarkedMessageIds.has(message.id);
-  const handleToggleBookmark = useCallback(async () => {
-    if (!activeSessionId || !window.electronAPI?.bookmarks?.toggle) return;
-    const preview = getTextContent().slice(0, 500) || `${message.role} message`;
+  const handleToggleBookmark = async () => {
+    if (isStreaming || bookmarkPending.current || !activeSessionId || activeSessionId !== message.sessionId || !window.electronAPI?.bookmarks?.toggle) return;
+    const preview = getTextContent().slice(0, 500) ||
+      t(isUser ? 'bookmarks.userMessage' : message.role === 'system' ? 'bookmarks.systemMessage' : 'bookmarks.assistantMessage');
+    bookmarkPending.current = true;
     const result = await window.electronAPI.bookmarks.toggle({
       sessionId: activeSessionId,
       projectId: activeProjectId,
       messageId: message.id,
       preview,
       role: message.role,
-    });
-    toggleBookmarkedMessage(message.id, result.bookmarked);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, activeProjectId, message.id, message.role]);
+    }).catch(() => null);
+    bookmarkPending.current = false;
+    if (useAppStore.getState().activeSessionId !== activeSessionId) return;
+    setBookmarkFailed(!result || Boolean(result.error));
+    if (result && !result.error) toggleBookmarkedMessage(message.id, result.bookmarked);
+  };
 
   return (
     <div
@@ -169,24 +186,29 @@ export const MessageCard = memo(function MessageCard({
     >
       <div className="max-w-3xl mx-auto px-4 w-full flex justify-center">
         <div className="w-full">
+          {bookmarkFailed && (
+            <p role="alert" className="text-xs text-error">{t('bookmarks.writeFailed', 'Modification du favori impossible.')}</p>
+          )}
           {isUser ? (
             <div className="flex items-start gap-4 justify-end group">
               <div className="mt-1 flex gap-1 flex-shrink-0 flex-row">
-                <button
-                  onClick={handleToggleBookmark}
-                  className={`w-6 h-6 flex items-center justify-center rounded-md transition-all ${
-                    isBookmarked
-                      ? 'bg-warning/20 opacity-100'
-                      : 'bg-transparent hover:bg-surface-active opacity-0 group-hover:opacity-100'
-                  }`}
-                  title={isBookmarked ? t('bookmarks.remove') : t('bookmarks.add')}
-                >
-                  <Star
-                    className={`w-3 h-3 ${
-                      isBookmarked ? 'text-warning fill-warning' : 'text-text-muted'
+                {!isStreaming && (
+                  <button
+                    onClick={handleToggleBookmark}
+                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-all ${
+                      isBookmarked
+                        ? 'bg-warning/20 opacity-100'
+                        : 'bg-transparent hover:bg-surface-active opacity-0 group-hover:opacity-100'
                     }`}
-                  />
-                </button>
+                    title={isBookmarked ? t('bookmarks.remove') : t('bookmarks.add')}
+                  >
+                    <Star
+                      className={`w-3 h-3 ${
+                        isBookmarked ? 'text-warning fill-warning' : 'text-text-muted'
+                      }`}
+                    />
+                  </button>
+                )}
                 <button
                   onClick={handleCopy}
                   className="w-6 h-6 flex items-center justify-center rounded-md bg-transparent hover:bg-surface-active transition-all opacity-0 group-hover:opacity-100"
@@ -236,12 +258,8 @@ export const MessageCard = memo(function MessageCard({
                 {isSteer && (
                   <div className="mb-1 flex items-center justify-end gap-1 text-[11px] text-text-muted">
                     <span>
-                      {t(
-                        'messageCard.steerDelivered',
-                        message.metadata?.pendingIntent?.status === 'queued_fallback'
-                          ? 'Queued after steer fallback'
-                          : 'Steer delivered'
-                      )}
+                      {t(message.metadata?.pendingIntent?.status === 'queued_fallback'
+                        ? 'messageCard.steerQueued' : 'messageCard.steerDelivered')}
                     </span>
                     <Target className="w-3 h-3" />
                   </div>
@@ -268,26 +286,28 @@ export const MessageCard = memo(function MessageCard({
           ) : (
             <div className="flex items-start gap-4 group/assistant relative">
               <div className="w-8 h-8 flex-shrink-0 rounded-full flex items-center justify-center bg-accent/10 border border-accent/20 mt-1">
-                <img src="icon.png" alt="AI" className="w-4 h-4 object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
+                <img src="./logo.png" alt="AI" className="w-4 h-4 object-contain" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
                 <Code2 className="w-4 h-4 text-accent absolute" />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="absolute -left-10 top-1 flex flex-col gap-1">
-                  <button
-                    onClick={handleToggleBookmark}
-                    className={`w-6 h-6 flex items-center justify-center rounded-md transition-all ${
-                      isBookmarked
-                        ? 'bg-warning/20 opacity-100'
-                        : 'bg-transparent hover:bg-surface-active opacity-0 group-hover/assistant:opacity-100'
-                    }`}
-                    title={isBookmarked ? t('bookmarks.remove') : t('bookmarks.add')}
-                  >
-                    <Star
-                      className={`w-3 h-3 ${
-                        isBookmarked ? 'text-warning fill-warning' : 'text-text-muted'
+                  {!isStreaming && (
+                    <button
+                      onClick={handleToggleBookmark}
+                      className={`w-6 h-6 flex items-center justify-center rounded-md transition-all ${
+                        isBookmarked
+                          ? 'bg-warning/20 opacity-100'
+                          : 'bg-transparent hover:bg-surface-active opacity-0 group-hover/assistant:opacity-100'
                       }`}
-                    />
-                  </button>
+                      title={isBookmarked ? t('bookmarks.remove') : t('bookmarks.add')}
+                    >
+                      <Star
+                        className={`w-3 h-3 ${
+                          isBookmarked ? 'text-warning fill-warning' : 'text-text-muted'
+                        }`}
+                      />
+                    </button>
+                  )}
                   {!isStreaming && (
                     <button
                       onClick={handleCopy}
@@ -319,7 +339,12 @@ export const MessageCard = memo(function MessageCard({
                     />
                   ) : null}
                 </div>
-                {visibleBlocks.map((block, index) => (
+                {showEmptyResponse && (
+                  <p role="alert" className="text-text-secondary">
+                    {t('messageCard.emptyResponse', 'The model returned an empty response. Retry or check the provider settings.')}
+                  </p>
+                )}
+                {!showEmptyResponse && visibleBlocks.map((block, index) => (
                   <ContentBlockView
                     key={'id' in block ? (block as { id: string }).id : `block-${block.type}-${index}`}
                     block={block}
@@ -329,6 +354,14 @@ export const MessageCard = memo(function MessageCard({
                     message={message}
                   />
                 ))}
+                {message.metadata?.interruption && (
+                  <p
+                    className="text-xs italic text-text-muted"
+                    data-testid={`message-interrupted-${message.id}`}
+                  >
+                    {t('messageCard.interrupted', 'Response stopped. The text above is what was received.')}
+                  </p>
+                )}
                 {activityBlocks.length > 0 && (
                   <ActivityGroupBlock
                     blocks={activityBlocks}

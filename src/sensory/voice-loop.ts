@@ -1,3 +1,6 @@
+import { guardedModelFetch, isLocalOnly, keyForAddress, assertAddressAllowed } from '../providers/address-key.js';
+import { fallbackData } from '../config/model-fallbacks.js';
+import { observeBenchPlayback, isBenchMonitor } from './voice-playback-observer.js';
 /**
  * Voice loop — closes the perception→cognition→action loop into speech. Given a
  * transcript of what the robot HEARD (the `onHeard` hook of `speech-reaction.ts`),
@@ -17,6 +20,8 @@
  * @module sensory/voice-loop
  */
 
+import { registerVoicePlayback } from './voice-playback-duck.js';
+import { traceVoiceLatency } from './voice-latency.js';
 import { getOllamaBaseUrl, getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 import { spawn } from 'child_process';
 import { createHash } from 'crypto';
@@ -26,7 +31,8 @@ import { homedir, tmpdir } from 'os';
 import { join } from 'path';
 import { logger } from '../utils/logger.js';
 import { CHATGPT_OAUTH_SENTINEL, CHATGPT_RESPONSES_BASE_URL } from '../codebuddy/client.js';
-import { isChatGptSubscriptionModel } from '../providers/chatgpt-models.js';
+import { isChatGptSubscriptionModel } from '../providers/chatgpt-subscription-model.js';
+import { hasCodexProfileCredentials } from '../providers/codex-auth-file.js';
 import { getAvatarEventBus } from '../avatar/avatar-event-bus.js';
 import {
   createAvatarTurnId,
@@ -61,7 +67,7 @@ import { matchVoiceInteraction, VOICE_INTERACTION_PREWARM_PHRASES } from './voic
 import { clockCompanionReply, voiceClockPromptBlock } from './voice-clock.js';
 import {
   DEFAULT_SENTENCE_CAP,
-  safeCommitLength,
+  SpokenReplyBuffer,
   streamToSpeech,
 } from './voice-stream.js';
 import type { TtsCache } from './tts-cache.js';
@@ -84,6 +90,8 @@ export type { TwoSpeedTtsRouteHint } from '../voice/two-speed-voice.js';
 import { resolveVoiceboxConfig } from '../voice/voicebox-tts.js';
 import type { PermissionMode } from '../security/permission-modes.js';
 import { createResponseDecider, type ResponseDecider, type ResponseDecision } from './respond-decider.js';
+import { registerVoiceModelResolver } from './voice-model-port.js';
+import { registerVoiceSayNow } from './voice-say-port.js';
 import {
   applyLimitsContract,
   avoidOpenersGuidance,
@@ -202,6 +210,9 @@ export interface VoiceStepOptions {
   spokenPrefix?: string;
   /** Raw-free internal phase telemetry for the end-to-end spoken-turn clock. */
   onReplyTimingPhase?: (phase: VoiceReplyTimingPhase) => void;
+  /** Only a measured sample at the output boundary may call this; never player spawn/write. */
+  onPlaybackClock?: (clock: { playedFrames: number; sampleRate: number; atMs: number; boundary: 'software_loopback' | 'device' }) => void;
+  onPlaybackObserved?: (boundary: 'software_loopback' | 'device') => void;
   /** Raw-free pilot telemetry. Never carries the transcript or generated candidate. */
   onSpokenPrefixTelemetry?: (cause: SpokenPrefixTelemetryCause) => void;
   /** Register a non-blocking semantic correction for playback after the initial answer. */
@@ -221,6 +232,8 @@ export interface VoiceStepOptions {
 }
 
 export interface VoiceShortFirstConfig {
+  /** An ACT turn must never execute twice after a downstream playback failure. */
+  noAgentReplay?: boolean;
   /** Total number of spoken answer sentences, including the first useful sentence. */
   maxSentences: number;
 }
@@ -817,7 +830,6 @@ function resolveDefaultPiperVoiceModel(): string | undefined {
   if (configured?.trim()) return configured.trim();
 
   const roots = [
-    join(homedir(), 'DEV', 'ai-stack', 'voice'),
     join(homedir(), 'ai-stack', 'voice'),
     join(homedir(), '.codebuddy', 'voice'),
   ];
@@ -1145,7 +1157,7 @@ export interface VoiceModelResolverDeps {
   history?: ConversationTurn[];
   /** Summaries/utility calls stay on the fast lane even if their transcript looks factual. */
   forceFastLane?: boolean;
-  /** Test seam: whether ChatGPT/Codex OAuth creds exist (default: checks ~/.codebuddy/codex-auth.json). */
+  /** Test seam for the selected profile's ChatGPT/Codex OAuth credentials. */
   hasCodexOAuth?: () => boolean;
   selectFastestModel?: (
     heard: string,
@@ -1192,7 +1204,7 @@ function refreshVoiceRoute(
       if (!selected) return null;
       const route: VoiceModelRoute = {
         model: selected.model,
-        apiKey: selected.apiKey ?? fallback.apiKey,
+        apiKey: selected.apiKey ?? keyForAddress(selected.baseURL ?? fallback.baseURL, { env: deps.env }) ?? 'local',
         baseURL: selected.baseURL ?? fallback.baseURL,
         reason: selected.reason,
       };
@@ -1223,7 +1235,7 @@ function refreshVoiceRoute(
  */
 export function codexOAuthVoiceRoute(
   model: string,
-  hasOAuth: () => boolean = () => existsSync(join(homedir(), '.codebuddy', 'codex-auth.json')),
+  hasOAuth: () => boolean = hasCodexProfileCredentials,
 ): { apiKey: string; baseURL: string } | null {
   if (!isChatGptSubscriptionModel(model)) return null;
   if (!hasOAuth()) return null;
@@ -1248,11 +1260,11 @@ export async function resolveVoiceModel(
 ): Promise<VoiceModelRoute> {
   const env = deps.env ?? process.env;
   const now = deps.now ?? (() => Date.now());
-  const apiKey = env.OLLAMA_API_KEY || 'ollama';
   const baseURL =
     env.CODEBUDDY_SENSORY_SPEAK_BASE_URL ||
     env.CODEBUDDY_VISION_BASE_URL ||
     getOllamaV1BaseUrl(env);
+  const apiKey = keyForAddress(baseURL, { env }) || 'local';
   const fastOverride = env.CODEBUDDY_SENSORY_SPEAK_MODEL;
   const factOverride = env.CODEBUDDY_SENSORY_SPEAK_FACT_MODEL?.trim();
   const useFactLane =
@@ -1267,6 +1279,7 @@ export async function resolveVoiceModel(
       ? codexOAuthVoiceRoute(override, deps.hasCodexOAuth)
       : codexOAuthVoiceRoute(override);
     if (oauth) {
+      assertAddressAllowed('chatgpt', oauth.baseURL, 'voice', env);
       return {
         model: override,
         apiKey: oauth.apiKey,
@@ -1276,6 +1289,7 @@ export async function resolveVoiceModel(
           : 'pinned via ChatGPT OAuth (CODEBUDDY_SENSORY_SPEAK_MODEL)',
       };
     }
+    assertAddressAllowed(undefined, baseURL, 'voice', env);
     return {
       model: override,
       apiKey,
@@ -1286,7 +1300,7 @@ export async function resolveVoiceModel(
     };
   }
 
-  const localOnly = env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true';
+  const localOnly = isLocalOnly(env) || isLocalOnly() || env.CODEBUDDY_SENSORY_SPEAK_LOCAL_ONLY === 'true';
   if (!deps.forceFastLane) {
     try {
       const resolveCompanionModelRoute =
@@ -1336,9 +1350,9 @@ export async function resolveVoiceModel(
 
   // Fallback: the documented default (may be silent if not pulled — readiness warns). Note we do
   // NOT reuse `override` here: reaching this point means override was empty or 'auto' (a real pin
-  // already returned at the top), and `'auto' || 'llama3.2'` would wrongly yield the literal model
+  // already returned at the top), and `'auto' || <default>` would wrongly yield the literal model
   // name 'auto' → the LLM endpoint 404s and the robot stays silent.
-  return { model: 'llama3.2', apiKey, baseURL, reason: 'fallback default' };
+  return { model: fallbackData.roleModels.voice, apiKey, baseURL, reason: 'fallback default' };
 }
 
 // Deliberately substantive: when a reviewed companion profile is active, boot
@@ -1429,7 +1443,7 @@ export async function prewarmVoiceModel(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await (options.fetchFn ?? fetch)(endpoint, {
+    const response = await guardedModelFetch(options.fetchFn)(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -1732,7 +1746,10 @@ export async function buildSpokenPromptAugmentation(
     // Safety first: an acute-distress / self-harm signal in what he just said takes priority over
     // every other tone/continuity instruction for this turn (see crisis-safety.ts). Empty otherwise.
     crisisGuidanceFor(heard),
-    prepareConversationTurn(heard, history, { includeRecentDialogue }).systemGuidance,
+    prepareConversationTurn(heard, history, {
+      includeRecentDialogue,
+      maxTokens: voiceMaxTokens(heard, history, env),
+    }).systemGuidance,
     delivery ? voiceDeliveryGuidance(delivery) : '',
     emotionGuidance(emotion),
     limitsContractGuidance(env),
@@ -2017,10 +2034,10 @@ export async function defaultReply(
         signal: replyOpts?.signal,
         maxTokens: voiceMaxTokens(heard, history),
       });
-      reply = turnResult.text.trim();
+      reply = (turnResult.spokenText ?? turnResult.text).trim();
       if (futureCommitmentsEnabled(process.env)) replyOpts?.onCommitmentsGuarded?.();
     } else {
-      const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
+      const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
       const resp = await client.chat(
         [
           { role: 'system', content: systemPrompt },
@@ -2083,7 +2100,7 @@ export async function defaultSpokenPrefix(
     const { CodeBuddyClient, route } = prepared;
     replyOpts?.onProviderResolved?.(route);
     reportReplyTimingPhase(replyOpts, 'prefix_prompt_ready');
-    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
+    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
     const response = await client.chat(
       [
         { role: 'system', content: `${prepared.systemPrompt}\n\n${SPOKEN_PREFIX_SYSTEM_APPEND}` },
@@ -2168,10 +2185,11 @@ export async function* streamCompanionReply(
     cognitiveLease = prepared.cognitiveLease;
     replyOpts?.onProviderResolved?.(route);
     logger.debug(`[voice] stream reply model: ${route.model} — ${route.reason}`);
-    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL);
-    let continuation = '';
-    let continuationYielded = 0;
-    let continuationEmitted = false;
+    const client = new CodeBuddyClient(route.apiKey, route.model, route.baseURL, { enableFallbacks: false });
+    // Keep the unfinished sentence upstream of the safety guard, memory and TTS:
+    // a provider length stop must never release an orphaned sentence opening.
+    const spokenBuffer = new SpokenReplyBuffer(Boolean(acknowledgement || replyOpts?.spokenPrefix));
+    let finishReason: string | null | undefined;
     let providerDeltaSeen = false;
     for await (const chunk of client.chatStream(
       [
@@ -2188,6 +2206,7 @@ export async function* streamCompanionReply(
       }
     )) {
       if (replyOpts?.signal?.aborted) break;
+      finishReason = chunk?.choices?.[0]?.finish_reason ?? finishReason;
       const delta = chunk?.choices?.[0]?.delta?.content;
       if (typeof delta === 'string' && delta.length > 0) {
         if (!providerDeltaSeen) {
@@ -2199,20 +2218,10 @@ export async function* streamCompanionReply(
               : 'provider_first_delta',
           );
         }
-        if (!acknowledgement) {
-          full += delta;
-          yield delta;
-          continue;
-        }
-
-        // The acknowledgement is already being spoken. Forward every safe token so the
-        // downstream assembler starts Pocket early, while allowing the complete discourse
-        // plan instead of truncating every substantive reply after one sentence.
-        continuation += delta;
-        const safeLength = safeCommitLength(continuation);
-        if (safeLength > continuationYielded) {
-          yield continuation.slice(continuationYielded, safeLength);
-          continuationYielded = safeLength;
+        const ready = spokenBuffer.push(delta);
+        if (ready) {
+          full += ready;
+          yield ready;
         }
       }
     }
@@ -2222,17 +2231,14 @@ export async function* streamCompanionReply(
         replyOpts?.spokenPrefix ? 'continuation_generation_complete' : 'generation_complete',
       );
     }
-    if (acknowledgement && !continuationEmitted) {
-      const tail = continuation.trim();
+    if (!replyOpts?.signal?.aborted) {
+      const tail = spokenBuffer.finish(finishReason === 'length');
       if (tail) {
         full += tail;
-        continuationEmitted = true;
-        if (continuationYielded < continuation.length) {
-          yield continuation.slice(continuationYielded);
-        }
+        yield tail;
       }
     }
-    if (!replyOpts?.signal?.aborted && (full.trim() || continuation.trim())) {
+    if (!replyOpts?.signal?.aborted && full.trim()) {
       cognitiveLease?.commit();
       cognitiveLeaseSettled = true;
     } else {
@@ -2291,6 +2297,12 @@ function makeDefaultSynth(
   rootDir?: string,
   engine: LocalTtsEngine = resolveTtsEngine(),
 ): SynthFn {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+    return async (text, opts = {}) => {
+      const { renderSpeechFile } = await import('../voice/speech-service.js');
+      return (await renderSpeechFile(prepareSpeech(text) ?? '', { voice, signal: opts.signal })).outputPath;
+    };
+  }
   const resolvedVoice = voice || resolveDefaultPiperVoiceModel();
   // Cache identity covers every acoustic input. `TtsCache` hashes this string,
   // so even a long Voicebox instruction never appears in the cache filename.
@@ -2452,13 +2464,15 @@ function makeDefaultSynth(
     if (engine !== 'kyutai') {
       try {
         const { getVoiceLibrary } = await import('./elevenlabs-library.js');
-        const paid = getVoiceLibrary().copyForPlayback(text);
+        const paid = getVoiceLibrary().copyForPlayback(text, undefined, paidLibraryIdentity(cacheVoice));
         if (paid) {
           logger.info('[voice] paid ElevenLabs library hit');
           return paid;
         }
-      } catch {
-        /* best-effort: an unavailable library must never delay or break speaking */
+      } catch (err) {
+        // Best-effort: an unavailable library must never delay or break speaking.
+        // Logged, because a silent throw here once hid that the library was skipped.
+        logger.debug(`[voice] paid library skipped: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
 
@@ -2494,7 +2508,21 @@ interface VoiceAudioPlayer {
 }
 
 async function resolveVoiceAudioPlayer(): Promise<VoiceAudioPlayer | null> {
+  const hostBench = process.env.CODEBUDDY_VOICE_HOST_BENCH === 'true';
+  const sink = process.env.PULSE_SINK ?? '';
+  if (hostBench && (!isBenchMonitor(`${sink}.monitor`)
+    || process.env.CODEBUDDY_VOICE_MONITOR_SOURCE !== `${sink}.monitor`)) return null;
   const candidates: VoiceAudioPlayer[] = [
+    ...(hostBench ? [{
+      cmd: 'pw-play',
+      // '-' désigne du PCM brut pour pw-play ; /dev/stdin fait décoder l'en-tête WAV.
+      stdinArgs: ['--target', sink, '--properties', 'node.dont-fallback=true node.dont-reconnect=true node.dont-move=true', '/dev/stdin'],
+      fileArgs: (file: string) => ['--target', sink, '--properties', 'node.dont-fallback=true node.dont-reconnect=true node.dont-move=true', file],
+    }] : []),
+    ...((process.env.CODEBUDDY_VOICE_BARGE_STAGED === 'true' || process.env.CODEBUDDY_VOICE_HOST_BENCH === 'true') ? [{
+      cmd: 'paplay', stdinArgs: ['--playback', '--file-format=wav', ...(hostBench ? [`--device=${sink}`] : [])],
+      fileArgs: (file: string) => [...(hostBench ? [`--device=${sink}`] : []), file],
+    }] : []),
     {
       cmd: 'aplay',
       stdinArgs: ['-q', '--buffer-time=300000', '-'],
@@ -2506,6 +2534,7 @@ async function resolveVoiceAudioPlayer(): Promise<VoiceAudioPlayer | null> {
       fileArgs: (file) => ['-nodisp', '-autoexit', '-loglevel', 'quiet', file],
     },
   ];
+  if (process.env.CODEBUDDY_VOICE_HOST_BENCH === 'true') candidates.splice(1);
   for (const candidate of candidates) {
     if (await commandExists(candidate.cmd)) return candidate;
   }
@@ -2534,6 +2563,23 @@ function waitForPlayerDrain(
 }
 
 /**
+ * Identity for a paid-library lookup, or `undefined` for "any rendition".
+ *
+ * Only a real ElevenLabs cache voice (`elevenlabs:<id>:model=…`) asks for a
+ * precise voice and model: the library reads both out of that string, which is
+ * exactly what was sent to the API (a model that does not take a language has
+ * none in it). A local engine (Pocket, Piper, Voicebox) or the
+ * `elevenlabs:missing` placeholder asks for no paid voice, so it keeps the
+ * historical behaviour: the first rendition of the phrase. Kept local and pure
+ * so test doubles of the library module need no extra export.
+ */
+function paidLibraryIdentity(cacheVoice: string): { voice: string } | undefined {
+  const lower = cacheVoice.trim().toLowerCase();
+  if (!lower.startsWith('elevenlabs:') || lower.startsWith('elevenlabs:missing:')) return undefined;
+  return { voice: cacheVoice };
+}
+
+/**
  * Already-paid audio for an ElevenLabs sentence: the permanent library first
  * (6 400+ phrases synthesized once in Lisa's real voice), then the TTS cache.
  * Returns a throwaway WAV copy the caller plays and unlinks, or null to open
@@ -2546,13 +2592,13 @@ async function lookupPaidElevenLabsWav(
 ): Promise<string | null> {
   try {
     const { getVoiceLibrary } = await import('./elevenlabs-library.js');
-    const paid = getVoiceLibrary().copyForPlayback(text);
+    const paid = getVoiceLibrary().copyForPlayback(text, undefined, paidLibraryIdentity(cacheVoice));
     if (paid) {
       logger.info('[voice] paid ElevenLabs library hit (stream path)');
       return paid;
     }
-  } catch {
-    /* best-effort */
+  } catch (err) {
+    logger.debug(`[voice] paid library skipped (stream path): ${err instanceof Error ? err.message : String(err)}`);
   }
   if (process.env.CODEBUDDY_TTS_CACHE === 'false') return null;
   try {
@@ -2622,6 +2668,7 @@ function makeDefaultStreamSpeak(
   playerPromise: Promise<VoiceAudioPlayer | null> = resolveVoiceAudioPlayer(),
   engine: LocalTtsEngine = resolveTtsEngine(),
 ): StreamSpeakFn | undefined {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') return undefined;
   const streamEnabled = engine === 'voicebox'
     ? process.env.CODEBUDDY_VOICEBOX_AUDIO_STREAM !== 'false'
     : engine === 'elevenlabs'
@@ -2828,7 +2875,13 @@ function makeDefaultStreamSpeak(
           })());
     if (!stream || signal?.aborted) return false;
 
+    const stopObserver = observeBenchPlayback(opts);
     const child = spawn(player.cmd, player.stdinArgs, { stdio: ['pipe', 'ignore', 'ignore'] });
+    const unregisterPlayback = registerVoicePlayback(child.pid);
+    child.once('close', stopObserver);
+    child.once('error', stopObserver);
+    child.once('close', unregisterPlayback);
+    child.once('error', unregisterPlayback);
     const stdin = child.stdin;
     if (!stdin) {
       try {
@@ -3011,6 +3064,9 @@ function makeDefaultStreamSpeak(
     // unhandled process error while the fetch body is still arriving.
     stdin.on('error', () => undefined);
 
+    const idleTimeoutMs = Number(process.env.CODEBUDDY_VOICE_STREAM_IDLE_TIMEOUT_MS) || DEFAULT_VOICE_STREAM_IDLE_TIMEOUT_MS;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    let idleExpired = false;
     const timeoutMs = Number(process.env.CODEBUDDY_VOICE_PLAY_TIMEOUT_MS) || 60_000;
     const killTimer = setTimeout(() => {
       logger.warn(
@@ -3039,7 +3095,18 @@ function makeDefaultStreamSpeak(
 
     try {
       while (!signal?.aborted && !settled) {
+        idleTimer = setTimeout(() => {
+          idleExpired = true;
+          void reader.cancel().catch(() => undefined);
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            /* already stopped */
+          }
+        }, idleTimeoutMs);
         const { done, value } = await reader.read();
+        clearTimeout(idleTimer);
+        idleTimer = undefined;
         if (done) break;
         const accepted = writeGainParts(gain.push(value));
         scheduleHeadRelease();
@@ -3054,7 +3121,7 @@ function makeDefaultStreamSpeak(
       if (!flushJitterBuffer()) await waitForPlayerDrain(child, stdin, signal);
       if (!stdin.destroyed) stdin.end();
       await closed;
-      return firstAudio && closedOk && !signal?.aborted;
+      return firstAudio && closedOk && !signal?.aborted && !idleExpired;
     } catch (err) {
       if (!signal?.aborted) {
         logger.debug(
@@ -3069,6 +3136,7 @@ function makeDefaultStreamSpeak(
       return false;
     } finally {
       clearTimeout(killTimer);
+      if (idleTimer) clearTimeout(idleTimer);
       if (headReleaseTimer) clearTimeout(headReleaseTimer);
       if (jitterReleaseTimer) clearTimeout(jitterReleaseTimer);
       signal?.removeEventListener('abort', onAbort);
@@ -3081,6 +3149,8 @@ function makeDefaultStreamSpeak(
   };
   return engine === 'elevenlabs' ? Object.assign(speak, { prefetch }) : speak;
 }
+
+export const DEFAULT_VOICE_STREAM_IDLE_TIMEOUT_MS = 5_000;
 
 const ESTIMATED_TTS_WORD_MS = 400;
 
@@ -3105,6 +3175,7 @@ function makeRoutedSynth(
   engine: LocalTtsEngine = resolveTtsEngine(),
   env: NodeJS.ProcessEnv = process.env,
 ): SynthFn {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') return makeDefaultSynth(voice, rootDir, engine);
   const established = makeDefaultSynth(voice, rootDir, engine);
   if (!twoSpeedTtsEnabled(env) && engine !== 'kyutai') return established;
   const local = engine === 'kyutai' ? established : makeDefaultSynth(voice, rootDir, 'kyutai');
@@ -3126,6 +3197,7 @@ function makeRoutedStreamSpeak(
   engine: LocalTtsEngine = resolveTtsEngine(),
   env: NodeJS.ProcessEnv = process.env,
 ): StreamSpeakFn | undefined {
+  if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') return undefined;
   const established = makeDefaultStreamSpeak(playerPromise, engine);
   if (!twoSpeedTtsEnabled(env) && engine !== 'kyutai') return established;
   const local = engine === 'kyutai'
@@ -3216,7 +3288,9 @@ async function defaultPlay(
   // recovers.
   const playTimeoutMs = Number(process.env.CODEBUDDY_VOICE_PLAY_TIMEOUT_MS) || 60_000;
   return new Promise<boolean>((resolve) => {
+    const stopObserver = observeBenchPlayback(opts);
     const child = spawn(player.cmd, player.fileArgs(wav), { stdio: 'ignore' });
+    const unregisterPlayback = registerVoicePlayback(child.pid);
     let settled = false;
     // `played`: the player ran to completion (exit 0), or was cut by a barge-in
     // after it started — the listener heard part of it. A spawn error, a
@@ -3224,6 +3298,8 @@ async function defaultPlay(
     const finish = (played: boolean): void => {
       if (settled) return;
       settled = true;
+      unregisterPlayback();
+      stopObserver();
       clearTimeout(killTimer);
       signal?.removeEventListener('abort', onAbort);
       if (!played) logger.warn(`[voice] player ${player.cmd} did not play the line`);
@@ -3345,7 +3421,7 @@ export async function sayNow(
   ) {
     try {
       const { sendTelegramVoice } = await import('./alert.js');
-      await sendTelegramVoice(t);
+      await sendTelegramVoice(text);
     } catch (err) {
       logger.warn(
         `[voice] sayNow (telegram) failed: ${err instanceof Error ? err.message : String(err)}`
@@ -3460,7 +3536,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
 
   // Resolve any persona-specific fallback voice per reply. Shared by the streaming and
   // blocking paths so synthesis selection has one source of truth.
-  const resolveSynth = async (engine: LocalTtsEngine): Promise<SynthFn> => {
+  const resolveSynth = async (engine: LocalTtsEngine, turnId: string): Promise<SynthFn> => {
     let voice = options.voice;
     if (!options.synth && !voice) {
       try {
@@ -3470,8 +3546,21 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         /* keep env default */
       }
     }
-    const baseSynth = options.synth ?? makeRoutedSynth(voice, options.rootDir, engine, env);
-    if (twoSpeedTtsEnabled(env) && !options.synth) return baseSynth;
+    const synth = options.synth ?? makeRoutedSynth(voice, options.rootDir, engine, env);
+    const baseSynth: SynthFn = env.CODEBUDDY_VOICE_LATENCY === 'true'
+      ? async (text, opts) => {
+          traceVoiceLatency('tts_start', { turnId }, env);
+          let ok = false;
+          try {
+            const wav = await synth(text, opts);
+            ok = Boolean(wav);
+            return wav;
+          } finally {
+            traceVoiceLatency('tts_end', { turnId, ok }, env);
+          }
+        }
+      : synth;
+    if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true' || (twoSpeedTtsEnabled(env) && !options.synth)) return baseSynth;
     return cacheShortSegments(
       baseSynth,
       shortSegmentVoiceIdentity(voice, env, engine),
@@ -3490,6 +3579,8 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
   const handler = async (heard: string, context?: VoiceTurnContext): Promise<void> => {
     const controller = new AbortController();
     const voiceTurnId = context?.turnId ?? createAvatarTurnId();
+    traceVoiceLatency('text_ready', { turnId: voiceTurnId }, env);
+    traceVoiceLatency('reply_start', { turnId: voiceTurnId }, env);
     const interruption = pendingInterruption;
     pendingInterruption = undefined;
     activeAborts.set(voiceTurnId, controller);
@@ -3566,15 +3657,19 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
       const elapsed = Date.now() - startedAt;
       switch (phase) {
         case 'prompt_ready':
+          if (promptReadyMs === undefined) traceVoiceLatency('llm_prompt_ready', { turnId: voiceTurnId }, env);
           promptReadyMs ??= elapsed;
           break;
         case 'provider_first_delta':
+          if (providerFirstDeltaMs === undefined) traceVoiceLatency('llm_first_delta', { turnId: voiceTurnId });
           providerFirstDeltaMs ??= elapsed;
           break;
         case 'generation_complete':
+          if (generationCompleteMs === undefined) traceVoiceLatency('llm_generation_complete', { turnId: voiceTurnId }, env);
           generationCompleteMs ??= elapsed;
           break;
         case 'semantic_review_complete':
+          if (semanticReviewCompleteMs === undefined) traceVoiceLatency('llm_review_complete', { turnId: voiceTurnId }, env);
           semanticReviewCompleteMs ??= elapsed;
           break;
         case 'prefix_prompt_ready':
@@ -3611,6 +3706,8 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
     );
     const emitAvatarEvent = (input: AvatarEventInput): void => {
       if (!avatarEnabled) return;
+      if ((env.CODEBUDDY_VOICE_BARGE_STAGED === 'true' || env.CODEBUDDY_VOICE_LOCAL_PRESENCE === 'true') && signal.aborted
+        && input.type !== 'avatar.speech.interrupted' && input.type !== 'avatar.audio.ended') return;
       try {
         const event = getAvatarEventBus().publish(input);
         options.onAvatarEvent?.(event);
@@ -3620,6 +3717,14 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         );
       }
     };
+    let immediateAvatarInterrupt = false;
+    const onImmediateInterrupt = (): void => {
+      immediateAvatarInterrupt = true;
+      emitAvatarEvent({ type: 'avatar.speech.interrupted', turnId: avatarTurnId, reason: 'barge_in', purge: true });
+    };
+    if (env.CODEBUDDY_VOICE_BARGE_STAGED === 'true' || env.CODEBUDDY_VOICE_LOCAL_PRESENCE === 'true') {
+      signal.addEventListener('abort', onImmediateInterrupt, { once: true });
+    }
     const createAvatarAudioPublisher = (source: 'live' | 'buffered') => {
       // Decide once, before the first WAV byte. Enabling halfway through a live
       // stream would give a newly connected renderer PCM without its RIFF header.
@@ -3682,22 +3787,28 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         publisher.end('failed');
       }
     };
+    let pendingAvatarPrepared: AvatarEventInput | undefined;
     const prepareAvatarSpeech = (text: string): void => {
       const content = text.trim();
       if (!content) return;
       avatarFinalText = content;
       if (avatarPrepared) return;
       avatarPrepared = true;
-      emitAvatarEvent({
+      const prepared: AvatarEventInput = {
         type: 'avatar.speech.prepared',
         turnId: avatarTurnId,
         text: content,
         cue: avatarCue,
         prosody: planAvatarSpeechProsody(content, avatarCue),
-      });
+      };
+      if (env.CODEBUDDY_VOICE_LOCAL_PRESENCE === 'true') pendingAvatarPrepared = prepared;
+      else emitAvatarEvent(prepared);
     };
+    const pendingAvatarSegments: string[] = [];
+    const clockedPresence = env.CODEBUDDY_VOICE_LOCAL_PRESENCE === 'true';
     const emitAvatarSegment = (text: string): void => {
       if (avatarPrepared || !text) return;
+      if (clockedPresence) { pendingAvatarSegments.push(text); return; }
       emitAvatarEvent({
         type: 'avatar.speech.segment',
         turnId: avatarTurnId,
@@ -3706,7 +3817,8 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         prosody: planAvatarSpeechProsody(text, avatarCue),
       });
     };
-    const markAvatarSpeechStarted = (): void => {
+    const markAvatarSpeechStarted = (observed = false): void => {
+      if (clockedPresence && !observed) return;
       if (avatarSpeechStarted) return;
       avatarSpeechStarted = true;
       avatarSpeechStartedAt = Date.now();
@@ -3714,6 +3826,18 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         ...(firstAudioMs !== undefined ? { firstAudioMs } : {}),
       });
       emitAvatarEvent({ type: 'avatar.speech.started', turnId: avatarTurnId });
+    };
+    const onPlayedClock: NonNullable<VoiceStepOptions['onPlaybackClock']> = clock => {
+      if (!clockedPresence || signal.aborted || !Number.isFinite(clock.atMs)
+        || !Number.isInteger(clock.playedFrames) || clock.playedFrames < 1 || clock.sampleRate <= 0) return;
+      if (pendingAvatarPrepared) { emitAvatarEvent(pendingAvatarPrepared); pendingAvatarPrepared = undefined; }
+      for (const text of pendingAvatarSegments.splice(0)) {
+        emitAvatarEvent({ type: 'avatar.speech.segment', turnId: avatarTurnId, text,
+          cue: avatarCue, prosody: planAvatarSpeechProsody(text, avatarCue) });
+      }
+      markAvatarSpeechStarted(true);
+      emitAvatarEvent({ type: 'avatar.audio.clock', turnId: avatarTurnId, ...clock });
+      traceVoiceLatency('played_clock', { turnId: voiceTurnId, boundary: clock.boundary, atMs: clock.atMs });
     };
     emitAvatarEvent({
       type: 'avatar.turn.started',
@@ -3760,6 +3884,10 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
     const streamedWavMetadata = new Map<string, { isContent: boolean; text: string }>();
     const timedPlay: PlayFn = async (wav, opts) => {
       const metadata = streamedWavMetadata.get(wav);
+      const isContent = metadata?.isContent !== false;
+      traceVoiceLatency('tts_segment_ready', { turnId: voiceTurnId, isContent });
+      traceVoiceLatency('playback_requested', { turnId: voiceTurnId, isContent });
+      let observed = false;
       if (metadata) noteSpokenText(metadata.text);
       if (firstAudioMs === undefined) firstAudioMs = Date.now() - startedAt;
       signalResponseAudioStart();
@@ -3776,8 +3904,16 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
           ...(opts ?? {}),
           delivery,
           alreadyNormalized: options.synth === undefined,
+          ...(clockedPresence ? { onPlaybackClock: onPlayedClock } : {}),
+          onPlaybackObserved: (boundary) => {
+            if (observed) return;
+            observed = true;
+            traceVoiceLatency('playback_observed', { turnId: voiceTurnId, boundary, isContent });
+            opts?.onPlaybackObserved?.(boundary);
+          },
         });
       } finally {
+        if (observed) traceVoiceLatency('playback_end', { turnId: voiceTurnId });
         streamedWavMetadata.delete(wav);
       }
     };
@@ -3790,14 +3926,21 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
             const publisher = createAvatarAudioPublisher('live');
             let streamed = false;
             try {
+              traceVoiceLatency('tts_stream_start', { turnId: voiceTurnId }, env);
               streamed = await nativeStreamSpeak(text, {
                 ...opts,
                 delivery,
+                ...(clockedPresence ? { onPlaybackClock: onPlayedClock } : {}),
+                onPlaybackObserved: (boundary) => {
+                  traceVoiceLatency('playback_observed', { turnId: voiceTurnId, boundary, isContent: !isBackchannel });
+                  opts.onPlaybackObserved?.(boundary);
+                },
                 onAudioChunk: (chunk) => {
                   publisher.push(chunk);
                   opts.onAudioChunk?.(chunk);
                 },
                 onFirstAudio: () => {
+                  traceVoiceLatency('tts_segment_ready', { turnId: voiceTurnId, isContent: !isBackchannel });
                   if (firstAudioMs === undefined) firstAudioMs = Date.now() - startedAt;
                   signalResponseAudioStart();
                   markAvatarSpeechStarted();
@@ -3809,6 +3952,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
               });
               return streamed;
             } finally {
+              traceVoiceLatency('tts_stream_end', { turnId: voiceTurnId, ok: streamed && !signal.aborted }, env);
               publisher.end(signal.aborted ? 'interrupted' : streamed ? 'complete' : 'failed');
             }
           }
@@ -3837,7 +3981,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
           });
           if (streamed && !signal.aborted) return guarded;
         }
-        const correctionSynth = await resolveSynth(turnTtsEngine);
+        const correctionSynth = await resolveSynth(turnTtsEngine, voiceTurnId);
         const wav = await correctionSynth(guarded, { signal, delivery });
         if (!wav || signal.aborted) return '';
         await withSpeakingGuard(() => timedPlay(wav, { signal, delivery }));
@@ -4031,11 +4175,11 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
           // streamed sentence without asking the LLM to generate the answer a second time.
           let baseSynthPromise: Promise<SynthFn> | undefined = timedStreamSpeak
             ? undefined
-            : resolveSynth(turnTtsEngine);
+            : resolveSynth(turnTtsEngine, voiceTurnId);
           const synth: SynthFn = async (text, synthOpts) => {
             if (firstSegmentMs === undefined) firstSegmentMs = Date.now() - startedAt;
             emitAvatarSegment(text);
-            baseSynthPromise ??= resolveSynth(turnTtsEngine);
+            baseSynthPromise ??= resolveSynth(turnTtsEngine, voiceTurnId);
             const baseSynth = await baseSynthPromise;
             const wav = await baseSynth(text, { ...(synthOpts ?? {}), delivery });
             if (wav) {
@@ -4077,6 +4221,10 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
             audioPrebufferMs: () => streamRouteRemote ? voiceAudioPrebufferMs(env) : 0,
           });
           streamFallbackSegments = result.fallbackSegments ?? 0;
+          if (shortFirstConfig?.noAgentReplay && !result.played && !signal.aborted) {
+            mode = 'failed';
+            return;
+          }
           if (shortFirstConfig && (result.played || result.aborted)) {
             logger.info(
               `[voice] short-first: firstContentMs=${firstContentAudioMs ?? -1}, ` +
@@ -4237,7 +4385,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
           `[voice] ${turnTtsEngine} audio stream unavailable — using WAV synthesis fallback`
         );
       }
-      const synth = await resolveSynth(turnTtsEngine);
+      const synth = await resolveSynth(turnTtsEngine, voiceTurnId);
       const synthStart = Date.now();
       const wav = await synth(reply, { signal, delivery });
       synthMs = Date.now() - synthStart;
@@ -4308,7 +4456,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
           ...(interruptedAtSentence !== undefined ? { interruptedAtSentence } : {}),
           totalMs: Date.now() - startedAt,
         });
-        emitAvatarEvent({
+        if (!immediateAvatarInterrupt) emitAvatarEvent({
           type: 'avatar.speech.interrupted',
           turnId: avatarTurnId,
           reason: 'barge_in',
@@ -4408,6 +4556,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
         ...(mode === 'blocking' ? { replyMs, synthMs, playMs } : {}),
       };
       (handler as VoiceReplyHandler).lastTiming = timing;
+      traceVoiceLatency('reply_end', { turnId: voiceTurnId, ok: mode !== 'failed' && mode !== 'interrupted' }, env);
       if (
         promptReadyMs !== undefined ||
         providerFirstDeltaMs !== undefined ||
@@ -4440,6 +4589,7 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
       } catch {
         /* observability must never break the voice loop */
       }
+      signal.removeEventListener('abort', onImmediateInterrupt);
       if (activeAborts.get(voiceTurnId) === controller) activeAborts.delete(voiceTurnId);
       if (latestTurnId === voiceTurnId) latestTurnId = [...activeAborts.keys()].at(-1);
     }
@@ -4461,3 +4611,6 @@ export function makeVoiceReply(options: VoiceReplyOptions = {}): VoiceReplyHandl
 
   return handler as VoiceReplyHandler;
 }
+
+registerVoiceModelResolver(resolveVoiceModel);
+registerVoiceSayNow((text, options) => sayNow(text, options));

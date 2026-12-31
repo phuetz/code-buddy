@@ -24,7 +24,7 @@ function buildMessage(text: string): RemoteMessage {
   };
 }
 
-type MockSession = import('../src/main/session/types').Session;
+type MockSession = import('../src/renderer/types').Session;
 function getMessageRouter(manager: RemoteManager) {
   return (manager as unknown as { messageRouter: { routeMessage: (msg: RemoteMessage) => Promise<unknown> } }).messageRouter;
 }

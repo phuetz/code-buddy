@@ -88,6 +88,9 @@ interface CoreBridgeConfig {
   coworkEnabled: boolean;
   coworkHistoryTurns: number;
   historyPath: string;
+  persist?: boolean;
+  mirrorCowork?: boolean;
+  maxEvents?: number;
   maxHistoryBytes?: number;
   target?: { channel: string; channelId: string; threadId?: string };
 }
@@ -103,6 +106,10 @@ interface CoreConversationBridge {
   ): Promise<boolean>;
   /** Drain pending journal appends and mirrors before Cowork exits or reconfigures. */
   flush?(): Promise<void>;
+  /** Wait for the local journal only. */
+  flushJournal?(): Promise<void>;
+  /** Copy the waiting turns to disk; returns how many are neither written nor copied. */
+  prepareToClose?(): number;
 }
 
 interface CoreBridgeModule {
@@ -241,6 +248,9 @@ function configFingerprint(config: CoreBridgeConfig): string {
     coworkEnabled: config.coworkEnabled,
     coworkHistoryTurns: config.coworkHistoryTurns,
     historyPath: config.historyPath,
+    persist: config.persist,
+    mirrorCowork: config.mirrorCowork,
+    maxEvents: config.maxEvents,
     maxHistoryBytes: config.maxHistoryBytes ?? null,
     target: config.target ?? null,
   });
@@ -307,6 +317,11 @@ function boundedHistory(
 
 export class CoworkCrossChannelContinuity {
   private cached?: CachedBridge;
+  private opening?: Promise<CachedBridge | null>;
+  // A prepared answer can still refer to a previous configuration after its
+  // queues have drained. Include those bridges in every shutdown pass.
+  private readonly bridges = new Set<CoreConversationBridge>();
+  private closing = false;
 
   constructor(
     private readonly coreLoader: CoreLoader = <T>(relativePath: string) =>
@@ -315,7 +330,34 @@ export class CoworkCrossChannelContinuity {
 
   /** Await every pending shared-journal append and channel mirror. */
   async flush(): Promise<void> {
-    await this.cached?.bridge.flush?.();
+    await this.opening;
+    await Promise.all([...this.bridges].map(bridge => bridge.flush?.()));
+  }
+
+  /** Await the local journal only: a slow messaging service has its own, shorter limit. */
+  async flushJournal(): Promise<void> {
+    await this.opening;
+    await Promise.all([...this.bridges].map(bridge => (bridge.flushJournal ?? bridge.flush)?.call(bridge)));
+  }
+
+  /**
+   * Put every waiting turn on disk, now and until the process ends. Synchronous, so that it
+   * also serves an exit that waits for nothing. Returns how many turns are still exposed.
+   */
+  prepareToClose(): number {
+    this.closing = true;
+    let exposed = 0;
+    for (const bridge of this.bridges) {
+      // Only a drained journal is a guarantee with an older core.
+      exposed += bridge.prepareToClose?.() ?? 1;
+    }
+    return exposed;
+  }
+
+  /** Opening the bridge writes the turns that a previous exit had to leave aside. */
+  async resume(): Promise<void> {
+    await this.resolveBridge();
+    await this.flushJournal();
   }
 
   async prepare(
@@ -395,7 +437,12 @@ export class CoworkCrossChannelContinuity {
     }
   }
 
-  private async resolveBridge(): Promise<CachedBridge | null> {
+  private resolveBridge(): Promise<CachedBridge | null> {
+    this.opening ??= this.openBridge().finally(() => { this.opening = undefined; });
+    return this.opening;
+  }
+
+  private async openBridge(): Promise<CachedBridge | null> {
     const [bridgeModule, assistantModule, identityModule] = await Promise.all([
       this.coreLoader<CoreBridgeModule>('conversation/cross-channel-bridge.js'),
       this.coreLoader<CoreAssistantConfigModule>('companion/assistant-config.js'),
@@ -412,10 +459,6 @@ export class CoworkCrossChannelContinuity {
     const fingerprint = configFingerprint(config);
     if (this.cached?.fingerprint === fingerprint) return this.cached;
 
-    // A runtime config change must not abandon events queued on the previous
-    // bridge just before the new target/fingerprint becomes active.
-    await this.cached?.bridge.flush?.();
-
     this.cached = {
       fingerprint,
       bridge: new bridgeModule.CrossChannelConversationBridge(config, {
@@ -424,6 +467,8 @@ export class CoworkCrossChannelContinuity {
       config,
       identityPrompt: identityModule?.LISA_COMPANION_SYSTEM_PROMPT?.trim() ?? '',
     };
+    this.bridges.add(this.cached.bridge);
+    if (this.closing) this.cached.bridge.prepareToClose?.();
     return this.cached;
   }
 

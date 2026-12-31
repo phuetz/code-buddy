@@ -251,9 +251,7 @@ export class CoworkPilot {
    */
   async chat(prompt, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 180_000;
-    const input = (await this.page.getByTestId('welcome-prompt-input').count())
-      ? this.page.getByTestId('welcome-prompt-input')
-      : this.page.getByTestId('chat-prompt-input');
+    const input = await this._visibleComposer();
     await input.fill(prompt);
     await input.press('Enter');
     // confirm the prompt was submitted
@@ -265,16 +263,18 @@ export class CoworkPilot {
 
     if (opts.marker) {
       const re = opts.marker instanceof RegExp ? opts.marker : new RegExp(opts.marker);
-      // Poll all elements matching the marker, excluding the echoed prompt
-      // bubble (the prompt may itself contain the marker text). Return the
-      // last non-prompt match — that is the assistant's reply.
+      // Poll all elements matching the marker, excluding echoes of the prompt
+      // (bubble, title, breadcrumb, or a list entry truncated with "…"). A reply
+      // that is only the marker word is kept even though the prompt contains it.
+      // Return the last non-prompt match — that is the assistant's reply.
+      const asked = prompt.trim();
+      const isEcho = (t) =>
+        t.includes(asked) || (t.endsWith('…') && asked.startsWith(t.slice(0, -1).trimEnd()));
       const deadline = Date.now() + timeoutMs;
       let reply = '';
       while (Date.now() < deadline) {
         const matches = await this.page.getByText(re).allInnerTexts().catch(() => []);
-        const nonPrompt = matches
-          .map((t) => t.trim())
-          .filter((t) => t && t !== prompt.trim() && !prompt.includes(t));
+        const nonPrompt = matches.map((t) => t.trim()).filter((t) => t && !isEcho(t));
         if (nonPrompt.length) {
           reply = nonPrompt[nonPrompt.length - 1];
           break;
@@ -288,6 +288,32 @@ export class CoworkPilot {
     // settle mode: wait until the rendered text stops growing, then return the tail
     const reply = await this._waitForSettledReply(prompt, timeoutMs);
     return { prompt, reply, mode: 'settle' };
+  }
+
+  /**
+   * The composer the shell shows now: HomeView (NewShell landing), the legacy
+   * welcome screen, or an open thread. Cowork reopens the last view, which may
+   * have no composer (Fleet, Studio…): then go back Home once.
+   */
+  async _visibleComposer() {
+    const ids = ['home-input', 'welcome-prompt-input', 'chat-prompt-input'];
+    const find = async () => {
+      for (const testId of ids) {
+        const candidate = this.page.getByTestId(testId);
+        if (await candidate.isVisible().catch(() => false)) return candidate;
+      }
+      return null;
+    };
+    let input = await find();
+    if (!input) {
+      const home = this.page.getByTestId('rail-home');
+      if (await home.isVisible().catch(() => false)) {
+        await home.click();
+        await this.page.getByTestId('home-input').waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+        input = await find();
+      }
+    }
+    return input ?? this.page.getByTestId('chat-prompt-input');
   }
 
   async _waitForSettledReply(prompt, timeoutMs) {

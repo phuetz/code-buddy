@@ -50,6 +50,7 @@ export function pngToDataUrl(png: Buffer): string {
 }
 
 export class AppshotStaging {
+  private generation = 0;
   private pending: PendingAppshot | null = null;
 
   constructor(
@@ -70,10 +71,12 @@ export class AppshotStaging {
 
   async capture(sessionId: string): Promise<PendingAppshot> {
     this.cancel();
+    const generation = this.generation;
     const sources = await this.deps.getSources({
       types: ['window'],
       thumbnailSize: { width: 1920, height: 1080 },
     });
+    if (generation !== this.generation) throw new Error('Capture cancelled');
     const activeName = this.deps.resolveActiveWindowName?.();
     const source = pickForegroundSource(sources, activeName);
     if (!source || source.thumbnail.isEmpty()) {
@@ -82,7 +85,7 @@ export class AppshotStaging {
     const png = source.thumbnail.toPNG();
     const dir = sessionAppshotDir(this.deps.userData, sessionId);
     mkdirSync(dir, { recursive: true });
-    const filePath = join(dir, `${this.deps.now?.() ?? Date.now()}.png`);
+    const filePath = join(dir, `${this.deps.now?.() ?? Date.now()}-${generation}.png`);
     writeFileSync(filePath, png);
     this.pending = {
       filePath,
@@ -103,6 +106,7 @@ export class AppshotStaging {
   }
 
   cancel(): void {
+    this.generation++;
     if (this.pending && existsSync(this.pending.filePath)) {
       try {
         unlinkSync(this.pending.filePath);

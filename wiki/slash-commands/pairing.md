@@ -24,7 +24,6 @@ consultation du statut de l'appairage direct des canaux de messagerie.
 
 Attendu : Affichage de l'etat de l'appairage direct des canaux de messagerie
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/pairing/terminal.txt)
 
 ## Invocation prévue
 

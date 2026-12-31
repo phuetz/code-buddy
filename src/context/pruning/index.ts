@@ -1,3 +1,4 @@
+import { lastTurnStart } from '../turn-boundary.js';
 /**
  * Context Pruning Module
  *
@@ -121,7 +122,8 @@ export function pruneMessages(
   const expiredToolCalls = ttlManager.getExpiredToolCalls();
 
   // Step 2: Hard clear expired tool call results
-  const hardClearResult = applyHardClear(messages, expiredToolCalls, cfg);
+  const active = lastTurnStart(messages);
+  const hardClearResult = applyHardClear(messages.slice(0, active), expiredToolCalls, cfg);
 
   // Mark tool calls as pruned
   ttlManager.markManyPruned(hardClearResult.toolCallsCleared);
@@ -137,7 +139,7 @@ export function pruneMessages(
   });
 
   return {
-    messages: softTrimResult.messages,
+    messages: [...softTrimResult.messages, ...messages.slice(active)],
     softTrimmedCount: softTrimResult.trimmedCount,
     hardClearedCount: hardClearResult.clearedCount,
     charactersRemoved: softTrimResult.totalRemoved,

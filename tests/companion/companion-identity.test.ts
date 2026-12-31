@@ -37,8 +37,8 @@ describe('companion-identity', () => {
       const identity = resolveCompanionIdentity({
         channel: 'telegram',
         chatId: 'general_group_chat',
-        senderId: 'user_42',
-        allowedUsers: ['user_42'],
+        senderId: '4242',
+        allowedUsers: ['4242'],
         env: {},
       });
       expect(identity.role).toBe('owner');
@@ -46,7 +46,7 @@ describe('companion-identity', () => {
       expect(identity.reason).toBe('telegram_sender_id_allowed');
     });
 
-    it('resolves owner when senderUsername is in allowedUsers (with or without @)', () => {
+    it('never treats senderUsername as an ownership credential (with or without @)', () => {
       const identityWithAt = resolveCompanionIdentity({
         channel: 'telegram',
         chatId: 'group',
@@ -54,7 +54,7 @@ describe('companion-identity', () => {
         allowedUsers: ['@ownerhandle'],
         env: {},
       });
-      expect(identityWithAt.role).toBe('owner');
+      expect(identityWithAt.role).toBe('guest');
 
       const identityWithoutAt = resolveCompanionIdentity({
         channel: 'telegram',
@@ -63,7 +63,7 @@ describe('companion-identity', () => {
         allowedUsers: ['@ownerhandle'],
         env: {},
       });
-      expect(identityWithoutAt.role).toBe('owner');
+      expect(identityWithoutAt.role).toBe('guest');
     });
 
     it('resolves guest when telegram sender/chat is not allowed', () => {

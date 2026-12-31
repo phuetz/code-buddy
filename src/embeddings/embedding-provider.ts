@@ -1,8 +1,9 @@
+import { guardedModelFetch, keyForAddress, isLocalOnly } from '../providers/address-key.js';
 /**
  * Embedding Provider
  *
  * Provides vector embeddings using either:
- * - Local model (@xenova/transformers - all-MiniLM-L6-v2)
+ * - Local model (@huggingface/transformers - all-MiniLM-L6-v2)
  * - API-based (OpenAI, Grok, etc.)
  *
  * Local embeddings are preferred for privacy and cost savings.
@@ -134,8 +135,9 @@ export class EmbeddingProvider extends EventEmitter {
 
     try {
       // Dynamic import of transformers.js
-      const transformers = await import('@xenova/transformers');
+      const transformers = await import('@huggingface/transformers');
       pinSingleThreadWasmFallback(transformers);
+      useConfiguredModelCache(transformers, this.config.cacheDir);
       const { pipeline } = transformers;
 
       // Set cache directory
@@ -143,7 +145,8 @@ export class EmbeddingProvider extends EventEmitter {
 
       // Load the embedding pipeline
       this.pipeline = await pipeline('feature-extraction', this.config.modelName, {
-        quantized: true, // Use quantized model for better performance
+        ...(isLocalOnly() ? { local_files_only: true } : {}),
+        dtype: 'q8', // Use quantized model for better performance
       });
 
       this.emit('model:loaded', { model: this.config.modelName });
@@ -151,9 +154,9 @@ export class EmbeddingProvider extends EventEmitter {
       const err = error as Error;
       // A nested native sharp failure also says "Cannot find module". Do not
       // misdiagnose it as a missing transformers package.
-      if (/Cannot find (?:module|package) ['"]?@xenova\/transformers\b/.test(err.message ?? '')) {
+      if (/Cannot find (?:module|package) ['"]?@huggingface\/transformers\b/.test(err.message ?? '')) {
         throw new Error(
-          'Local embeddings require @xenova/transformers. Install with: npm install @xenova/transformers'
+          'Local embeddings require @huggingface/transformers. Install with: npm install @huggingface/transformers'
         );
       }
       if (/sharp-linux|sharp.*build\/Release|@img\/sharp/i.test(err.message ?? '')) {
@@ -326,7 +329,7 @@ export class EmbeddingProvider extends EventEmitter {
       throw new Error('OpenAI API key required for embeddings');
     }
 
-    const response = await fetch('https://api.openai.com/v1/embeddings', {
+    const response = await guardedModelFetch()('https://api.openai.com/v1/embeddings', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -377,14 +380,14 @@ export class EmbeddingProvider extends EventEmitter {
   }
 
   private async embedBatchGrok(texts: string[]): Promise<BatchEmbeddingResult> {
-    const apiKey = this.config.apiKey || process.env.GROK_API_KEY;
+    const endpoint = this.config.apiEndpoint || 'https://api.x.ai/v1/embeddings';
+    const apiKey = keyForAddress(endpoint.replace(/\/embeddings$/, ''), { explicit: this.config.apiKey });
     if (!apiKey) {
       throw new Error('CodeBuddy API key required for embeddings');
     }
 
-    const endpoint = this.config.apiEndpoint || 'https://api.x.ai/v1/embeddings';
 
-    const response = await fetch(endpoint, {
+    const response = await guardedModelFetch()(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -497,7 +500,22 @@ function isTestRuntime(): boolean {
 }
 
 /**
- * transformers.js 2.x retries a model that `onnxruntime-node` cannot load
+ * @huggingface/transformers ignores `TRANSFORMERS_CACHE` and caches models in its own
+ * package directory (read-only under a root-owned global prefix) unless `env.cacheDir`
+ * is set: without this, the `cacheDir` option of this provider would be silently dead.
+ */
+function useConfiguredModelCache(transformers: object, cacheDir: string | undefined): void {
+  if (!cacheDir) return;
+  try {
+    const env = (transformers as { env?: { cacheDir?: string } }).env;
+    if (env) env.cacheDir = cacheDir;
+  } catch {
+    // a partial module stand-in without `env`
+  }
+}
+
+/**
+ * transformers.js 2.x (Xenova) retried a model that `onnxruntime-node` cannot load
  * (a truncated or corrupt `.onnx` in its cache) on the `onnxruntime-web` wasm
  * backend. Under Node its threaded build cannot start its pthread workers, and
  * the second such retry in a process parks the main thread in a wasm
@@ -505,6 +523,8 @@ function isTestRuntime(): boolean {
  * timeout or signal-driven report can fire. The single-threaded build has no
  * workers to wait for and rejects the bad model in milliseconds. The wasm
  * backend is only ever a fallback here, so the healthy path is unchanged.
+ * @huggingface/transformers 4.x rejects such a model directly, with no wasm retry
+ * (measured, tests/unit/embedding-wasm-fallback.test.ts); the pin stays as a safeguard.
  */
 function pinSingleThreadWasmFallback(transformers: object): void {
   let wasm: { numThreads?: number } | undefined;

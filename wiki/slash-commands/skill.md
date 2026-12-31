@@ -24,7 +24,6 @@ Gérer et activer les skills.
 
 Attendu : Liste des competences disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/skill/terminal.txt)
 
 ## Invocation prévue
 

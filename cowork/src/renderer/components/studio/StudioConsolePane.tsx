@@ -1,5 +1,6 @@
 import { Eraser, Paperclip, Wrench } from 'lucide-react';
 import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { LogSource } from './request-context.js';
 
 export interface BrowserConsoleEntry {
@@ -35,6 +36,7 @@ const LEVEL_CLASS: Record<BrowserConsoleEntry['level'], string> = {
  * principal avant d'arriver ici.
  */
 export function StudioConsolePane({ browser, server, onAttach, onFix, onClear, busy = false }: StudioConsolePaneProps) {
+  const { t } = useTranslation();
   const [source, setSource] = useState<LogSource>('navigateur');
   const problems = browser.filter((e) => e.level === 'error' || e.level === 'warning').length;
   const serverProblems = server.filter((l) => /error|erreur|failed|warn/i.test(l)).length;
@@ -52,7 +54,13 @@ export function StudioConsolePane({ browser, server, onAttach, onFix, onClear, b
             data-testid={`studio-console-tab-${id}`}
             className={`rounded px-2 py-1 ${source === id ? 'bg-background text-foreground' : 'text-muted-foreground hover:text-foreground'}`}
           >
-            {id === 'navigateur' ? `Navigateur${problems ? ` (${problems} ⚠)` : ''}` : `Serveur de dev${serverProblems ? ` (${serverProblems} ⚠)` : ''}`}
+            {id === 'navigateur'
+              ? problems
+                ? t('studio.consolePane.browserProblems', { problems, defaultValue: 'Browser ({{problems}} ⚠)' })
+                : t('studio.consolePane.browser', 'Browser')
+              : serverProblems
+                ? t('studio.consolePane.serverProblems', { problems: serverProblems, defaultValue: 'Dev server ({{problems}} ⚠)' })
+                : t('studio.consolePane.server', 'Dev server')}
           </button>
         ))}
         <div className="ml-auto flex items-center gap-1">
@@ -61,30 +69,30 @@ export function StudioConsolePane({ browser, server, onAttach, onFix, onClear, b
             disabled={count === 0}
             onClick={() => onAttach(source, source === 'navigateur' ? problems > 0 : false)}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-            title="Joindre ces journaux à la prochaine demande du chat"
+            title={t('studio.consolePane.attachTitle', 'Attach these logs to the next chat request')}
             data-testid="studio-console-attach"
           >
             <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-            Joindre au chat
+            {t('studio.consolePane.attach', 'Attach to chat')}
           </button>
           <button
             type="button"
             disabled={count === 0 || busy}
             onClick={() => onFix(source)}
             className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
-            title="Demander tout de suite une correction avec ces journaux"
+            title={t('studio.consolePane.fixTitle', 'Ask for a fix right now using these logs')}
             data-testid="studio-console-fix"
           >
             <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-            Corriger
+            {t('studio.consolePane.fix', 'Fix')}
           </button>
           <button
             type="button"
             disabled={count === 0}
             onClick={() => onClear(source)}
             className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-50"
-            title="Effacer"
-            aria-label="Effacer les journaux"
+            title={t('studio.consolePane.clear', 'Clear')}
+            aria-label={t('studio.consolePane.clearLabel', 'Clear the logs')}
           >
             <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
@@ -93,7 +101,9 @@ export function StudioConsolePane({ browser, server, onAttach, onFix, onClear, b
       <div className="min-h-0 flex-1 overflow-auto p-2 font-mono text-[11px] leading-relaxed" role="log">
         {count === 0 ? (
           <div className="text-muted-foreground">
-            {source === 'navigateur' ? "Aucun message de la console de l'aperçu." : 'Aucun journal du serveur de dev.'}
+            {source === 'navigateur'
+              ? t('studio.consolePane.emptyBrowser', 'No message from the preview console.')
+              : t('studio.consolePane.emptyServer', 'No dev server log.')}
           </div>
         ) : source === 'navigateur' ? (
           browser.map((e, i) => (

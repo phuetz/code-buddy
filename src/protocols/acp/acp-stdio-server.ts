@@ -7,16 +7,21 @@
  * from Code Buddy's internal `src/acp/protocol.ts` (agent message router) and the
  * HTTP "Agent Communication Protocol" in `src/protocols/acp/acp-server.ts`.
  *
- * Implemented methods (grounded in the published spec):
- * - `initialize`        → capability negotiation (integer protocolVersion).
- * - `session/new`       → `{ sessionId }`.
- * - `session/list`      → discovers in-process sessions, optionally filtered
- *                         by `cwd`.
- * - `session/load`      → resumes an in-process session and replays streamed
- *                         history (`session/update` notifications).
+ * Implemented methods (grounded in the published schema, SDK 1.9.0):
+ * - `initialize`        → capability negotiation. An unsupported client
+ *                         version is answered with the latest version this
+ *                         agent supports (the client decides to disconnect).
+ * - `session/new`       → `{ sessionId, modes? }` (`cwd` must be absolute).
+ * - `session/list`      → discovers sessions, optionally filtered by `cwd`.
+ * - `session/load`      → resumes a session, replays its history as
+ *                         `session/update` notifications (user + agent chunks,
+ *                         tool calls) and hands the runner its saved state.
+ * - `session/set_mode`  → switches the session mode when modes are configured.
+ * - `session/set_model` → selects a configured model between prompt turns.
  * - `session/prompt`    → runs the injected prompt runner, streaming
- *                         `session/update` (`agent_message_chunk`) notifications,
- *                         resolving to `{ stopReason }`.
+ *                         `session/update` notifications, resolving to
+ *                         `{ stopReason }`. Baseline content blocks `text` and
+ *                         `resource_link` plus embedded `resource` are accepted.
  * - `session/cancel`    → notification; aborts the active turn (→ `cancelled`).
  * - Agent→client calls  → prompt runners can call client methods such as
  *                         `fs/read_text_file` or `session/request_permission`
@@ -25,12 +30,12 @@
  *                         unknown methods fail closed.
  *
  * The transport + protocol layer is deliberate-and-tested; the `promptRunner`
- * is injected so the CLI wires the real agent while tests drive a deterministic
- * runner. Out of scope for v1 (documented, not stubbed): full tool-using turns
- * backed by client `fs/*` + `session/request_permission`, and MCP passthrough.
+ * is injected so the CLI wires the real agent (`acp-engine-runner.ts`) while
+ * tests drive a deterministic runner.
  */
 
 import { randomUUID } from 'crypto';
+import * as path from 'path';
 import type { Readable, Writable } from 'node:stream';
 import { AcpSessionStore } from './acp-session-store.js';
 import { logger } from '../../utils/logger.js';
@@ -74,6 +79,14 @@ export interface AcpPromptContext {
   signal: AbortSignal;
   requestClient: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   sendUpdate: (update: AcpSessionUpdate) => void;
+  /** Current session mode id, when the server is configured with modes. */
+  modeId?: string;
+  /** Selected model on the configured provider, when model selection is enabled. */
+  modelId?: string;
+  /** Runner state saved by a previous turn (possibly by an earlier process). */
+  engineState?: unknown;
+  /** Persist runner state with the session so `session/load` can restore it. */
+  saveEngineState?: (state: unknown) => void;
 }
 
 export type AcpPromptRunner = (ctx: AcpPromptContext) => Promise<{ stopReason: AcpStopReason }>;
@@ -82,6 +95,22 @@ export interface AcpAgentInfo {
   name: string;
   title?: string;
   version: string;
+}
+
+export interface AcpSessionMode {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+export interface AcpSessionModesConfig {
+  availableModes: AcpSessionMode[];
+  defaultModeId: string;
+}
+
+export interface AcpSessionModelsConfig {
+  availableModels: Array<{ modelId: string; name: string; description?: string }>;
+  defaultModelId: string;
 }
 
 export interface AcpStdioServerOptions {
@@ -95,7 +124,14 @@ export interface AcpStdioServerOptions {
   /** Defaults to 120s; set to 0 to disable. */
   clientRequestTimeoutMs?: number;
   protocolVersion?: number;
+  /** Session modes advertised in `session/new` / `session/load` (`session/set_mode`). */
+  modes?: AcpSessionModesConfig;
+  /** Explicit models supported by this runner, all on its configured provider. */
+  models?: AcpSessionModelsConfig;
 }
+
+/** Streamed text updates that are coalesced into one history entry. */
+const CHUNK_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'user_message_chunk']);
 
 interface JsonRpcMessage {
   jsonrpc?: string;
@@ -113,6 +149,9 @@ interface AcpSession {
   title?: string;
   updatedAt: string;
   mcpServers?: unknown;
+  modeId?: string;
+  modelId?: string;
+  engineState?: unknown;
 }
 
 interface PendingClientRequest {
@@ -134,6 +173,22 @@ function optionalStringParam(params: Record<string, unknown>, key: string, error
   return value;
 }
 
+/** The schema requires session paths (`cwd`) to be absolute. */
+function optionalAbsolutePathParam(params: Record<string, unknown>, key: string, errorMessage: string): string | undefined {
+  const value = optionalStringParam(params, key, errorMessage);
+  if (value !== undefined && !path.isAbsolute(value)) {
+    throw invalidParamsError(`${errorMessage}: must be an absolute path`);
+  }
+  return value;
+}
+
+/** Text of a streamed chunk update, or undefined for any other update. */
+function chunkText(update: AcpSessionUpdate): string | undefined {
+  if (!CHUNK_UPDATES.has(update.sessionUpdate)) return undefined;
+  const content = asRecord(update.content);
+  return content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -150,6 +205,8 @@ export class AcpStdioServer {
   private readonly sessions = new Map<string, AcpSession>();
   private readonly pendingClientRequests = new Map<string, PendingClientRequest>();
   private readonly store: AcpSessionStore;
+  private readonly modes?: AcpSessionModesConfig;
+  private readonly models?: AcpSessionModelsConfig;
   private storeLoaded = false;
   /** In-flight fire-and-forget persistSession() writes (see whenIdle()). */
   private readonly pendingPersists = new Set<Promise<void>>();
@@ -167,6 +224,23 @@ export class AcpStdioServer {
     this.protocolVersion = options.protocolVersion ?? ACP_PROTOCOL_VERSION;
     this.clientRequestTimeoutMs = options.clientRequestTimeoutMs ?? 120_000;
     this.store = options.store ?? new AcpSessionStore();
+    if (options.modes) {
+      if (!options.modes.availableModes.some((mode) => mode.id === options.modes?.defaultModeId)) {
+        throw new Error(`ACP defaultModeId is not an available mode: ${options.modes.defaultModeId}`);
+      }
+      this.modes = options.modes;
+    }
+    if (options.models) {
+      const ids = options.models.availableModels.map((model) => model.modelId);
+      if (ids.some((id) => !id.trim()) || new Set(ids).size !== ids.length ||
+          !ids.includes(options.models.defaultModelId)) {
+        throw new Error('ACP models must have unique non-empty ids and include defaultModelId');
+      }
+      this.models = {
+        defaultModelId: options.models.defaultModelId,
+        availableModels: options.models.availableModels.map((model) => ({ ...model })),
+      };
+    }
   }
 
   start(): void {
@@ -199,11 +273,34 @@ export class AcpStdioServer {
   }
 
   private sendUpdate(sessionId: string, update: AcpSessionUpdate, options: { record?: boolean } = {}): void {
-    if (options.record !== false) {
-      this.sessions.get(sessionId)?.history.push(update);
-      void this.persistSession(sessionId);
-    }
+    if (options.record !== false) this.recordUpdate(sessionId, update);
     this.write({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update } });
+  }
+
+  /**
+   * Append an update to the replayable history. Consecutive text chunks of the
+   * same kind are merged into one entry (a streamed answer is hundreds of
+   * deltas) and are not persisted one by one: the turn end persists them.
+   */
+  private recordUpdate(sessionId: string, update: AcpSessionUpdate): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    const text = chunkText(update);
+    if (text !== undefined) {
+      const last = session.history[session.history.length - 1];
+      const lastText = last ? chunkText(last) : undefined;
+      if (last && lastText !== undefined && last.sessionUpdate === update.sessionUpdate) {
+        session.history[session.history.length - 1] = {
+          ...last,
+          content: { type: 'text', text: lastText + text },
+        };
+      } else {
+        session.history.push({ ...update, content: { type: 'text', text } });
+      }
+      return;
+    }
+    session.history.push(update);
+    void this.persistSession(sessionId);
   }
 
   private ensureStoreLoaded(): void | Promise<void> {
@@ -219,6 +316,9 @@ export class AcpStdioServer {
             mcpServers: s.mcpServers,
             title: s.title,
             updatedAt: s.updatedAt,
+            modeId: s.modeId,
+            ...(this.models ? { modelId: this.configuredModelId(s.modelId) } : {}),
+            engineState: s.engineState,
           });
         }
       }
@@ -242,6 +342,9 @@ export class AcpStdioServer {
       mcpServers: s.mcpServers,
       title: s.title,
       updatedAt: s.updatedAt,
+      ...(s.modeId !== undefined ? { modeId: s.modeId } : {}),
+      ...(s.modelId !== undefined ? { modelId: s.modelId } : {}),
+      ...(s.engineState !== undefined ? { engineState: s.engineState } : {}),
     };
     const write = this.store.save(snapshot).catch((err: unknown) => {
       logger.warn?.('[acp] failed to persist session', {
@@ -426,6 +529,10 @@ export class AcpStdioServer {
           return this.handleListSessions(params);
         case 'session/load':
           return this.handleLoadSession(params);
+        case 'session/set_mode':
+          return this.handleSetMode(params);
+        case 'session/set_model':
+          return this.handleSetModel(params);
         case 'session/prompt':
           return this.handlePrompt(params);
         default: {
@@ -444,12 +551,12 @@ export class AcpStdioServer {
   }
 
   private handleInitialize(params: Record<string, unknown>): unknown {
-    if (params.protocolVersion !== this.protocolVersion) {
-      const error = new Error(
-        `Unsupported ACP protocolVersion: ${String(params.protocolVersion)} (expected ${this.protocolVersion})`,
-      ) as Error & { code?: number };
-      error.code = -32602;
-      throw error;
+    // The schema types protocolVersion as uint16. A well-formed but different
+    // version is NOT an error: the agent answers with the latest version it
+    // supports and the client decides whether to disconnect.
+    const requested = params.protocolVersion;
+    if (typeof requested !== 'number' || !Number.isInteger(requested) || requested < 0 || requested > 65535) {
+      throw invalidParamsError(`Invalid initialize protocolVersion: ${String(requested)}`);
     }
 
     this.clientCapabilities = parseClientCapabilities(params.clientCapabilities);
@@ -457,8 +564,8 @@ export class AcpStdioServer {
       protocolVersion: this.protocolVersion,
       agentCapabilities: {
         loadSession: true,
-        promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        mcpCapabilities: { http: false, sse: false },
+        promptCapabilities: { image: false, audio: false, embeddedContext: true },
+        mcpCapabilities: { http: false, sse: false, acp: false },
         sessionCapabilities: { list: {} },
       },
       agentInfo: this.agentInfo,
@@ -466,8 +573,31 @@ export class AcpStdioServer {
     };
   }
 
+  private modesState(modeId: string | undefined): unknown {
+    if (!this.modes) return null;
+    return {
+      currentModeId: modeId ?? this.modes.defaultModeId,
+      availableModes: this.modes.availableModes,
+    };
+  }
+
+  private configuredModelId(modelId: string | undefined): string | undefined {
+    if (!this.models) return undefined;
+    return this.models.availableModels.some((model) => model.modelId === modelId)
+      ? modelId
+      : this.models.defaultModelId;
+  }
+
+  private modelsState(modelId: string | undefined): unknown {
+    if (!this.models) return null;
+    return {
+      currentModelId: this.configuredModelId(modelId),
+      availableModels: this.models.availableModels,
+    };
+  }
+
   private handleNewSession(params: Record<string, unknown>): unknown {
-    const cwd = optionalStringParam(params, 'cwd', 'Invalid session/new cwd') ?? process.cwd();
+    const cwd = optionalAbsolutePathParam(params, 'cwd', 'Invalid session/new cwd') ?? process.cwd();
     const sessionId = randomUUID();
     this.sessions.set(sessionId, {
       cwd,
@@ -475,9 +605,60 @@ export class AcpStdioServer {
       history: [],
       mcpServers: params.mcpServers,
       updatedAt: new Date().toISOString(),
+      ...(this.modes ? { modeId: this.modes.defaultModeId } : {}),
+      ...(this.models ? { modelId: this.models.defaultModelId } : {}),
     });
     void this.persistSession(sessionId);
-    return { sessionId };
+    return {
+      sessionId,
+      ...(this.modes ? { modes: this.modesState(this.modes.defaultModeId) } : {}),
+      ...(this.models ? { models: this.modelsState(this.models.defaultModelId) } : {}),
+    };
+  }
+
+  private handleSetModel(params: Record<string, unknown>): unknown {
+    if (!this.models) {
+      const error = new Error('Method not found: session/set_model') as Error & { code?: number };
+      error.code = -32601;
+      throw error;
+    }
+    const sessionId = asString(params.sessionId);
+    const session = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (!sessionId || !session) throw invalidParamsError('Unknown or missing sessionId');
+    const modelId = asString(params.modelId);
+    if (!modelId || !this.models.availableModels.some((model) => model.modelId === modelId)) {
+      throw invalidParamsError(`Unknown session model: ${String(params.modelId)}`);
+    }
+    if (session.active) {
+      const error = new Error('Session has an active prompt; cancel or wait before changing its model') as Error & { code?: number };
+      error.code = -32000;
+      throw error;
+    }
+    session.modelId = modelId;
+    session.updatedAt = new Date().toISOString();
+    void this.persistSession(sessionId);
+    return {};
+  }
+
+  private handleSetMode(params: Record<string, unknown>): unknown {
+    const sessionId = asString(params.sessionId);
+    const session = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (!sessionId || !session) throw invalidParamsError('Unknown or missing sessionId');
+    if (!this.modes) {
+      const error = new Error('Method not found: session/set_mode') as Error & { code?: number };
+      error.code = -32601;
+      throw error;
+    }
+    const modeId = asString(params.modeId);
+    if (!modeId || !this.modes.availableModes.some((mode) => mode.id === modeId)) {
+      throw invalidParamsError(`Unknown session mode: ${String(params.modeId)}`);
+    }
+    // A running turn keeps the posture it started with; the switch applies
+    // from the next prompt (the permission scope is bound per turn).
+    session.modeId = modeId;
+    session.updatedAt = new Date().toISOString();
+    void this.persistSession(sessionId);
+    return {};
   }
 
   private handleListSessions(params: Record<string, unknown>): unknown {
@@ -519,7 +700,7 @@ export class AcpStdioServer {
       throw error;
     }
 
-    const cwd = optionalStringParam(params, 'cwd', 'Invalid session/load cwd');
+    const cwd = optionalAbsolutePathParam(params, 'cwd', 'Invalid session/load cwd');
     if (cwd) session.cwd = cwd;
     if ('mcpServers' in params) session.mcpServers = params.mcpServers;
     session.updatedAt = new Date().toISOString();
@@ -529,7 +710,11 @@ export class AcpStdioServer {
       this.sendUpdate(sessionId, update, { record: false });
     }
 
-    return { configOptions: null, modes: null };
+    return {
+      configOptions: null,
+      modes: this.modesState(session.modeId),
+      ...(this.models ? { models: this.modelsState(session.modelId) } : {}),
+    };
   }
 
   private async handlePrompt(params: Record<string, unknown>): Promise<unknown> {
@@ -551,6 +736,11 @@ export class AcpStdioServer {
     if (!session.title) {
       session.title = buildSessionTitle(prompt);
     }
+    // The client already shows what the user typed; record it (not send it)
+    // so a later `session/load` replays the user side of the conversation.
+    for (const block of prompt) {
+      this.recordUpdate(sessionId, { sessionUpdate: 'user_message_chunk', content: block });
+    }
 
     try {
       session.updatedAt = new Date().toISOString();
@@ -568,15 +758,21 @@ export class AcpStdioServer {
           signal: controller.signal,
         }),
         sendUpdate: (update) => this.sendUpdate(sessionId, update),
+        ...(session.modeId !== undefined ? { modeId: session.modeId } : {}),
+        ...(session.modelId !== undefined ? { modelId: session.modelId } : {}),
+        ...(session.engineState !== undefined ? { engineState: session.engineState } : {}),
+        saveEngineState: (state) => {
+          session.engineState = state;
+        },
       });
-      session.updatedAt = new Date().toISOString();
-      void this.persistSession(sessionId);
       return { stopReason: controller.signal.aborted ? 'cancelled' : stopReason };
     } catch (err) {
       if (controller.signal.aborted) return { stopReason: 'cancelled' };
       throw err;
     } finally {
       session.active = null;
+      session.updatedAt = new Date().toISOString();
+      void this.persistSession(sessionId);
     }
   }
 
@@ -728,14 +924,33 @@ function parsePromptContentBlocks(value: unknown): AcpContentBlock[] {
     if (!record || typeof record.type !== 'string' || record.type.trim() === '') {
       throw invalidParamsError(`Invalid prompt content block at index ${index}`);
     }
-    if (record.type !== 'text') {
-      throw invalidParamsError(`Unsupported prompt content block type at index ${index}: ${record.type}`);
-    }
-    if ('text' in record && record.text !== undefined && typeof record.text !== 'string') {
-      throw invalidParamsError(`Invalid prompt content block at index ${index}`);
-    }
-    if (typeof record.text !== 'string') {
-      throw invalidParamsError(`Invalid prompt content block at index ${index}`);
+    switch (record.type) {
+      case 'text':
+        if (typeof record.text !== 'string') {
+          throw invalidParamsError(`Invalid prompt content block at index ${index}`);
+        }
+        break;
+      // Baseline: every agent MUST accept resource links (Zed sends one per
+      // @-mentioned file).
+      case 'resource_link':
+        if (typeof record.uri !== 'string' || record.uri === '' || typeof record.name !== 'string') {
+          throw invalidParamsError(`Invalid resource_link content block at index ${index}`);
+        }
+        break;
+      // Advertised via promptCapabilities.embeddedContext.
+      case 'resource': {
+        const resource = asRecord(record.resource);
+        if (
+          !resource || typeof resource.uri !== 'string' ||
+          (typeof resource.text !== 'string' && typeof resource.blob !== 'string')
+        ) {
+          throw invalidParamsError(`Invalid resource content block at index ${index}`);
+        }
+        break;
+      }
+      default:
+        // image / audio are not advertised in promptCapabilities.
+        throw invalidParamsError(`Unsupported prompt content block type at index ${index}: ${record.type}`);
     }
 
     return record as AcpContentBlock;

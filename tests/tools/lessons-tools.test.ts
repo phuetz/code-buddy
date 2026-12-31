@@ -11,6 +11,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs-extra';
+import * as nodeFs from 'fs';
 import { createRequire } from 'module';
 import {
   LessonsAddTool,
@@ -22,6 +23,13 @@ import {
   createLessonsTools,
 } from '../../src/tools/registry/lessons-tools.js';
 import { getLessonCandidateQueue, resetLessonCandidateQueues } from '../../src/agent/lesson-candidate-queue.js';
+
+// Keep real filesystem behavior while allowing one test to make compiler
+// absence explicit even when TEMP is nested below an installed workspace.
+vi.mock('fs', async () => {
+  const actual = await vi.importActual<typeof import('fs')>('fs');
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+});
 
 // Mock os.homedir so global ~/.codebuddy/lessons.md never contaminates tests.
 let _fakeHome = '/tmp/lessons-tools-test-home-placeholder';
@@ -365,14 +373,89 @@ describe('Lessons Tool Adapters', () => {
     }, 15_000);
 
     it('fails fast without downloading when the project has no local TypeScript compiler', async () => {
-      const started = Date.now();
+      // TEMP may be inside this checkout: the resolver intentionally walks
+      // parents for workspace compilers. Make absence explicit instead of
+      // accidentally finding the host repository's TypeScript installation.
+      const existsSync = nodeFs.existsSync;
+      const compilerLookup = vi.spyOn(nodeFs, 'existsSync').mockImplementation((candidate) => {
+        const file = String(candidate);
+        if (path.basename(path.dirname(file)) === '.bin' && /^tsc(?:\.cmd)?$/.test(path.basename(file))) return false;
+        return existsSync(candidate);
+      });
+      try {
+        const started = Date.now();
+        const result = await tool.execute({ checks: ['typescript'], workDir: tmpDir });
+        expect(result.success).toBe(false);
+        expect(result.output).toContain('❌ **typescript**: FAIL');
+        expect(result.output).toContain('tsc not found in node_modules/.bin');
+        expect(result.output).toContain('nothing was downloaded');
+        expect(Date.now() - started).toBeLessThan(5_000);
+      } finally {
+        compilerLookup.mockRestore();
+      }
+    });
+
+    it('marks the actual compiler child as a tool subprocess', async () => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const script = "process.exit(process.env.CODEBUDDY_TOOL_SUBPROCESS === '1' ? 0 : 1)";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
+      vi.stubEnv('CODEBUDDY_TOOL_SUBPROCESS', undefined);
+      try {
+        expect((await tool.execute({ checks: ['typescript'], workDir: tmpDir })).success).toBe(true);
+      } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('keeps the original output bound in bytes for multibyte diagnostics', async () => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const script = "process.stdout.write('€'.repeat(400000));";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
       const result = await tool.execute({ checks: ['typescript'], workDir: tmpDir });
       expect(result.success).toBe(false);
-      expect(result.output).toContain('❌ **typescript**: FAIL');
-      expect(result.output).toContain('tsc not found in node_modules/.bin');
-      expect(result.output).toContain('nothing was downloaded');
-      expect(Date.now() - started).toBeLessThan(5_000);
+      expect(result.output).toContain('output limit exceeded');
     });
+
+    it.each(['abort', 'timeout'])('stops the local compiler and its descendant on %s', async mode => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const worker = "const fs = require('node:fs'); fs.writeFileSync('ready', '1'); " +
+        "setTimeout(() => fs.writeFileSync('survived', '1'), 1200)";
+      const script = "require('node:child_process').spawn(process.execPath, ['-e', " +
+        JSON.stringify(worker) + "], {stdio:'inherit'});";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
+      const controller = new AbortController();
+      const schedule = globalThis.setTimeout;
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn, ms, ...args) =>
+        schedule(fn, ms === 60_000 ? 800 : ms, ...args)) as typeof setTimeout);
+      try {
+        const result = tool.execute({ checks: ['typescript', 'lint'] },
+          { cwd: tmpDir, sessionId: 'fixture', abortSignal: controller.signal });
+        await vi.waitFor(() => expect(fs.existsSync(path.join(tmpDir, 'ready'))).toBe(true), { timeout: 8000 });
+        if (mode === 'abort') controller.abort();
+        const completed = await result;
+        expect(completed.success).toBe(false);
+        expect(completed.output).toMatch(mode === 'abort' ? /aborted/i : /timed out/i);
+        if (mode === 'abort') expect(completed.output).not.toContain('**lint**');
+        await new Promise(resolve => schedule(resolve, 1300));
+        expect(fs.existsSync(path.join(tmpDir, 'survived'))).toBe(false);
+      } finally { timer.mockRestore(); }
+    }, 15_000);
 
     describe('with the repository TypeScript compiler installed locally in the project', () => {
       // Real compiler, explicit: the project's node_modules/.bin/tsc launches this

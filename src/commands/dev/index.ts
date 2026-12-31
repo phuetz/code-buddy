@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * buddy dev — golden-path developer workflows
  *
@@ -9,14 +10,25 @@
  *   buddy dev explain                → summarise repo conventions + critical paths
  */
 
-import type { Command } from 'commander';
+import { InvalidArgumentError, type Command } from 'commander';
 import type { CodeBuddyAgent } from '../../agent/codebuddy-agent.js';
 import { logger } from '../../utils/logger.js';
+import type { WorkflowOptions, WorkflowType } from './workflows.js';
+
+type WritePolicyMode = NonNullable<WorkflowOptions['writePolicyMode']>;
+
+const WORKFLOW_TYPES: readonly WorkflowType[] = ['add-feature', 'fix-tests', 'refactor', 'security-audit'];
+const WRITE_POLICY_MODES: readonly WritePolicyMode[] = ['strict', 'confirm', 'off'];
+
+function parseChoice<T extends string>(value: string, allowed: readonly T[], option: string): T {
+  if (allowed.includes(value as T)) return value as T;
+  throw new InvalidArgumentError(`Invalid ${option} value: ${value}. Expected one of: ${allowed.join(', ')}`);
+}
 
 /** Create an agent through the shared OAuth/local/API provider resolver. */
 async function createAgent() {
-  const dotenv = await import('dotenv');
-  dotenv.config();
+  const { loadProjectEnv } = await import('../../security/project-env.js');
+  loadProjectEnv(process.cwd());
 
   const { CodeBuddyAgent } = await import('../../agent/codebuddy-agent.js');
   const { resolveCommandProvider } = await import('../llm-provider-resolution.js');
@@ -124,10 +136,12 @@ Do NOT implement yet. Plan only.`;
   dev
     .command('run [objective]')
     .description('Plan + implement + test + save artifacts in RunStore (resumes PLAN.md if objective omitted)')
-    .option('-t, --type <type>', 'workflow type: add-feature|fix-tests|refactor|security-audit', 'add-feature')
+    .option('-t, --type <type>', 'workflow type: add-feature|fix-tests|refactor|security-audit',
+      (value) => parseChoice(value, WORKFLOW_TYPES, '--type'), 'add-feature')
     .option('-y, --yes', 'skip confirmation prompts (non-interactive)', false)
-    .option('--write-policy <mode>', 'write policy: strict|confirm|off', 'strict')
-    .action(async (objective: string | undefined, opts: { type: string; yes: boolean; writePolicy: string }) => {
+    .option('--write-policy <mode>', 'write policy: strict|confirm|off',
+      (value) => parseChoice(value, WRITE_POLICY_MODES, '--write-policy'), 'strict')
+    .action(async (objective: string | undefined, opts: { type: WorkflowType; yes: boolean; writePolicy: WritePolicyMode }) => {
       const {
         resolveRunObjective,
         workflowExitCode,
@@ -144,25 +158,13 @@ Do NOT implement yet. Plan only.`;
       }
 
       const { runWorkflow } = await import('./workflows.js');
-      type WFType = 'add-feature' | 'fix-tests' | 'refactor' | 'security-audit';
-
-      const validTypes: WFType[] = ['add-feature', 'fix-tests', 'refactor', 'security-audit'];
-      const workflowType = validTypes.includes(opts.type as WFType)
-        ? (opts.type as WFType)
-        : 'add-feature';
-
-      const validPolicies = ['strict', 'confirm', 'off'];
-      const policyMode = validPolicies.includes(opts.writePolicy)
-        ? (opts.writePolicy as 'strict' | 'confirm' | 'off')
-        : 'strict';
-
       const agent = await createAgent();
       await agent.systemPromptReady;
 
       try {
-        const result = await runWorkflow(workflowType, resolved.objective, agent, {
+        const result = await runWorkflow(opts.type, resolved.objective, agent, {
           nonInteractive: opts.yes,
-          writePolicyMode: policyMode,
+          writePolicyMode: opts.writePolicy,
         });
 
         console.log(`\nRun ${result.runId}: ${result.status}`);
@@ -177,7 +179,7 @@ Do NOT implement yet. Plan only.`;
         }
         console.log(`\nView run: buddy run show ${result.runId}`);
         if (result.status === 'completed') {
-          const commitType = workflowType === 'add-feature' ? 'feat' : 'fix';
+          const commitType = opts.type === 'add-feature' ? 'feat' : 'fix';
           const message = buildConventionalCommitMessage(commitType, resolved.objective);
           const commit = conventionalCommitNamedFiles(process.cwd(), message);
           if (commit.committed) {
@@ -231,6 +233,12 @@ Do NOT implement yet. Plan only.`;
     .option('--auto', 'auto-fix: root-cause via LLM, apply fix, run tests, push PR', false)
     .option('-y, --yes', 'skip confirmation prompts', false)
     .action(async (opts: { log?: string; run?: string; auto: boolean; yes: boolean }) => {
+      if (opts.run !== undefined && !opts.auto) {
+        console.error('--run requires --auto.');
+        process.exitCode = 1;
+        return;
+      }
+
       // ── Auto-fix path ────────────────────────────────────────
       if (opts.auto) {
         const { getCIAutoFixPipeline } = await import('../../integrations/ci-autofix-pipeline.js');
@@ -254,7 +262,7 @@ Do NOT implement yet. Plan only.`;
         // Resolve the CIFailure — either from --run or --log/stdin
         let failure: import('../../integrations/ci-autofix-pipeline.js').CIFailure | null = null;
 
-        if (opts.run) {
+        if (opts.run !== undefined) {
           console.log(`Fetching logs for GitHub Actions run ${opts.run}...`);
           failure = await pipeline.fetchGitHubActionsLog(opts.run);
           if (!failure) {
@@ -287,11 +295,11 @@ Do NOT implement yet. Plan only.`;
           try {
             const { BashTool } = await import('../../tools/bash/index.js');
             const bash = new BashTool();
-            const branchResult = await bash.execute('git rev-parse --abbrev-ref HEAD');
+            const branchResult = await bash.execute(safeGitCommand('git rev-parse --abbrev-ref HEAD'));
             if (branchResult.success && branchResult.output) {
               failure.branch = branchResult.output.trim();
             }
-            const shaResult = await bash.execute('git rev-parse HEAD');
+            const shaResult = await bash.execute(safeGitCommand('git rev-parse HEAD'));
             if (shaResult.success && shaResult.output) {
               failure.commitSha = shaResult.output.trim();
             }
@@ -324,6 +332,7 @@ Do NOT implement yet. Plan only.`;
           console.log(`\nPR created: ${result.prUrl}`);
         }
 
+        if (!result.success) process.exitCode = 1;
         await disposePlanResources(agent);
         return;
       }
@@ -374,21 +383,17 @@ Repo context: ${profile.contextPack}`;
     .command('issue <url-or-number>')
     .description('Fetch a GitHub issue, plan + implement + test + create PR')
     .option('-y, --yes', 'skip confirmation prompts', false)
-    .option('--write-policy <mode>', 'write policy: strict|confirm|off', 'strict')
-    .action(async (issueRef: string, opts: { yes: boolean; writePolicy: string }) => {
+    .option('--write-policy <mode>', 'write policy: strict|confirm|off',
+      (value) => parseChoice(value, WRITE_POLICY_MODES, '--write-policy'), 'strict')
+    .action(async (issueRef: string, opts: { yes: boolean; writePolicy: WritePolicyMode }) => {
       const { runIssuePipeline } = await import('./issue-pipeline.js');
-
-      const validPolicies = ['strict', 'confirm', 'off'];
-      const policyMode = validPolicies.includes(opts.writePolicy)
-        ? (opts.writePolicy as 'strict' | 'confirm' | 'off')
-        : 'strict';
 
       const agent = await createAgent();
       await agent.systemPromptReady;
 
       const result = await runIssuePipeline(issueRef, agent, {
         nonInteractive: opts.yes,
-        writePolicyMode: policyMode,
+        writePolicyMode: opts.writePolicy,
       });
 
       if (result.status === 'completed') {
@@ -449,12 +454,17 @@ Analyse the current repository and provide:
 
 Be concise — this is a quick orientation for a developer.`;
 
+      const historyStart = agent.getChatHistory().length;
       for await (const chunk of agent.processUserMessageStream(prompt)) {
         if (chunk.type === 'content' && chunk.content) {
           process.stdout.write(chunk.content);
         }
       }
       console.log('');
+      // A failed model turn is reported as assistant text; it must not exit 0.
+      if (agent.getChatHistory().slice(historyStart).some((entry) => entry.turnError !== undefined)) {
+        process.exitCode = 1;
+      }
       await disposePlanResources(agent);
     });
 }

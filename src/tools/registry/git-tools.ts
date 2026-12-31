@@ -8,6 +8,7 @@
 
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import { scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import { GitTool } from '../git-tool.js';
 
 // ============================================================================
@@ -15,10 +16,14 @@ import { GitTool } from '../git-tool.js';
 // ============================================================================
 
 let gitInstance: GitTool | null = null;
+let gitDirectory: string | undefined;
 
+/** The repository of the session, not the one the application was started from. */
 function getGit(): GitTool {
-  if (!gitInstance) {
-    gitInstance = new GitTool();
+  const directory = scopedSessionDirectory();
+  if (!gitInstance || gitDirectory !== directory) {
+    gitInstance = new GitTool(directory);
+    gitDirectory = directory;
   }
   return gitInstance;
 }

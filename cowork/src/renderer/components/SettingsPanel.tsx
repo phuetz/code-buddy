@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { lazy, Suspense, useState, useEffect, useMemo } from 'react';
 import {
   X,
   Settings,
@@ -29,6 +29,7 @@ import {
   Search,
   Sparkles,
   Volume2,
+  Mic2,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useWindowSize } from '../hooks/useWindowSize';
@@ -46,6 +47,7 @@ import { SettingsCodeBuddy } from './settings/SettingsCodeBuddy';
 import { SettingsWorkflows } from './settings/SettingsWorkflows';
 import { SettingsCostDashboard } from './settings/SettingsCostDashboard';
 import { SettingsPermissionRules } from './settings/SettingsPermissionRules';
+import { SettingsUtilities } from './settings/SettingsUtilities';
 import { SettingsMCPMarketplace } from './settings/SettingsMCPMarketplace';
 import { SettingsSnippets } from './settings/SettingsSnippets';
 import { SettingsCustomCommands } from './settings/SettingsCustomCommands';
@@ -68,6 +70,19 @@ import { SettingsAudio } from './settings/SettingsAudio';
 import { SkillsBrowser } from './SkillsBrowser';
 import { ScreenHelpButton } from './ScreenHelpButton';
 import { settingsTabToScreenId } from '../help/shell-nav-catalog';
+import { resolveLazyNamedExport } from '../utils/vite-preload-recovery';
+
+// Vues pleine page d'avant E7 (rail Assistant et Capabilities), désormais deux onglets de Réglages.
+const AssistantView = lazy(() =>
+  import('./assistant/AssistantView').then((module) =>
+    resolveLazyNamedExport(module, (loaded) => loaded.AssistantView)
+  )
+);
+const CapabilitiesView = lazy(() =>
+  import('./capabilities/CapabilitiesView').then((module) =>
+    resolveLazyNamedExport(module, (loaded) => loaded.CapabilitiesView)
+  )
+);
 
 interface SettingsPanelProps {
   onClose: () => void;
@@ -100,6 +115,8 @@ interface SettingsPanelProps {
     | 'telemetry'
     | 'profiles'
     | 'audio'
+    | 'assistant'
+    | 'capabilities'
     | 'general';
 }
 
@@ -135,6 +152,8 @@ type TabId =
   | 'profiles'
   | 'remoteBackend'
   | 'audio'
+  | 'assistant'
+  | 'capabilities'
   | 'general';
 
 const VALID_TABS = new Set<TabId>([
@@ -169,11 +188,15 @@ const VALID_TABS = new Set<TabId>([
   'profiles',
   'remoteBackend',
   'audio',
+  'assistant',
+  'capabilities',
   'general',
 ]);
 
-// Group the 28 settings tabs into ordered sections (mirroring Code Buddy's
+// Group the settings tabs into ordered sections (mirroring Code Buddy's
 // functional areas) so the sidebar reads as a structured list, not a flat dump.
+// `label` is the English default; the rendered title comes from
+// `settings.tabGroup.<id>` in the active locale.
 const SETTINGS_TAB_GROUPS: { id: string; label: string }[] = [
   { id: 'essentials', label: 'Essentials' },
   { id: 'models', label: 'Models & Cost' },
@@ -188,6 +211,8 @@ const TAB_GROUP: Record<TabId, string> = {
   control: 'essentials',
   general: 'essentials',
   audio: 'essentials',
+  assistant: 'essentials',
+  capabilities: 'tools',
   codebuddy: 'essentials',
   coreEngine: 'essentials',
   api: 'models',
@@ -218,6 +243,14 @@ const TAB_GROUP: Record<TabId, string> = {
   logs: 'ops',
   telemetry: 'ops',
 };
+
+/** Révision construite (vite define) ; absente sous Vitest. */
+const BUILD_COMMIT = typeof __COWORK_BUILD_COMMIT__ === 'string' ? __COWORK_BUILD_COMMIT__ : '';
+
+/** « v1.0.0 · 8dd5d0f » : version de Cowork et révision construite, quand elle est connue. */
+export function formatVersionLabel(version: string, commit: string): string {
+  return commit ? `v${version} · ${commit}` : `v${version}`;
+}
 
 export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanelProps) {
   const { t } = useTranslation();
@@ -352,15 +385,15 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
     },
     {
       id: 'remote' as TabId,
-      label: t('settings.remote', '远程控制'),
+      label: t('settings.remote', 'Remote control'),
       icon: Wifi,
-      description: t('settings.remoteDesc', '通过飞书等平台远程使用'),
+      description: t('settings.remoteDesc', 'Use Code Buddy Studio from Feishu and other channels'),
     },
     {
       id: 'tunnel' as TabId,
-      label: 'Network / Tunnel',
+      label: t('settings.tunnel', 'Network / Tunnel'),
       icon: Globe,
-      description: 'Configure public tunnel access via Ngrok',
+      description: t('settings.tunnelDesc', 'Configure public tunnel access via Ngrok'),
     },
     {
       id: 'logs' as TabId,
@@ -466,9 +499,21 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
     },
     {
       id: 'audio' as TabId,
-      label: t('settings.audio', 'Audio & TTS'),
+      label: t('settings.audioTab', 'Audio & TTS'),
       icon: Volume2,
-      description: t('settings.audioDesc', 'Configure local voice, Piper TTS models and speech rates'),
+      description: t('settings.audioTabDesc', 'Configure local voice, Piper TTS models and speech rates'),
+    },
+    {
+      id: 'assistant' as TabId,
+      label: t('settings.assistantTab', 'Voice assistant'),
+      icon: Mic2,
+      description: t('settings.assistantTabDesc', 'Real-time voice mode, Pocket TTS, volume and interruptions'),
+    },
+    {
+      id: 'capabilities' as TabId,
+      label: t('settings.capabilitiesTab', 'Capabilities'),
+      icon: Blocks,
+      description: t('settings.capabilitiesTabDesc', 'Skills, tools and MCP servers available to the agent'),
     },
     {
       id: 'general' as TabId,
@@ -555,21 +600,21 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
                     <tab.icon className="w-4.5 h-4.5 flex-shrink-0" />
                     {!compactSidebar && (
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <p className="text-sm font-medium truncate">{tab.label}</p>
-                          {BEGINNER_TABS.has(tab.id) && (
-                            <span
-                              title={t('settings.recommendedForBeginners', 'Recommended for beginners')}
-                              className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-medium bg-accent/15 text-accent"
-                            >
-                              <Sparkles className="w-2.5 h-2.5" />
-                              {t('settings.startHere', 'Start here')}
-                            </span>
-                          )}
-                        </div>
+                        {/* Recette du 11/10 (DEF-02) : le libellé passe à la ligne plutôt que d'être
+                            coupé (« Centre d… », « Audio et synthèse v… ») ; le badge n'est plus sur sa ligne. */}
+                        <p className="text-sm font-medium leading-5 break-words">{tab.label}</p>
                         <p className="text-[11px] leading-4 text-text-muted line-clamp-2 mt-0.5">
                           {tab.description}
                         </p>
+                        {BEGINNER_TABS.has(tab.id) && (
+                          <span
+                            title={t('settings.recommendedForBeginners', 'Recommended for beginners')}
+                            className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium leading-none bg-accent/15 text-text-primary"
+                          >
+                            <Sparkles className="w-2.5 h-2.5 text-accent" aria-hidden="true" />
+                            {t('settings.startHere', 'Start here')}
+                          </span>
+                        )}
                       </div>
                     )}
                     {!compactSidebar && activeTab === tab.id && (
@@ -590,9 +635,9 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
           >
             {compactSidebar ? <X className="w-4 h-4 mx-auto" /> : t('common.close')}
           </button>
-          {!compactSidebar && (
-            <p className="text-[10px] text-text-muted text-center mt-2 select-text">
-              v{appVersion}
+          {!compactSidebar && appVersion && (
+            <p className="text-[10px] text-text-muted text-center mt-2 select-text" data-testid="settings-version">
+              {formatVersionLabel(appVersion, BUILD_COMMIT)}
             </p>
           )}
         </div>
@@ -737,7 +782,7 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
                 {viewedTabs.has('server') && <SettingsServer />}
               </div>
               <div className={activeTab === 'coreEngine' ? '' : 'hidden'}>
-                {viewedTabs.has('coreEngine') && <SettingsCoreEngine />}
+                {viewedTabs.has('coreEngine') && <><SettingsUtilities /><SettingsCoreEngine /></>}
               </div>
               <div className={activeTab === 'profiles' ? '' : 'hidden'}>
                 {viewedTabs.has('profiles') && <SettingsProfiles />}
@@ -747,6 +792,24 @@ export function SettingsPanel({ onClose, initialTab = 'control' }: SettingsPanel
               </div>
               <div className={activeTab === 'audio' ? '' : 'hidden'}>
                 {viewedTabs.has('audio') && <SettingsAudio />}
+              </div>
+              <div className={activeTab === 'assistant' ? '' : 'hidden'}>
+                {viewedTabs.has('assistant') && (
+                  <Suspense fallback={null}>
+                    <div className="h-[calc(100vh-15rem)] min-h-[26rem] overflow-hidden rounded-lg border border-border">
+                      <AssistantView />
+                    </div>
+                  </Suspense>
+                )}
+              </div>
+              <div className={activeTab === 'capabilities' ? '' : 'hidden'}>
+                {viewedTabs.has('capabilities') && (
+                  <Suspense fallback={null}>
+                    <div className="h-[calc(100vh-15rem)] min-h-[26rem] overflow-hidden rounded-lg border border-border">
+                      <CapabilitiesView />
+                    </div>
+                  </Suspense>
+                )}
               </div>
               <div className={activeTab === 'general' ? '' : 'hidden'}>
                 {viewedTabs.has('general') && <SettingsGeneral />}

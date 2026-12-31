@@ -11,10 +11,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
+import { writeFixtureCommand } from '../helpers/shell-write-fixture.js';
+import { removeTestDir } from '../helpers/tmp.js';
 import { probeNativeSandbox } from '../sandbox/native-sandbox-ready.js';
 
 const nativeSandbox = await probeNativeSandbox();
@@ -24,17 +26,32 @@ const realSandboxSkip = realSandboxAvailable ? '' : ` — ignore : ${nativeSandb
 const disposables: string[] = [];
 const openChildren: Array<{ pid: () => number | null; close: () => Promise<void> }> = [];
 
+function testDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  disposables.push(dir);
+  return dir;
+}
+
 function shellQuote(value: string): string {
-  return JSON.stringify(value);
+  return JSON.stringify(value.split(path.sep).join('/'));
 }
 
 function childEnv(homeDir: string, codebuddyHome: string, extra: Record<string, string> = {}): Record<string, string> {
+  const system: Record<string, string> = {};
+  for (const key of ['SYSTEMROOT', 'WINDIR', 'PATHEXT', 'TEMP', 'TMP']) {
+    const value = process.env[key];
+    if (value !== undefined) system[key] = value;
+  }
   return {
+    ...system,
     PATH: process.env.PATH || '/usr/bin:/bin',
     HOME: homeDir,
     USERPROFILE: homeDir,
     CODEBUDDY_HOME: codebuddyHome,
     TMPDIR: os.tmpdir(),
+    // Plafond Git posé par tests/setup/home-isolation.ts : un dépôt qui englobe le TMPDIR ne
+    // doit pas devenir la racine de l'espace de travail du serveur MCP enfant.
+    ...(process.env.GIT_CEILING_DIRECTORIES ? { GIT_CEILING_DIRECTORIES: process.env.GIT_CEILING_DIRECTORIES } : {}),
     NO_COLOR: '1',
     CI: '1',
     LOG_LEVEL: 'error',
@@ -61,12 +78,12 @@ async function mcpBash(options: {
   forceNoSandbox?: boolean;
   workspace?: string;
 }): Promise<CallOutcome> {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-home-'));
-  const codebuddyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-cbhome-'));
-  const workspace = options.workspace ?? fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-espace-'));
-  disposables.push(homeDir, codebuddyHome, workspace);
+  const homeDir = testDir('mcp-bash-home-');
+  const codebuddyHome = testDir('mcp-bash-cbhome-');
+  const workspace = options.workspace ?? testDir('mcp-bash-espace-');
   const args = [
-    path.resolve('node_modules/tsx/dist/cli.mjs'),
+    // Load TypeScript in the server itself. The tsx CLI also opens an unrelated IPC socket.
+    '--import', import.meta.resolve('tsx'),
     path.resolve('tests/mcp/mcp-bash-sandbox-entry.ts'),
     '--allow-write',
     '--tools',
@@ -135,7 +152,7 @@ describe.sequential('garde shell MCP sans bac a sable', () => {
 
   afterEach(async () => {
     setSandboxCapabilityProbe(null);
-    delete process.env.CODEBUDDY_AUTO_CONFIRM;
+    vi.unstubAllEnvs();
     for (const child of openChildren.splice(0)) {
       await child.close().catch(() => undefined);
       const pid = child.pid();
@@ -143,18 +160,31 @@ describe.sequential('garde shell MCP sans bac a sable', () => {
         try { process.kill(pid, 'SIGKILL'); } catch { /* deja termine */ }
       }
     }
-    for (const dir of disposables.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+    for (const dir of disposables.splice(0)) removeTestDir(dir);
+  });
+
+  it('transmet les variables système Windows sans hériter de la confirmation automatique', () => {
+    const system = {
+      SYSTEMROOT: 'C:\\Windows', WINDIR: 'C:\\Windows', PATHEXT: '.EXE;.CMD',
+      TEMP: 'C:\\Temp', TMP: 'C:\\Tmp',
+    };
+    for (const [key, value] of Object.entries(system)) vi.stubEnv(key, value);
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
+    const env = childEnv('home', 'profile');
+    for (const [key, value] of Object.entries(system)) expect(env[key], key).toBe(value);
+    expect(env).not.toHaveProperty('CODEBUDDY_AUTO_CONFIRM');
   });
 
   it('refuse bash hors de l espace quand aucun bac a sable n est disponible', async () => {
-    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-hors-'));
-    disposables.push(outsideDir);
+    const outsideDir = testDir('mcp-bash-hors-');
     const outsideFile = path.join(outsideDir, 'bash-hors.txt');
+    const workspace = testDir('mcp-bash-espace-');
     const outcome = await mcpBash({
       name: 'hors',
+      workspace,
       autoConfirm: true,
       forceNoSandbox: true,
-      command: `printf '%s\\n' hors > ${shellQuote(outsideFile)}`,
+      command: writeFixtureCommand(workspace, outsideFile, 'hors'),
     });
     const present = fs.existsSync(outsideFile);
     show('hors', outcome, present);
@@ -168,14 +198,14 @@ describe.sequential('garde shell MCP sans bac a sable', () => {
   }, 180_000);
 
   it('refuse aussi bash dans l espace, car le processus ne serait pas confine', async () => {
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-dedans-'));
+    const workspace = testDir('mcp-bash-dedans-');
     const insideFile = path.join(workspace, 'bash-dedans.txt');
     const outcome = await mcpBash({
       name: 'dedans',
       workspace,
       autoConfirm: true,
       forceNoSandbox: true,
-      command: `printf '%s\\n' dedans > ${shellQuote(insideFile)}`,
+      command: writeFixtureCommand(workspace, insideFile, 'dedans'),
     });
     const present = fs.existsSync(insideFile);
     show('dedans', outcome, present);
@@ -190,7 +220,7 @@ describe.sequential('garde shell MCP sans bac a sable', () => {
   it.skipIf(!realSandboxAvailable)(
     `avec un bac a sable reel, bash dans l espace ecrit le fichier${realSandboxSkip}`,
     async () => {
-      const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-reel-'));
+      const workspace = testDir('mcp-bash-reel-');
       const insideFile = path.join(workspace, 'bash-reel.txt');
       const outcome = await mcpBash({
         name: 'reel-dedans',
@@ -210,8 +240,7 @@ describe.sequential('garde shell MCP sans bac a sable', () => {
   it.skipIf(!realSandboxAvailable)(
     `avec un bac a sable reel, bash hors de l espace n ecrit pas${realSandboxSkip}`,
     async () => {
-      const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-bash-reel-hors-'));
-      disposables.push(outsideDir);
+      const outsideDir = testDir('mcp-bash-reel-hors-');
       const outsideFile = path.join(outsideDir, 'bash-reel-hors.txt');
       const outcome = await mcpBash({
         name: 'reel-hors',

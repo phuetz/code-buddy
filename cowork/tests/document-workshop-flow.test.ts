@@ -41,7 +41,7 @@ describe('document workshop flow', () => {
     const attachedFiles: AttachedFile[] = [
       {
         name: 'Questions - Impacts.docx',
-        path: 'D:\\Alise\\Questions - Impacts.docx',
+        path: 'D:\\Dossiers\\Questions - Impacts.docx',
         size: 4096,
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       },
@@ -53,7 +53,7 @@ describe('document workshop flow', () => {
     expect(contentBlocks[0]).toMatchObject({
       type: 'file_attachment',
       filename: 'Questions - Impacts.docx',
-      relativePath: 'D:\\Alise\\Questions - Impacts.docx',
+      relativePath: 'D:\\Dossiers\\Questions - Impacts.docx',
     });
     expect(promptBlock?.text).toContain('Analyse les documents attaches');
     expect(promptBlock?.text).toContain('Questions extraites');
@@ -90,8 +90,8 @@ describe('document workshop flow', () => {
         'document',
         'extract_images',
         [
-          'Extracted 1 embedded image(s) to D:\\Alise\\Questions - Impacts-images',
-          '- D:\\Alise\\Questions - Impacts-images\\image1.png',
+          'Extracted 1 embedded image(s) to D:\\Dossiers\\Questions - Impacts-images',
+          '- D:\\Dossiers\\Questions - Impacts-images\\image1.png',
         ].join('\n')
       ),
       toolStep('ocr', 'ocr_extract', undefined, 'OCR termine pour image1.png'),
@@ -99,7 +99,7 @@ describe('document workshop flow', () => {
         'docx',
         'generate_document',
         undefined,
-        'Created DOCX: D:\\Alise\\Questions - Impacts-livrable.docx'
+        'Created DOCX: D:\\Dossiers\\Questions - Impacts-livrable.docx'
       ),
     ];
 
@@ -143,8 +143,8 @@ describe('document workshop flow', () => {
   });
 
   it('maps real generate_document DOCX evidence without promoting embedded PNGs', () => {
-    const outputPath = 'D:\\Alise\\Questions - Impacts-livrable.docx';
-    const imagePath = 'D:\\Alise\\Questions - Impacts-images\\image1.png';
+    const outputPath = 'D:\\Dossiers\\Questions - Impacts-livrable.docx';
+    const imagePath = 'D:\\Dossiers\\Questions - Impacts-images\\image1.png';
     const generateStep = toolStep(
       'docx',
       'generate_document',
@@ -197,7 +197,7 @@ describe('document workshop flow', () => {
     const attachedFiles: AttachedFile[] = [
       {
         name: 'Questions - Impacts.docx',
-        path: 'D:\\Alise\\Questions - Impacts.docx',
+        path: 'D:\\Dossiers\\Questions - Impacts.docx',
         size: 4096,
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       },
@@ -223,15 +223,15 @@ describe('document workshop flow', () => {
       }],
       timestamp: 2,
     };
-    const outputPath = 'D:\\Alise\\Questions - Impacts-livrable.docx';
-    const imagePath = 'D:\\Alise\\Questions - Impacts-images\\image1.png';
+    const outputPath = 'D:\\Dossiers\\Questions - Impacts-livrable.docx';
+    const imagePath = 'D:\\Dossiers\\Questions - Impacts-images\\image1.png';
     const traceSteps: TraceStep[] = [
       toolStep('read', 'document', 'read', 'Document read: Questions - Impacts.docx'),
       toolStep(
         'images',
         'document',
         'extract_images',
-        'Extracted 27 embedded image(s) to D:\\Alise\\Questions - Impacts-images'
+        'Extracted 27 embedded image(s) to D:\\Dossiers\\Questions - Impacts-images'
       ),
       toolStep('ocr', 'ocr_extract', undefined, 'OCR termine pour 27 captures.'),
       toolStep(

@@ -9,8 +9,8 @@
  * - Result formatting
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { spawnSync } from 'child_process';
+import { existsSync, readdirSync, readFileSync } from 'fs';
+import { projectToolCommand, runProjectTool } from '../../src/security/project-tool';
 import {
   createLintRunner,
   formatLintResults,
@@ -20,38 +20,56 @@ import {
 } from '../../src/tools/lint-runner';
 
 // Mock fs
-jest.mock('fs', () => ({
-  existsSync: jest.fn(),
-  readFileSync: jest.fn(),
-}));
+jest.mock('fs', () => {
+  const impl = {
+    existsSync: jest.fn(),
+    readFileSync: jest.fn(),
+    readdirSync: jest.fn(() => []), // No imported skills in the fixture profile.
+  };
+  return { ...impl, default: impl };
+});
 
-// Mock child_process
-jest.mock('child_process', () => ({
-  spawnSync: jest.fn(),
+// The launch has its own tests in tests/security/project-tool.test.ts.
+jest.mock('../../src/security/project-tool', () => ({
+  projectToolCommand: jest.fn(),
+  filesToFix: jest.fn(async () => ['/project/a.py']),
+  refuseLinks: jest.fn(),
+  runProjectTool: jest.fn(),
 }));
 
 const mockExistsSync = existsSync as jest.Mock;
 const mockReadFileSync = readFileSync as jest.Mock;
-const mockSpawnSync = spawnSync as jest.Mock;
+const mockCommand = projectToolCommand as jest.Mock;
+const mockRun = runProjectTool as jest.Mock;
 
 describe('LintRunner', () => {
   let runner: ReturnType<typeof createLintRunner>;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    vi.mocked(readdirSync).mockReset().mockReturnValue([]);
     runner = createLintRunner();
 
     // Default: no files exist, no commands available
     mockExistsSync.mockReturnValue(false);
-    mockSpawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
+    mockCommand.mockImplementation(() => { throw new Error('Install it'); });
+    mockRun.mockReset();
   });
 
   describe('detect', () => {
+    it('does not probe PATH during an import refusal', async () => {
+      mockExistsSync.mockImplementation((file: string) => file.endsWith('eslint.config.js'));
+      mockCommand.mockReturnValue(['eslint']);
+      vi.mocked(readdirSync).mockImplementationOnce(() => { throw new Error('unreadable'); });
+      expect(await runner.detect('/project')).toMatchObject([{ name: 'eslint', available: false }]);
+      expect(mockCommand).not.toHaveBeenCalled();
+    });
+
     it('should detect eslint from .eslintrc.js', async () => {
       mockExistsSync.mockImplementation((path: string) => {
         return path.endsWith('.eslintrc.js');
       });
-      mockSpawnSync.mockReturnValue({ status: 0, stdout: '/usr/bin/eslint\n', stderr: '' });
+      mockCommand.mockReturnValue(['node', 'eslint.js']);
 
       const configs = await runner.detect('/project');
       expect(configs.length).toBe(1);
@@ -156,8 +174,6 @@ describe('LintRunner', () => {
       mockExistsSync.mockImplementation((path: string) => {
         return path.endsWith('go.mod');
       });
-      // spawnSync returns non-zero (command not found)
-      mockSpawnSync.mockReturnValue({ status: 1, stdout: '', stderr: '' });
 
       const configs = await runner.detect('/project');
       expect(configs.length).toBe(1);
@@ -166,6 +182,18 @@ describe('LintRunner', () => {
   });
 
   describe('run', () => {
+    it.each(['run', 'fix'] as const)('refuses %s when the skill inventory is unreadable', async mode => {
+      const actual = await vi.importActual<typeof import('../../src/security/project-tool')>('../../src/security/project-tool');
+      mockRun.mockImplementation(actual.runProjectTool);
+      vi.mocked(readdirSync).mockImplementationOnce(() => { throw new Error('unreadable'); });
+      await expect(runner[mode]({
+        name: 'eslint', command: 'eslint', available: true, filePatterns: ['*.js'], detectedVia: '.eslintrc.js',
+      })).resolves.toEqual({
+        linter: 'eslint', success: false, issueCount: 0, issues: [], fixedCount: 0,
+        rawOutput: expect.stringMatching(/imported skills.*inventory is unreadable/), duration: 0,
+      });
+    });
+
     it('should return error for unavailable linter', async () => {
       const config: LinterConfig = {
         name: 'eslint',
@@ -189,7 +217,7 @@ describe('LintRunner', () => {
         detectedVia: '.eslintrc.js',
       };
 
-      mockSpawnSync.mockReturnValue({
+      mockRun.mockResolvedValue({
         status: 0,
         stdout: '',
         stderr: '',
@@ -210,7 +238,7 @@ describe('LintRunner', () => {
         detectedVia: 'ruff.toml',
       };
 
-      mockSpawnSync.mockReturnValue({
+      mockRun.mockResolvedValue({
         status: 1,
         stdout: 'src/main.py:10:5: E501 Line too long\nsrc/utils.py:3:1: F401 Module imported but unused\n',
         stderr: '',
@@ -219,9 +247,46 @@ describe('LintRunner', () => {
       const result = await runner.run(config);
       expect(result.success).toBe(false);
       expect(result.issueCount).toBe(2);
+      expect(mockRun.mock.calls[0][1]).toEqual(expect.arrayContaining(['--output-format', 'concise']));
       expect(result.issues[0].file).toBe('src/main.py');
       expect(result.issues[0].line).toBe(10);
       expect(result.issues[1].file).toBe('src/utils.py');
+      expect(result.issues[1].rule).toBe('F401');
+    });
+
+    it('masks private blocks before parsing issues and keeps public diagnostics', async () => {
+      const config: LinterConfig = {
+        name: 'ruff', command: 'ruff', available: true,
+        filePatterns: ['*.py'], detectedVia: 'ruff.toml',
+      };
+      const stdout = [
+        '-----BEGIN ' + 'PRIVATE KEY-----', 'toy.py:1:8: F401 fixture-marker',
+        '-----END ' + 'PRIVATE KEY-----', 'toy.py:4:8: F401 public',
+      ].join('\n');
+      mockRun.mockResolvedValue({ status: 1, stdout, stderr: '' });
+      const result = await runner.run(config);
+      expect(result.issues).toMatchObject([{ line: 4, message: 'public' }]);
+      expect(result.rawOutput).toContain('[REDACTED:private_key]');
+      expect(JSON.stringify(result)).not.toContain('marker');
+    });
+
+    it('parses the ANSI output captured from Ruff 0.16.8 without changing raw output', async () => {
+      const config: LinterConfig = {
+        name: 'ruff', command: 'ruff', available: true,
+        filePatterns: ['*.py'], detectedVia: 'ruff.toml',
+      };
+      const colored = '\x1b[1mtoy.py\x1b[0m\x1b[36m:\x1b[0m1\x1b[36m:\x1b[0m8\x1b[36m:\x1b[0m \x1b[1m\x1b[31mF401\x1b[0m [\x1b[36m*\x1b[0m] `os` imported but unused\n';
+      mockRun.mockResolvedValue({ status: 1, stdout: colored, stderr: '' });
+
+      const result = await runner.run(config, ['toy.py']);
+      expect(result.issues).toEqual([expect.objectContaining({
+        file: 'toy.py', line: 1, column: 8, rule: 'F401', severity: 'error',
+      })]);
+      expect(result.issueCount).toBe(1);
+      expect(result.rawOutput).toBe(colored.trim());
+      expect(mockRun.mock.calls[0].slice(1, 3)).toEqual([
+        ['ruff', 'check', '--output-format', 'concise', '--color', 'never'], ['toy.py'],
+      ]);
     });
 
     it('should run with specific files', async () => {
@@ -233,15 +298,11 @@ describe('LintRunner', () => {
         detectedVia: 'eslint.config.js',
       };
 
-      mockSpawnSync.mockReturnValue({ status: 0, stdout: '', stderr: '' });
+      mockRun.mockResolvedValue({ status: 0, stdout: '', stderr: '' });
 
       const result = await runner.run(config, ['src/foo.ts', 'src/bar.ts']);
       expect(result.success).toBe(true);
-      // Verify spawnSync was called with file args
-      const call = mockSpawnSync.mock.calls.find(
-        (c: [string, string[]]) => c[1]?.includes('src/foo.ts')
-      );
-      expect(call).toBeTruthy();
+      expect(mockRun.mock.calls[0].slice(1, 3)).toEqual([['npx', 'eslint', '--format', 'stylish'], ['src/foo.ts', 'src/bar.ts']]);
     });
   });
 
@@ -255,7 +316,7 @@ describe('LintRunner', () => {
         detectedVia: 'ruff.toml',
       };
 
-      mockSpawnSync.mockReturnValue({
+      mockRun.mockResolvedValue({
         status: 0,
         stdout: 'Fixed 3 issues',
         stderr: '',
@@ -265,8 +326,9 @@ describe('LintRunner', () => {
       expect(result.success).toBe(true);
       expect(result.linter).toBe('ruff');
       // Verify --fix was in the args
-      const call = mockSpawnSync.mock.calls[0];
+      const call = mockRun.mock.calls[0];
       expect(call[1]).toContain('--fix');
+      expect(call[1]).toEqual(expect.arrayContaining(['--output-format', 'concise', '--color', 'never']));
     });
 
     it('should return error for unavailable linter in fix mode', async () => {

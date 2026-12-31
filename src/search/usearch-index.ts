@@ -302,6 +302,9 @@ export class USearchVectorIndex extends EventEmitter {
     const queryVector = this.normalizeEmbedding(query);
     this.validateEmbedding(queryVector, 'search');
 
+    // Native usearch rejects a search before any vectors have been inserted.
+    if (this.size() === 0) return [];
+
     // Search with expansion factor for better recall
     const results = this.index.search(queryVector, k);
 

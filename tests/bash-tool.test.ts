@@ -141,7 +141,7 @@ describe('BashTool', () => {
       // Using ripgrep via BashTool.grep() for fast searching
       const result = await bashTool.grep('test', '.');
       // May succeed or fail depending on matches, but shouldn't be blocked
-      expect(result.success).toBe(true);
+      expect(result.success, result.error).toBe(true);
     });
   });
 

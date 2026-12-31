@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../utils/git-safety.js';
 /**
  * Changelog Generator
  *
@@ -184,7 +185,7 @@ export class ChangelogGenerator {
   private getTags(): Array<{ name: string; date: Date }> {
     try {
       const output = execSync(
-        'git tag --sort=-creatordate --format="%(refname:short)|%(creatordate:iso)"',
+        safeGitCommand('git tag --sort=-creatordate --format="%(refname:short)|%(creatordate:iso)"'),
         { cwd: this.options.repoPath, encoding: 'utf-8' }
       );
 
@@ -211,7 +212,7 @@ export class ChangelogGenerator {
     try {
       const format = '%H|%h|%s|%b|%an|%aI';
       const output = execSync(
-        `git log --format="${format}" --no-merges`,
+        safeGitCommand(`git log --format="${format}" --no-merges`),
         { cwd: this.options.repoPath, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 }
       );
 

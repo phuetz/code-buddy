@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 /**
  * Voice Input Support (Aider inspired)
  *
@@ -96,7 +97,9 @@ export async function recordAudio(
         return new Promise((resolve, reject) => {
           logger.info('Recording... Press Enter to stop.');
 
-          const child = spawn('sh', ['-c', cmd.replace(durationSeconds.toString(), '30')], {
+          // `cmd` already omits any duration here: rewriting "0" would corrupt `tempFile`.
+          // `exec`: SIGINT must reach the recorder, not only the shell, which would leave it running.
+          const child = spawn('sh', ['-c', `exec ${cmd}`], {
             stdio: ['ignore', 'ignore', 'ignore'],
           });
 
@@ -131,23 +134,21 @@ export async function transcribeWithWhisperAPI(
   apiKey: string,
   language?: string
 ): Promise<string> {
-  const FormData = (await import('form-data')).default;
   const form = new FormData();
 
   const buffer = await UnifiedVfsRouter.Instance.readFileBuffer(audioPath);
-  form.append('file', buffer, { filename: path.basename(audioPath) });
+  form.append('file', new Blob([new Uint8Array(buffer)]), path.basename(audioPath));
   form.append('model', 'whisper-1');
   if (language) {
     form.append('language', language);
   }
 
-  const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+  const response = await guardedModelFetch()('https://api.openai.com/v1/audio/transcriptions', {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
-      ...form.getHeaders(),
     },
-    body: form as unknown as BodyInit,
+    body: form,
   });
 
   if (!response.ok) {

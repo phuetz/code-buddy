@@ -161,6 +161,34 @@ describe('AutoRepairMiddleware', () => {
       expect(result.action).toBe('continue');
     });
 
+    it('does not spend another repair attempt on a failure from a previous tool round', async () => {
+      const mw = new AutoRepairMiddleware();
+      const failed = toolResultEntry('Cannot find module /wrong/project/file.mjs');
+      failed.toolResult = { success: false, error: failed.content };
+      expect((await mw.afterTurn(makeContext({ history: [failed] }))).action).toBe('warn');
+
+      const recovered = toolResultEntry('All tests passed');
+      recovered.toolResult = { success: true, output: recovered.content };
+      const result = await mw.afterTurn(makeContext({
+        history: [failed, assistantEntry('Use the correct path and rerun.'), recovered],
+      }));
+      expect(result.action).toBe('continue');
+      expect(mw.getAttemptCount()).toBe(0);
+    });
+
+    it('still reports a failed tool when another tool in the same round succeeds', async () => {
+      const mw = new AutoRepairMiddleware();
+      const failed = toolResultEntry('SyntaxError: Unexpected token');
+      failed.toolResult = { success: false, error: failed.content };
+      const passed = toolResultEntry('All tests passed');
+      passed.toolResult = { success: true, output: passed.content };
+      const result = await mw.afterTurn(makeContext({
+        history: [assistantEntry('Run both checks.'), failed, passed],
+      }));
+      expect(result.action).toBe('warn');
+      expect(mw.getAttemptCount()).toBe(1);
+    });
+
     it('stops after max repair attempts', async () => {
       const mw = new AutoRepairMiddleware({ maxRepairAttempts: 2 });
       const ctx = makeContext({

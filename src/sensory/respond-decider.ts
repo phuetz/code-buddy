@@ -446,8 +446,9 @@ function isDirectGreeting(text: string): boolean {
   if (!t) return false;
   const words = t.split(' ');
   if (words.length > 3) return false;
+  // The same greeting said again ("salut salut salut") is still a greeting.
   return (
-    /^(bonjour|bonsoir|salut|coucou|hello|hey|yo)$/.test(t) ||
+    /^(bonjour|bonsoir|salut|coucou|hello|hey|yo)(?: \1){0,2}$/.test(t) ||
     /^(bonjour|bonsoir|salut|coucou|hello|hey|yo) (ça|ca) va$/.test(t)
   );
 }
@@ -471,9 +472,9 @@ export function isConversationClosing(text: string): boolean {
 function makeDefaultJudge(): JudgeFn {
   return async (transcript: string, context: string[]): Promise<boolean> => {
     const { CodeBuddyClient } = await import('../codebuddy/client.js');
-    const { resolveVoiceModel } = await import('./voice-loop.js');
+    const { resolveRegisteredVoiceModel } = await import('./voice-model-port.js');
     const model = process.env.CODEBUDDY_SENSORY_RESPOND_DECISION_MODEL;
-    const route = await resolveVoiceModel(transcript);
+    const route = await resolveRegisteredVoiceModel(transcript);
     const client = new CodeBuddyClient(route.apiKey, model || route.model, route.baseURL);
     const sys =
       "Tu es un robot compagnon dans une pièce où des humains parlent ENTRE EUX. Tu n'as PAS été " +

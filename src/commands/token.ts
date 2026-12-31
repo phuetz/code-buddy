@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 
 import type { ApiScope } from '../server/types.js';
+import { APPROVAL_SCOPE } from '../server/auth/approval-scope.js';
 import { decodeToken, generateToken } from '../server/auth/jwt.js';
 
 export const TOKEN_ROLE_SCOPES = {
@@ -372,6 +373,9 @@ export function printMintedToken(
 /** Scopes added by default to `buddy fleet token` (user role, no --scopes): a fleet token can listen to peers and invoke them. */
 export const FLEET_TOKEN_EXTRA_SCOPES = ['fleet:listen', 'peer:invoke'] as const;
 
+/** Scope added by default to `buddy token` (user role, no --scopes). Absent from the fleet token. */
+export const MOBILE_TOKEN_EXTRA_SCOPES = [APPROVAL_SCOPE] as const;
+
 function attachTokenOptions(command: Command, deps: TokenCommandDependencies = {}, fleet = false): Command {
   return command
     .option('--env <file>', 'Read JWT_SECRET (and Telegram keys) from a service env file')
@@ -381,14 +385,15 @@ function attachTokenOptions(command: Command, deps: TokenCommandDependencies = {
     .option('--ttl <dur>', 'expiry, e.g. 15m / 24h / 30d', DEFAULT_TTL)
     .option('--scopes <csv>', fleet
       ? `override scopes (default: those of --role, plus ${FLEET_TOKEN_EXTRA_SCOPES.join(', ')} for --role user)`
-      : 'override scopes (default: those of --role)')
+      : `override scopes (default: those of --role, plus ${MOBILE_TOKEN_EXTRA_SCOPES.join(', ')} for --role user)`)
     .option('--url <base>', 'public base URL of buddy server (default: CODEBUDDY_SERVER_URL or http://127.0.0.1:<port>)')
     .option('--qr', 'print an ANSI QR (qrencode -t ANSIUTF8)')
     .option('--json', 'machine-readable JSON on stdout')
     .option('--telegram', 'send the open URL via Telegram (CODEBUDDY_SENSORY_ALERT_TOKEN/_CHAT)')
     .action(async (options: TokenMintOptions) => {
-      if (fleet && (options.scopes === undefined || options.scopes.trim() === '') && parseRole(options.role) === 'user') {
-        options.scopes = [...defaultScopesForRole('user'), ...FLEET_TOKEN_EXTRA_SCOPES].join(',');
+      if ((options.scopes === undefined || options.scopes.trim() === '') && parseRole(options.role) === 'user') {
+        const extra = fleet ? FLEET_TOKEN_EXTRA_SCOPES : MOBILE_TOKEN_EXTRA_SCOPES;
+        options.scopes = [...defaultScopesForRole('user'), ...extra].join(',');
       }
       const result = await mintBuddyToken(options, deps);
       if (!result.ok) {

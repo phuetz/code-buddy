@@ -14,7 +14,8 @@ describe('gatesForComplexity exhaustiveness (P3)', () => {
     expect(g.includeUserModelDirective).toBe(false);
     expect(g.includeExecutionDiscipline).toBe(false);
     expect(g.includeBootstrap).toBe(false);
-    expect(g.includeWritingRules).toBe(true); // the one thing trivial keeps
+    expect(g.includeWritingRules).toBe(true);
+    expect(g.includeIdentity).toBe(true);
   });
 
   it('simple disables execution-discipline and user-model (cheap tier)', () => {
@@ -26,9 +27,12 @@ describe('gatesForComplexity exhaustiveness (P3)', () => {
     expect(g.includeMemoryDirective).toBe(true);
   });
 
-  it('complex enables everything', () => {
+  it('complex enables all instructions and keeps prefix variation off', () => {
     const g = gatesForComplexity('complex');
-    expect(Object.values(g).every((v) => v === true)).toBe(true);
+    const { includeVariation, ...instructions } = g;
+    expect(Object.values(instructions).every((v) => v === true)).toBe(true);
+    expect(includeVariation).toBe(false);
+    expect(gatesForComplexity('simple').includeVariation).toBe(false);
   });
 
   it('every tier returns an exhaustive object (no undefined keys)', () => {

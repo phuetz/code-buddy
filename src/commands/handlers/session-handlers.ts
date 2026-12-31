@@ -4,11 +4,11 @@
  * Manage session history with replay capability (Mistral Vibe-style).
  */
 
-import { existsSync, readFileSync, readdirSync, statSync, unlinkSync, rmdirSync } from 'fs';
+import { lstatSync, readFileSync, readdirSync, statSync, unlinkSync, rmdirSync } from 'fs';
 import { join } from 'path';
-import { homedir } from 'os';
 import { ChatEntry } from '../../agent/codebuddy-agent.js';
 import { failureFlag } from '../slash-failure.js';
+import { getCodeBuddyProfilePath } from '../../utils/codebuddy-home.js';
 import {
   InteractionLogger,
   SessionData,
@@ -113,8 +113,8 @@ export function cleanupSessions(options: {
   keep?: number;
   dryRun?: boolean;
 }): { deletedCount: number; freedBytes: number; sessionIds: string[] } {
-  const LOG_DIR = join(homedir(), '.codebuddy', 'logs');
-  if (!existsSync(LOG_DIR)) {
+  const logDir = getCodeBuddyProfilePath('logs');
+  if (!lstatSync(logDir, { throwIfNoEntry: false })?.isDirectory()) {
     return { deletedCount: 0, freedBytes: 0, sessionIds: [] };
   }
 
@@ -126,19 +126,16 @@ export function cleanupSessions(options: {
     shortId: string;
   }> = [];
 
-  const dateDirs = readdirSync(LOG_DIR).filter(d => {
-    try {
-      return statSync(join(LOG_DIR, d)).isDirectory();
-    } catch {
-      return false;
-    }
-  });
+  const dateDirs = readdirSync(logDir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory())
+    .map(entry => join(logDir, entry.name));
 
-  for (const dateDir of dateDirs) {
-    const dir = join(LOG_DIR, dateDir);
+  for (const dir of dateDirs) {
     let files: string[];
     try {
-      files = readdirSync(dir).filter(f => f.endsWith('.json'));
+      files = readdirSync(dir, { withFileTypes: true })
+        .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
+        .map(entry => entry.name);
     } catch {
       continue;
     }
@@ -212,8 +209,7 @@ export function cleanupSessions(options: {
 
   // Clean up empty date directories
   if (!options.dryRun) {
-    for (const dateDir of dateDirs) {
-      const dir = join(LOG_DIR, dateDir);
+    for (const dir of dateDirs) {
       try {
         const remaining = readdirSync(dir);
         if (remaining.length === 0) {

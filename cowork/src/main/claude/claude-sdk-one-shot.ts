@@ -1,3 +1,6 @@
+import { withModelTransport } from '../../../../src/providers/sdk-transport';
+import { isSameAddress } from '../../shared/same-address';
+import { resolvePiLimits } from '../config/model-capability-bridge';
 import { completeSimple, type UserMessage as PiUserMessage } from '@mariozechner/pi-ai';
 import type { ApiTestInput, ApiTestResult } from '../../renderer/types';
 import { PROVIDER_PRESETS, type AppConfig, type CustomProtocolType } from '../config/config-store';
@@ -14,7 +17,8 @@ import {
 } from '../config/auth-utils';
 import { log, logWarn } from '../utils/logger';
 import { normalizeGeneratedTitle } from '../session/session-title-utils';
-import { getSharedAuthStorage } from './shared-auth';
+import { probeKey, checkModelAddress } from '../config/model-address';
+import { resolvePiApiKey } from './pi-api-key';
 import {
   applyPiModelRuntimeOverrides,
   buildSyntheticPiModel,
@@ -51,7 +55,7 @@ function resolveProbeApiKey(
   explicitApiKey: string | undefined,
   config: AppConfig
 ): string {
-  const candidateApiKey = explicitApiKey ?? config.apiKey?.trim() ?? '';
+  const candidateApiKey = probeKey({ ...input, apiKey: explicitApiKey, baseUrl: effectiveBaseUrl }, config);
   if (candidateApiKey) {
     return candidateApiKey;
   }
@@ -182,10 +186,13 @@ function mapPiAiError(errorText: string, durationMs: number, provider?: string):
 async function runPiAiOneShot(
   prompt: string,
   systemPrompt: string,
-  config: AppConfig
+  config: AppConfig,
+  oneShot: { disableReasoning?: boolean } = {}
 ): Promise<{ text: string; hasThinking: boolean; durationMs: number }> {
   const modelString = resolvePiModelString(config);
-  const keyProvider = config.customProtocol || config.provider || 'anthropic';
+  const keyProvider = config.provider === 'chatgpt'
+    ? 'openai-codex'
+    : config.customProtocol || config.provider || 'anthropic';
   const parts = modelString.split('/');
   const provider = parts.length >= 2 ? parts[0] : keyProvider || 'anthropic';
 
@@ -218,12 +225,16 @@ async function runPiAiOneShot(
       routeProtocol: effectiveProtocol,
       baseUrl: effectiveBaseUrl,
     });
+    const limits = await resolvePiLimits(synthetic.modelId, effectiveBaseUrl, config);
     piModel = buildSyntheticPiModel(
       synthetic.modelId,
       synthetic.provider,
       effectiveProtocol,
       effectiveBaseUrl || '',
-      api
+      api,
+      undefined,
+      limits.contextWindow,
+      limits.maxTokens
     );
     piModel = applyPiModelRuntimeOverrides(piModel, {
       configProvider: keyProvider,
@@ -232,22 +243,19 @@ async function runPiAiOneShot(
       customProtocol: config.customProtocol,
     });
     logWarn('[OneShot] Model not in pi-ai registry, using synthetic model:', modelString, '→', api);
+  } else {
+    const limits = await resolvePiLimits(piModel.id, effectiveBaseUrl || piModel.baseUrl, config);
+    piModel = { ...piModel, ...limits };
   }
 
   // piModel is guaranteed non-undefined after synthetic fallback
-  const resolvedModel = piModel!;
+  const resolvedModel = effectiveBaseUrl && !isSameAddress(piModel.baseUrl, effectiveBaseUrl)
+    ? { ...piModel, baseUrl: effectiveBaseUrl } : piModel;
 
-  // Set API key via AuthStorage (for agent sessions) AND env vars (for pi-ai completeSimple)
-  const apiKey = config.apiKey?.trim();
-  if (apiKey) {
-    const authStorage = getSharedAuthStorage();
-    // Set for the config provider
-    authStorage.setRuntimeApiKey(provider, apiKey);
-    // Also set for the model's native provider if different
-    if (resolvedModel.provider !== provider) {
-      authStorage.setRuntimeApiKey(resolvedModel.provider, apiKey);
-    }
-  }
+  checkModelAddress(config, resolvedModel.baseUrl || effectiveBaseUrl);
+  const apiKey = await resolvePiApiKey(config) ||
+    (config.provider === 'ollama' || config.provider === 'lmstudio' ? 'local' : undefined);
+  if (!apiKey) throw new Error('No key configured for this endpoint');
 
   const start = Date.now();
 
@@ -263,14 +271,24 @@ async function runPiAiOneShot(
     'api:',
     resolvedModel.api
   );
-  const response = await completeSimple(
+  const response = await withModelTransport(() => completeSimple(
     resolvedModel,
     {
       systemPrompt,
       messages: [userMsg],
     },
-    { apiKey: apiKey || undefined }
-  );
+    {
+      apiKey: apiKey || undefined,
+      ...(oneShot.disableReasoning && config.provider === 'ollama'
+        ? { onPayload: (payload: unknown) => withReasoningOff(payload) }
+        : {}),
+    }
+  ));
+
+  // pi-ai resolves provider failures as AssistantMessages rather than rejecting.
+  if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+    throw new Error(response.errorMessage || 'Provider request failed without an error message.');
+  }
 
   // Extract text and thinking content from response
   const textBlocks = response.content.filter((b) => b.type === 'text');
@@ -293,6 +311,17 @@ async function runPiAiOneShot(
     thinkingBlocks.length
   );
   return { text, hasThinking, durationMs: Date.now() - start };
+}
+
+/**
+ * Ollama (OpenAI route) honours `reasoning_effort: "none"`; without it a thinking model such as
+ * gemma4 spends ~500 tokens reasoning before a three-word title (measured 21-22/11).
+ */
+function withReasoningOff(payload: unknown): unknown {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const body = payload as Record<string, unknown>;
+  if (body.reasoning_effort !== undefined) return undefined;
+  return { ...body, reasoning_effort: 'none' };
 }
 
 function normalizeProbeAck(raw: string): string {
@@ -371,7 +400,8 @@ export async function generateTitleWithClaudeSdk(
     const result = await runPiAiOneShot(
       titlePrompt,
       'Generate a concise title. Reply with only the title text and no extra markup.',
-      config
+      config,
+      { disableReasoning: true }
     );
     const title = normalizeGeneratedTitle(result.text);
     if (!title && result.hasThinking) {

@@ -21,12 +21,13 @@ interface CostSummary {
 }
 
 function formatUSD(n: number): string {
+  if (n === 0) return '$0.00';
   if (n < 0.01) return '<$0.01';
   if (n < 10) return `$${n.toFixed(2)}`;
   return `$${n.toFixed(1)}`;
 }
 
-export function LiveBudgetMeter() {
+export function LiveBudgetMeter({ showUnavailable = false }: { showUnavailable?: boolean }) {
   const { t } = useTranslation();
   const messages = useActiveSessionMessages();
   const [summary, setSummary] = useState<CostSummary | null>(null);
@@ -73,7 +74,7 @@ export function LiveBudgetMeter() {
     return { pct: p, colorClass: color, textClass: text, quotaLabel: label };
   }, [summary]);
 
-  if (!summary) return null;
+  if (!summary) return showUnavailable ? <span>{t('shell.status.unavailable')}</span> : null;
 
   const sessionCostLabel = formatUSD(summary.sessionCost ?? 0);
   const tooltip = [
@@ -99,7 +100,7 @@ export function LiveBudgetMeter() {
           />
         </div>
       )}
-      <span className={`text-[10px] font-medium tabular-nums ${textClass}`}>
+      <span className={`text-[10px] font-medium tabular-nums ${textClass === 'text-text-muted' ? 'text-text-secondary' : textClass}`}>
         {sessionCostLabel}
       </span>
     </div>

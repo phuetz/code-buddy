@@ -1,3 +1,4 @@
+import { canCreateSymlink, directoryLink } from '../../setup/platform-fixtures.js';
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -202,7 +203,7 @@ expire = "2026-12-31"
     expect(decideAutonomousAction(move(home, { targets: [file] }), ctx).decision).toBe('deny');
   });
 
-  it.skipIf(process.platform === 'win32')('refuses a hard link that could change a guarded inode', () => {
+  it('refuses a hard link that could change a guarded inode', () => {
     const home = sandboxHome();
     const guarded = path.join(home, '.codebuddy', 'lisa', 'mandats.toml');
     const alias = path.join(home, 'Téléchargements', 'rangé', 'anodin.toml');
@@ -219,17 +220,17 @@ expire = "2026-12-31"
     }
   });
 
-  it.skipIf(process.platform === 'win32')('a dangling symlink cannot hide where a write lands', () => {
+  it.skipIf(!canCreateSymlink())('a dangling symlink cannot hide where a write lands', () => {
     const home = sandboxHome();
     const trap = path.join(home, 'Téléchargements', 'pendant');
     symlinkSync(path.join(home, '.codebuddy', 'lisa', 'pas-encore', 'injecte.json'), trap);
     expect(decideAutonomousAction(move(home, { targets: [trap] }), context(home)).decision).toBe('deny');
   });
 
-  it.skipIf(process.platform === 'win32')('a symlink planted in an allowed folder is judged by where it leads', () => {
+  it('a symlink planted in an allowed folder is judged by where it leads', () => {
     const home = sandboxHome();
     const trap = path.join(home, 'Téléchargements', 'piège');
-    symlinkSync(path.join(home, '.codebuddy', 'lisa'), trap);
+    symlinkSync(path.join(home, '.codebuddy', 'lisa'), trap, directoryLink);
     const request = move(home, { targets: [path.join(trap, 'mandats.toml')] });
     expect(decideAutonomousAction(request, context(home)).decision).toBe('deny');
   });
@@ -283,10 +284,10 @@ expire = "2026-12-31"
     expect(loaded.mandates).toEqual([]);
   });
 
-  it.skipIf(process.platform === 'win32')('refuses a file reached through a symlinked directory', () => {
+  it('refuses a file reached through a symlinked directory', () => {
     const real = write(VALID);
     const aliasDir = path.join(path.dirname(path.dirname(real)), `alias-${path.basename(path.dirname(real))}`);
-    symlinkSync(path.dirname(real), aliasDir);
+    symlinkSync(path.dirname(real), aliasDir, directoryLink);
     dirs.push(aliasDir);
     expect(loadMandates(path.join(aliasDir, 'mandats.toml')).mandates).toEqual([]);
     expect(loadMandates(real).mandates).toHaveLength(1);
@@ -300,11 +301,15 @@ expire = "2026-12-31"
     expect(loadMandates(file).mandates).toHaveLength(1);
   });
 
-  it.skipIf(process.platform === 'win32')('refuses a symlinked or group-writable file', () => {
+  it.skipIf(!canCreateSymlink())('refuses a symlinked file', () => {
     const real = write(VALID);
     const link = path.join(path.dirname(real), 'lien.toml');
     symlinkSync(real, link);
     expect(loadMandates(link).mandates).toEqual([]);
+  });
+
+  // POSIX group mode bits have no Windows chmod equivalent.
+  it.skipIf(process.platform === 'win32')('refuses a group-writable file', () => {
     expect(loadMandates(write(VALID, 0o664)).mandates).toEqual([]);
   });
 });

@@ -1,3 +1,4 @@
+import { isLoopbackHostOrAddress as isLoopbackHostname } from '../../shared/network/loopback.js';
 /**
  * Remote Gateway
  * WebSocket 控制平面，管理远程连接和消息路由
@@ -39,12 +40,6 @@ interface WSMessage {
   requestId?: string;
 }
 
-function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return normalized === 'localhost'
-    || normalized === '::1'
-    || normalized.startsWith('127.');
-}
 
 function isTrustedWebSocketOrigin(origin: string): boolean {
   try {

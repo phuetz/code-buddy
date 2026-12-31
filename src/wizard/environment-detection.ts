@@ -1,4 +1,9 @@
+import { readCatalogueBody } from '../providers/model-discovery.js';
+import { findRuntimeProvider, savedProviderAddress } from '../providers/provider-catalog.js';
+import { modelFetch } from '../providers/model-egress.js';
+import { getStartupProviderModels } from '../config/provider-model-data.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
+import { getSettingsManager } from '../utils/settings-manager.js';
 /**
  * Environment capability detection for onboarding / `buddy try` / `buddy doctor`.
  *
@@ -20,6 +25,17 @@ export interface OllamaModelCandidate {
   family?: string;
   parameterSize?: string;
   quantizationLevel?: string;
+  capabilities?: string[];
+}
+
+/** Non-conversational models should be identified, never offered as chat defaults. */
+export function localModelPurpose(model: OllamaModelCandidate): string | null {
+  if (model.capabilities?.includes('embedding') && !model.capabilities.includes('completion')
+      || /(?:embed|nomic-bert|bge-|e5-)/i.test(model.name)) {
+    return 'embeddings (search indexing)';
+  }
+  if (/^moondream(?:[:/-]|$)/i.test(model.name)) return 'vision (image descriptions)';
+  return null;
 }
 
 export interface DetectedCapability {
@@ -54,14 +70,14 @@ export interface EnvironmentSnapshot {
   ready: boolean;
 }
 
-const OLLAMA_DEFAULT_HOST = getOllamaBaseUrl();
+const OLLAMA_DEFAULT_HOST = getOllamaBaseUrl({});
 const LMSTUDIO_DEFAULT_HOST = 'http://localhost:1234';
 
 async function fetchJson(url: string, timeoutMs = 1500): Promise<unknown | null> {
   try {
-    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    const res = await modelFetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
-    return await res.json();
+    return await readCatalogueBody(res);
   } catch {
     return null;
   }
@@ -73,14 +89,36 @@ function normalizeHost(raw: string): string {
   return host.replace(/\/+$/, '');
 }
 
-/** Probe a local Ollama runtime (respects OLLAMA_HOST when set). */
-export async function detectOllama(): Promise<DetectedCapability> {
-  const host = normalizeHost(process.env.OLLAMA_HOST || OLLAMA_DEFAULT_HOST);
+/**
+ * Host to probe: an explicit OLLAMA_HOST / OLLAMA_BASE_URL, else the Ollama
+ * server saved by `buddy onboard`, else the local default. Without the saved
+ * host, `doctor` checked 127.0.0.1 after onboarding on a remote server.
+ */
+export function resolveOllamaProbeHost(env: NodeJS.ProcessEnv, savedBaseURL?: string): string {
+  if (env.OLLAMA_HOST?.trim() || env.OLLAMA_BASE_URL?.trim()) return getOllamaBaseUrl(env);
+  if (savedBaseURL?.trim()) return getOllamaBaseUrl({ OLLAMA_HOST: savedBaseURL });
+  return OLLAMA_DEFAULT_HOST;
+}
+
+function savedLocalBaseURL(provider: string): string | undefined {
+  try {
+    const saved = getSettingsManager().readUserSettingsIfPresent({ preserveMissingModelFields: true });
+    return findRuntimeProvider(saved?.provider)?.id === provider ? savedProviderAddress(provider, saved?.baseURL) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Probe the Ollama runtime (OLLAMA_HOST, else the saved server, else local). */
+export async function detectOllama(baseURL?: string): Promise<DetectedCapability> {
+  const host = baseURL ? getOllamaBaseUrl({ OLLAMA_HOST: baseURL })
+    : normalizeHost(resolveOllamaProbeHost(process.env, savedLocalBaseURL('ollama')));
   const body = (await fetchJson(`${host}/api/tags`)) as {
     models?: Array<{
       name: string;
       model?: string;
       size?: number;
+      capabilities?: string[];
       details?: {
         family?: string;
         parameter_size?: string;
@@ -105,6 +143,7 @@ export async function detectOllama(): Promise<DetectedCapability> {
       if (!name) return null;
       return {
         name,
+        ...(Array.isArray(model.capabilities) ? { capabilities: model.capabilities } : {}),
         ...(typeof model.size === 'number' && Number.isFinite(model.size) && model.size > 0
           ? { sizeBytes: model.size }
           : {}),
@@ -124,14 +163,16 @@ export async function detectOllama(): Promise<DetectedCapability> {
     modelDetails,
     detail: models.length
       ? `running · ${models.length} model${models.length === 1 ? '' : 's'}`
-      : 'running · no model pulled yet (run: ollama pull qwen3:8b)',
-    setupCommand: models.length ? undefined : 'ollama pull qwen3:8b',
+      : `running · no model pulled yet (run: ollama pull ${getStartupProviderModels().ollama.defaultModel})`,
+    setupCommand: models.length ? undefined : `ollama pull ${getStartupProviderModels().ollama.defaultModel}`,
   };
 }
 
 /** Probe a local LM Studio server. */
 export async function detectLmStudio(): Promise<DetectedCapability> {
-  const host = normalizeHost(process.env.LMSTUDIO_HOST || LMSTUDIO_DEFAULT_HOST);
+  const host = normalizeHost(process.env.LMSTUDIO_HOST || process.env.LM_STUDIO_HOST ||
+    process.env.LMSTUDIO_BASE_URL || process.env.LM_STUDIO_BASE_URL ||
+    savedLocalBaseURL('lmstudio') || LMSTUDIO_DEFAULT_HOST).replace(/\/v1$/, '');
   const body = (await fetchJson(`${host}/v1/models`)) as { data?: { id: string }[] } | null;
   const base: DetectedCapability = {
     id: 'lmstudio',
@@ -266,7 +307,7 @@ export async function detectEnvironment(options: { offline?: boolean } = {}): Pr
   // Offline: no HTTP probe and no OAuth refresh — only local credential files are read.
   const [ollama, lmstudio, chatgpt, xai] = await Promise.all(options.offline
     ? [
-      notProbedLocalRuntime('ollama', 'Ollama (local, $0)', process.env.OLLAMA_HOST || OLLAMA_DEFAULT_HOST, 'ollama serve'),
+      notProbedLocalRuntime('ollama', 'Ollama (local, $0)', getOllamaBaseUrl(), 'ollama serve'),
       notProbedLocalRuntime('lmstudio', 'LM Studio (local, $0)', process.env.LMSTUDIO_HOST || LMSTUDIO_DEFAULT_HOST, 'Start the LM Studio local server'),
       detectChatGptOAuthOffline(),
       detectXaiOAuth(),
@@ -309,7 +350,7 @@ export function renderDetectionSummary(snapshot: EnvironmentSnapshot): string {
   const lines: string[] = ['  Detected on this machine:'];
   for (const cap of snapshot.capabilities) {
     const mark = cap.available ? '✓' : '○';
-    const cost = cap.available && cap.free ? '  ($0)' : '';
+    const cost = cap.available && cap.free && !cap.label.includes('$0') ? '  ($0)' : '';
     lines.push(`    ${mark} ${cap.label} — ${cap.detail}${cost}`);
   }
   return lines.join('\n');

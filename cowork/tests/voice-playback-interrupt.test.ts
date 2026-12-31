@@ -77,7 +77,7 @@ describe('voice playback interruption', () => {
   });
 
   it('queues streamed sentences in order and applies the saved local voice rate', async () => {
-    const speak = vi.fn(async () => ({
+    const speak = vi.fn(async (_text: string) => ({
       ok: true,
       audio: new ArrayBuffer(44),
     }));
@@ -132,8 +132,8 @@ describe('voice playback interruption', () => {
   });
 
   it('waits for acknowledgement playback before a caller can reopen the microphone', async () => {
-    const speak = vi.fn(async () => ({ ok: true, audio: new ArrayBuffer(44) }));
-    let finishPlayback: (() => void) | null = null;
+    const speak = vi.fn(async (_text: string) => ({ ok: true, audio: new ArrayBuffer(44) }));
+    const playback = { finish: null as (() => void) | null };
 
     class FakeAudio {
       paused = false;
@@ -147,7 +147,7 @@ describe('voice playback interruption', () => {
       }
 
       async play() {
-        finishPlayback = () => {
+        playback.finish = () => {
           this.ended = true;
           for (const listener of this.listeners.get('ended') ?? []) listener();
         };
@@ -174,13 +174,13 @@ describe('voice playback interruption', () => {
     await vi.waitFor(() => expect(speak).toHaveBeenCalledTimes(1));
     expect(resolved).toBe(false);
 
-    finishPlayback?.();
+    playback.finish?.();
     await acknowledgement;
     expect(resolved).toBe(true);
   });
 
   it('releases an acknowledgement wait when local playback is interrupted', async () => {
-    const speak = vi.fn(async () => ({ ok: true, audio: new ArrayBuffer(44) }));
+    const speak = vi.fn(async (_text: string) => ({ ok: true, audio: new ArrayBuffer(44) }));
     const pause = vi.fn();
 
     class FakeAudio {

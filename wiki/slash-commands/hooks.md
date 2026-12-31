@@ -24,7 +24,6 @@ Gérer les actions déclenchées autour des opérations.
 
 Attendu : Liste des hooks de cycle de vie
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/hooks/terminal.txt)
 
 ## Invocation prévue
 

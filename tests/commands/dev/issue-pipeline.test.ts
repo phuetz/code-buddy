@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../../src/utils/git-safety.js';
 /**
  * Tests for Issue-to-PR Pipeline
  */
@@ -295,7 +296,7 @@ describe('runIssuePipeline', () => {
     expect(result.branch).toBe('feat/101-fix-rm-rf-shell-risk');
     expect(mockExecFileSync).toHaveBeenCalledWith(
       'git',
-      ['checkout', '-b', 'feat/101-fix-rm-rf-shell-risk'],
+      [...GIT_SAFETY_ARGS, 'checkout', '-b', 'feat/101-fix-rm-rf-shell-risk'],
       expect.any(Object),
     );
     expect(mockExecFileSync).toHaveBeenCalledWith(
@@ -303,5 +304,36 @@ describe('runIssuePipeline', () => {
       ['pr', 'create', '--title', 'feat: Fix && rm -rf / shell risk', '--body', expect.stringContaining('Closes #101')],
       expect.any(Object),
     );
+  });
+
+  it.each(['commit', 'push', 'pr'])('reports a failed result when %s fails', async (step) => {
+    const issueData = {
+      number: 102,
+      title: 'Fail closed on publication errors',
+      body: 'Test',
+      labels: [],
+    };
+
+    mockExecSync.mockReturnValueOnce(JSON.stringify(issueData));
+    mockRunWorkflow.mockResolvedValue({
+      runId: 'run-publish-failure',
+      status: 'completed',
+      artifactPaths: [],
+    });
+    mockExecFileSync.mockImplementation((command: string, args: string[]) => {
+      if (command === (step === 'pr' ? 'gh' : 'git') && args.includes(step)) {
+        throw new Error(step + ' rejected');
+      }
+      return '';
+    });
+
+    const result = await runIssuePipeline('102', createMockAgent() as never);
+
+    expect(result.status).toBe('failed');
+    expect(result.error).toContain(step + ' rejected');
+    if (step === 'commit') {
+      expect(console.log).not.toHaveBeenCalledWith('Changes are committed on branch:', result.branch);
+    }
+    expect(result.prUrl).toBeUndefined();
   });
 });

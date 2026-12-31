@@ -22,7 +22,7 @@ Without `CODEBUDDY_SHADOW_CMD`, Code Buddy selects `npm run typecheck` when `pac
 
 ## Architecture
 
-All file-writing tools meet at the shared write-gate plumbing after user confirmation. With the feature enabled, the plumbing lazily obtains one `ShadowWorkspace` per repository and sends it the complete proposed contents. Multi-file patches are validated as one batch.
+After user confirmation, `text-editor`, `multi-edit` and `apply-patch` call `maybeReviewGatedWrite`. Shell commands bypass this gate, including commands that modify files. When enabled, the gate lazily opens one `ShadowWorkspace` per repository and sends it the complete proposed contents. It validates multi-file patches as one batch.
 
 The workspace is stored outside the project at `~/.codebuddy/shadow/<sha256-of-repository-path>/`. On its first run it is created with `git worktree add --detach`. Before every uncached validation it checks out the real repository's current `HEAD` in detached mode and removes artifacts from the preceding attempt. Proposed contents are then written only in the shadow. If the main repository has `node_modules`, the shadow links to it; it never runs `npm install`.
 

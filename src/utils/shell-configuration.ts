@@ -1,3 +1,5 @@
+import { win32 } from 'node:path';
+import { POWERSHELL_ARGS_PREFIX } from './shell-startup.js';
 import { resolveExecutable } from './command-exists.js';
 
 export type ShellType = 'bash' | 'powershell' | 'cmd';
@@ -8,7 +10,6 @@ export interface ShellConfiguration {
   shell: ShellType;
 }
 
-const POWERSHELL_ARGS_PREFIX = ['-NoProfile', '-NonInteractive', '-Command'];
 const shellConfigurationCache = new Map<NodeJS.Platform, ShellConfiguration>();
 
 function isPowerShellExecutable(executable: string): boolean {
@@ -36,19 +37,11 @@ export function getShellConfiguration(
     };
   } else {
     const comSpec = process.env.ComSpec;
-    if (comSpec && isPowerShellExecutable(comSpec)) {
-      configuration = {
-        executable: comSpec,
-        argsPrefix: [...POWERSHELL_ARGS_PREFIX],
-        shell: 'powershell',
-      };
-    } else {
-      configuration = {
-        executable: resolveExecutable('pwsh.exe', { platform }) ?? 'powershell.exe',
-        argsPrefix: [...POWERSHELL_ARGS_PREFIX],
-        shell: 'powershell',
-      };
-    }
+    const executable = comSpec && win32.isAbsolute(comSpec) && isPowerShellExecutable(comSpec)
+      ? comSpec
+      : resolveExecutable('pwsh.exe', { platform }) ?? resolveExecutable('powershell.exe', { platform });
+    if (!executable || !win32.isAbsolute(executable)) throw new Error('PowerShell unavailable on PATH');
+    configuration = { executable, argsPrefix: [...POWERSHELL_ARGS_PREFIX], shell: 'powershell' };
   }
 
   shellConfigurationCache.set(platform, configuration);

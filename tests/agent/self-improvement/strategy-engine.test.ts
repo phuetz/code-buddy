@@ -10,6 +10,9 @@ import { StrategyStore } from '../../../src/agent/self-improvement/strategy-stor
 import { EvolutionaryArchive } from '../../../src/agent/self-improvement/evolutionary-archive.js';
 import { BASELINE_STRATEGY } from '../../../src/agent/self-improvement/strategy-types.js';
 import type { Experience } from '../../../src/agent/self-improvement/types.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 let work: string;
 beforeEach(() => {

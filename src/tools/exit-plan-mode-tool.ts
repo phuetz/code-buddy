@@ -22,6 +22,7 @@ import {
   setAwaitingApproval,
 } from '../agent/plan-mode.js';
 import { getOperatingModeManager } from '../agent/operating-modes.js';
+import { getPermissionModeManager } from '../security/permission-modes.js';
 
 // ============================================================================
 // Types
@@ -156,7 +157,8 @@ export async function executeExitPlanMode(input: ExitPlanModeInput): Promise<Too
     return { success: false, error: validationError };
   }
 
-  if (!isPlanMode()) {
+  const permissions = getPermissionModeManager();
+  if (!isPlanMode() && permissions.getMode() !== 'plan') {
     return {
       success: false,
       error:
@@ -186,6 +188,7 @@ export async function executeExitPlanMode(input: ExitPlanModeInput): Promise<Too
       // `setAgentMode(AgentMode.DEFAULT)` would only mutate the
       // module-local `_currentMode` which no caller consults anymore.
       getOperatingModeManager().setMode('balanced', 'exit_plan_mode tool: plan approved');
+      if (permissions.getMode() === 'plan') permissions.setMode('default');
       const reasonNote = decision.reason ? ` (note: ${decision.reason})` : '';
       return {
         success: true,

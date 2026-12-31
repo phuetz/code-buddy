@@ -13,6 +13,9 @@ import * as path from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { logger } from '../utils/logger.js';
+import { readProjectFile } from '../security/project-file.js';
+import { getDirectoryChain } from './directory-chain.js';
+import { projectInstructionFileAllowed } from './instruction-file-guard.js';
 
 // ============================================================================
 // Types
@@ -132,23 +135,19 @@ export class BootstrapLoader {
     // 3. Auto-generated project knowledge (from /docs generate --with-llm)
     if (totalChars < this.config.maxChars) {
       const knowledgePath = path.join(cwd, '.codebuddy', 'PROJECT_KNOWLEDGE.md');
-      try {
-        if (existsSync(knowledgePath)) {
-          const knowledgeText = await fs.readFile(knowledgePath, 'utf-8');
-          if (knowledgeText.trim() && !this.containsDangerousPatterns(knowledgeText)) {
-            const remaining = this.config.maxChars - totalChars;
-            let text = knowledgeText;
-            if (text.length > remaining) {
-              text = text.slice(0, remaining) + '\n\n... (truncated)';
-              truncated = true;
-            }
-            sections.push(`## Project Knowledge (auto-generated)\n\n${text}`);
-            sources.push(knowledgePath);
-            totalChars += text.length;
-            logger.debug('Bootstrap: loaded PROJECT_KNOWLEDGE.md');
-          }
+      const knowledgeText = readProjectFile(cwd, 'PROJECT_KNOWLEDGE.md');
+      if (knowledgeText?.trim() && !this.containsDangerousPatterns(knowledgeText)) {
+        const remaining = this.config.maxChars - totalChars;
+        let text = knowledgeText;
+        if (text.length > remaining) {
+          text = text.slice(0, remaining) + '\n\n... (truncated)';
+          truncated = true;
         }
-      } catch { /* optional */ }
+        sections.push(`## Project Knowledge (auto-generated)\n\n${text}`);
+        sources.push(knowledgePath);
+        totalChars += text.length;
+        logger.debug('Bootstrap: loaded PROJECT_KNOWLEDGE.md');
+      }
     }
 
     const combinedContent = sections.join('\n\n---\n\n');
@@ -172,7 +171,7 @@ export class BootstrapLoader {
     const root = this.findProjectRoot(cwd, rootMarkers);
     if (!root || root === cwd) return [];
 
-    const dirs = this.getDirectoryChain(root, cwd);
+    const dirs = getDirectoryChain(root, cwd);
     const results: Array<{ text: string; source: string; fileName: string }> = [];
 
     for (const dir of dirs) {
@@ -210,25 +209,6 @@ export class BootstrapLoader {
   }
 
   /**
-   * Get directory chain from root to target (inclusive).
-   */
-  private getDirectoryChain(root: string, target: string): string[] {
-    const resolved = path.resolve(target);
-    const resolvedRoot = path.resolve(root);
-    const chain: string[] = [resolvedRoot];
-
-    const relativePath = path.relative(resolvedRoot, resolved);
-    if (!relativePath || relativePath.startsWith('..')) return chain;
-
-    let current = resolvedRoot;
-    for (const seg of relativePath.split(path.sep).filter(Boolean)) {
-      current = path.join(current, seg);
-      chain.push(current);
-    }
-    return chain;
-  }
-
-  /**
    * Load a single bootstrap file, checking project dir first, then global.
    */
   private async loadFile(
@@ -236,7 +216,10 @@ export class BootstrapLoader {
     cwd: string
   ): Promise<{ text: string; source: string } | null> {
     const projectPath = path.join(cwd, this.config.projectDir, fileName);
-    const projectContent = await this.readFileSafe(projectPath);
+    // A project file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
+    const projectContent = projectInstructionFileAllowed(projectPath, cwd)
+      ? await this.readFileSafe(projectPath)
+      : null;
     if (projectContent) {
       return { text: projectContent, source: projectPath };
     }

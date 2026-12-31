@@ -60,6 +60,73 @@ Usually out of scope unless they cross a Code Buddy security boundary:
 - denial of service that requires trusted local access and has no privilege
   escalation or data exposure.
 
+## Secure defaults and behavior changes (security audit of 2026-10-21)
+
+The 2026-10-21 audit confirmed eight high-severity issues. The fixes below change
+behavior on purpose; each one is covered by a regression test under
+`tests/security/audit-2026-10-21/`.
+
+- **Folder trust**: a repository's `.codebuddy/` hooks, MCP servers
+  (`mcp.json`, `settings.json` `mcpServers`), `permissions.allow`,
+  `trustedPlugins` and `autonomy.json` are loaded only from a folder you
+  trusted (interactive question, `buddy trust [dir]`, or
+  `CODEBUDDY_TRUST_PROJECT=true` for one process; only the operator's value
+  counts, a value set by any `.env` file is discarded). Non-interactive runs ignore
+  them with a warning. The decision is stored outside the repository, by real
+  path; `/` and the home directory cannot be trusted.
+- **`export` tool**: PDF conversion runs `wkhtmltopdf` without a shell. Every
+  export output path goes through the same write gate as the file tools; a path
+  outside the workspace, on a credential file or on a protected project path is
+  refused.
+- **`ocr` tool**: `extract_region` accepts integer coordinates only and crops
+  with ImageMagick without a shell; Windows-native OCR passes the image path to
+  PowerShell as an argument.
+- **`/api/cloud/tasks`** requires the `tools:execute` (or `admin`) scope on
+  every route: a cloud task runs a tool-using agent.
+- **Cloud task `contextFiles`** must be inside the server workspace (real path)
+  and must not be credential files; otherwise the request is refused with 400.
+- **Cloud task `environment`** is never written into the server's
+  `process.env`; a non-empty `environment` is refused with 400. The `/ws`
+  endpoint reads `JWT_SECRET` once at startup instead of on every
+  authentication.
+- **Plan mode** recognises abbreviated long options (`sort --out=F`,
+  `git log --out=F`, `date --se=…`…) the way GNU `getopt_long` and git do:
+  they are no longer classified as read-only.
+- **Dangling symlinks**: write validation follows a symlink whose target does
+  not exist yet, so a repository-supplied link cannot redirect `create_file`,
+  `apply_patch` or MCP `--allow-write` outside the workspace or onto `.git/`.
+- **Archive extraction** checks every member destination with the file-tool
+  write gate before extracting anything; one refused member aborts the whole
+  extraction. Tar and zip archives containing link members are refused, and
+  `archive create` writes only through the same gate.
+- **Servers without authentication** (`buddy daemon`, `buddy server --no-auth`)
+  refuse browser requests from other sites: a `Host` that is not the loopback
+  (DNS rebinding), a foreign or `null` `Origin`, or a cross-site
+  `Sec-Fetch-Site`. Non-browser local clients are unaffected. This header check
+  replaces the CSRF token in that mode.
+- **WebChat channel** binds `127.0.0.1` by default and refuses a network bind
+  without `authToken`; its WebSocket and HTTP API refuse other sites' pages and
+  foreign `Host` headers; `allowedUsers` applies to the identity declared by a
+  token holder (the page asks for it), so the token remains the boundary.
+- **Group, guild and channel messages** (Telegram, Discord, Slack and the
+  other paired channels) are no longer approved by default: only a sender who
+  is pairing-approved or on the channel's static allowlist reaches the agent;
+  strangers are ignored without a reply.
+- **Instruction-file imports** (`@` in CODEBUDDY.md, rules, AGENTS.md) and
+  project instruction files themselves (CODEBUDDY.md, AGENTS.md, rules, docs,
+  identity files) shipped as symlinks stay inside the repository unless
+  the folder is trusted or the importing file is your own (`~/.codebuddy`,
+  `~/.claude`); credential files are never imported.
+  This includes the initial prompt's rules and documentation loaders,
+  documentation reloads, `Knowledge.md`, `.codebuddy/knowledge/`, generated
+  docs loaded as knowledge, and Moltbot intro file sources and configuration.
+  The operator's built-in `~/.codebuddy/intro_hook.txt` remains available;
+  naming an arbitrary project source `global-intro` grants no exemption.
+  Moltbot configuration is read without backup/temporary-file recovery or
+  automatic writes: an invalid JSON configuration is ignored with a warning.
+  Automatic instruction loading always rejects credential paths, even when
+  `CODEBUDDY_ALLOW_SECRET_FILE_READ` enables explicit file-tool reads.
+
 ## Safe research
 
 Test only with accounts, machines, repositories, and peers you own or are

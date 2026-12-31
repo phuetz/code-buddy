@@ -10,6 +10,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { existsSync, readFileSync } from 'fs';
 import type { ToolResult } from '../types/index.js';
+import { resolveSessionPath } from '../workspace/workspace-isolation.js';
 import { matchGlob } from '../utils/glob-utils.js';
 
 /**
@@ -147,7 +148,7 @@ export class LsTool {
 
     try {
       // Resolve to absolute path
-      const resolvedPath = path.resolve(directory);
+      const resolvedPath = resolveSessionPath(directory, 'list_directory');
 
       // Check existence
       if (!existsSync(resolvedPath)) {

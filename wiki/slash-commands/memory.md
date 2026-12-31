@@ -24,7 +24,6 @@ affichage de la mémoire persistante vide (projet et utilisateur).
 
 Attendu : Affichage de la liste des elements stockes en memoire persistante
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/memory/terminal.txt)
 
 ## Invocation prévue
 

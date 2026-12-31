@@ -13,16 +13,54 @@
 // Brace Expansion
 // ============================================================================
 
-/**
- * Expand brace patterns like {ts,tsx} into multiple patterns.
- * Only handles single-level (no nested braces).
- */
-export function expandBraces(pattern: string): string[] {
-  const match = pattern.match(/^(.*)\{([^}]+)\}(.*)$/);
-  if (!match) return [pattern];
+const MAX_BRACE_EXPANSIONS = 1000;
 
-  const [, prefix = '', alternatives = '', suffix = ''] = match;
-  return alternatives.split(',').map(alt => `${prefix}${alt.trim()}${suffix}`);
+function findBraceGroup(pattern: string): { start: number; end: number } | undefined {
+  const openings: number[] = [];
+  let group: { start: number; end: number } | undefined;
+  for (let index = 0; index < pattern.length; index++) {
+    if (pattern[index] === '{') openings.push(index);
+    if (pattern[index] !== '}') continue;
+
+    const start = openings.pop();
+    if (start === undefined || start + 1 === index) continue;
+    if (!group || start < group.start) group = { start, end: index };
+    if (openings.length === 0) break;
+  }
+  return group;
+}
+
+/** Expand repeated and nested brace groups. Reject overflow before matching a partial list. */
+export function expandBraces(pattern: string): string[] {
+  const expanded: string[] = [];
+  const pending = [pattern];
+  for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+    const group = findBraceGroup(current);
+    if (!group) {
+      expanded.push(current);
+      continue;
+    }
+
+    const { start, end } = group;
+    const prefix = current.slice(0, start);
+    const suffix = current.slice(end + 1);
+    let depth = 0;
+    let alternativeEnd = end;
+    // Push right to left so the stack expands alternatives in source order.
+    for (let index = end - 1; index >= start; index--) {
+      const char = current[index];
+      if (char === '}') depth++;
+      if (char === '{') depth--;
+      if (index !== start && (char !== ',' || depth !== 0)) continue;
+
+      if (expanded.length + pending.length >= MAX_BRACE_EXPANSIONS) {
+        throw new RangeError(`Brace expansion exceeds ${MAX_BRACE_EXPANSIONS} patterns`);
+      }
+      pending.push(prefix + current.slice(index + 1, alternativeEnd).trim() + suffix);
+      alternativeEnd = index;
+    }
+  }
+  return expanded;
 }
 
 // ============================================================================
@@ -40,11 +78,14 @@ export function globToRegex(glob: string): RegExp {
     const char = glob[i];
     if (char === undefined) break; // safe: loop condition i < glob.length guarantees this never fires; satisfies noUncheckedIndexedAccess
     if (char === '*' && glob[i + 1] === '*') {
-      // ** matches any path segments
-      regex += '.*';
       i += 2;
-      // Skip following /
-      if (glob[i] === '/') i++;
+      if (glob[i] === '/') {
+        // **/ matches zero or more complete directory segments.
+        regex += '(?:.*/)?';
+        i++;
+      } else {
+        regex += '.*';
+      }
     } else if (char === '*') {
       // * matches anything except /
       regex += '[^/]*';

@@ -7,14 +7,19 @@
  * rolled back (atomic).
  */
 
+import { editPreview, previewPrefix } from './tool-preview.js';
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
 import * as path from 'path';
 import { ToolResult } from '../types/index.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
 import { getCheckpointManager } from '../checkpoints/checkpoint-manager.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
-import { generateDiff as sharedGenerateDiff } from '../utils/diff-generator.js';
+import { generateDiff as sharedGenerateDiff, PROPOSED_CHANGE_PREFIX } from '../utils/diff-generator.js';
 import { maybeReviewGatedWrite } from './review-gate-helper.js';
+import { recordAgentFileModification } from '../checkpoints/agent-write-ledger.js';
+import { checkGeneratedCode } from './generated-code-check.js';
 import { logger } from '../utils/logger.js';
+import { adaptNewStrEol, readEditableText } from '../utils/edit-safety.js';
 
 /**
  * A single edit operation: find old_string and replace with new_string.
@@ -62,8 +67,18 @@ export class MultiEditTool {
       if (typeof edit.old_string !== 'string') {
         return { success: false, error: `Edit #${i + 1}: old_string must be a string` };
       }
+      // '' is "found" at offset 0 and would silently prepend new_string.
+      if (edit.old_string === '') {
+        return { success: false, error: `Edit #${i + 1}: old_string must not be empty` };
+      }
       if (typeof edit.new_string !== 'string') {
         return { success: false, error: `Edit #${i + 1}: new_string must be a string` };
+      }
+      if (edit.old_string === '') {
+        return {
+          success: false,
+          error: `Edit #${i + 1}: old_string must not be empty (an empty string matches at every position). No changes were applied.`,
+        };
       }
     }
 
@@ -85,7 +100,11 @@ export class MultiEditTool {
     // ── Read original content ─────────────────────────────────────
     let originalContent: string;
     try {
-      originalContent = await this.vfs.readFile(resolvedPath, 'utf-8');
+      const readResult = await readEditableText(this.vfs, resolvedPath, filePath);
+      if (!readResult.ok) {
+        return { success: false, error: readResult.error };
+      }
+      originalContent = readResult.text;
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
       return { success: false, error: `Failed to read file: ${msg}` };
@@ -101,18 +120,31 @@ export class MultiEditTool {
         return {
           success: false,
           error: `Edit #${i + 1} failed: old_string not found in file.\n` +
-            `  old_string: "${old_string.length > 80 ? old_string.slice(0, 80) + '...' : old_string}"\n` +
+            `  old_string: "${previewPrefix(editPreview(old_string, content, originalContent).request, 80)}"\n` +
             `  file: ${filePath}\n` +
             `No changes were applied (atomic rollback).`,
         };
       }
 
-      // Replace only the first occurrence (native Edit-tool semantics). Use a
+      const occurrences = content.split(old_string).length - 1;
+      if (occurrences > 1) {
+        return {
+          success: false,
+          error: `Edit #${i + 1} failed: ${occurrences} occurrences de old_string : ajoute du contexte pour la rendre unique.\n` +
+            `  old_string: "${previewPrefix(editPreview(old_string, content, originalContent).request, 80)}"\n` +
+            `  file: ${filePath}\n` +
+            `No changes were applied (atomic rollback).`,
+        };
+      }
+
+      // Exactly one occurrence here (ambiguity refused above). Use a
       // replacement FUNCTION so `$`-patterns in new_string ($&, $$, $`, $', $n)
       // are inserted verbatim — passing it as a string would let String.replace
       // expand them and corrupt the edit (e.g. "$&" would insert the matched
       // text, "$`" the whole preceding file).
-      content = content.replace(old_string, () => new_string);
+      // Fichier CRLF : un new_string en LF prend les fins de ligne de la zone.
+      const adapted = adaptNewStrEol(new_string, old_string, content);
+      content = content.replace(old_string, () => adapted);
     }
 
     // ── If content unchanged, skip write ──────────────────────────
@@ -123,10 +155,15 @@ export class MultiEditTool {
       };
     }
 
+    const codeCheck = checkGeneratedCode([{ displayPath: filePath, baseContent: originalContent, newContent: content }]);
+    if (codeCheck.blocked) {
+      return { success: false, error: codeCheck.error };
+    }
+
     // ── Generate diff for confirmation preview ────────────────────
     const oldLines = originalContent.split('\n');
     const newLines = content.split('\n');
-    const diffResult = sharedGenerateDiff(oldLines, newLines, filePath);
+    const previewDiff = sharedGenerateDiff(oldLines, newLines, filePath, { summaryPrefix: PROPOSED_CHANGE_PREFIX });
 
     // ── Request confirmation if needed ────────────────────────────
     const sessionFlags = this.confirmationService.getSessionFlags();
@@ -136,7 +173,8 @@ export class MultiEditTool {
           operation: `Multi-edit (${edits.length} edits)`,
           filename: filePath,
           showVSCodeOpen: false,
-          content: diffResult.diff,
+          approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: originalContent, after: content }, process.cwd()),
+          content: previewDiff.diff,
         },
         'file'
       );
@@ -145,6 +183,7 @@ export class MultiEditTool {
         return {
           success: false,
           error: confirmationResult.feedback || 'Multi-edit cancelled by user',
+          actionDecision: confirmationResult.actionDecision,
         };
       }
     }
@@ -162,14 +201,15 @@ export class MultiEditTool {
       originLabel: 'multi_edit',
     });
     if (gate.gated && !gate.ok) {
-      return { success: false, error: gate.error };
+      return { success: false, error: gate.error, actionDecision: gate.actionDecision };
     }
     const gatedSummary = gate.gated && gate.ok ? gate.summary : null;
 
     if (!gate.gated) {
       // ── Create checkpoint before writing ────────────────────────
+      let preCheckpointId: string | undefined;
       try {
-        this.checkpointManager.checkpointBeforeEdit(filePath);
+        preCheckpointId = this.checkpointManager.checkpointBeforeEdit(resolvedPath)?.id;
       } catch (err) {
         logger.warn('Failed to create checkpoint for multi-edit', {
           file: filePath,
@@ -181,10 +221,14 @@ export class MultiEditTool {
       try {
         await this.vfs.writeFile(resolvedPath, content, 'utf-8');
       } catch (error: unknown) {
+        if (preCheckpointId) {
+          this.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpointId);
+        }
         const msg = error instanceof Error ? error.message : String(error);
         return { success: false, error: `Failed to write file: ${msg}` };
       }
     }
+    recordAgentFileModification(resolvedPath);
 
     // ── Build summary ─────────────────────────────────────────────
     const lineDiff = newLines.length - oldLines.length;
@@ -195,9 +239,9 @@ export class MultiEditTool {
     const summary = [
       `Applied ${edits.length} edit${edits.length > 1 ? 's' : ''} to ${filePath} (${lineDiffStr})`,
       '',
-      diffResult.diff,
+      sharedGenerateDiff(oldLines, newLines, filePath).diff,
       ...(gatedSummary ? ['', gatedSummary] : []),
-    ].join('\n');
+    ].join('\n') + codeCheck.warning;
 
     return {
       success: true,

@@ -188,6 +188,16 @@ describe('createLessonsCommand', () => {
       await program.parseAsync(['node', 'buddy', 'lessons', 'add', 'test content']);
       expect(getLogOutput(consoleSpy)).toContain('test123');
     });
+
+    it('should report a rejected lesson and exit 1 instead of crashing', async () => {
+      mockTracker.add.mockImplementation(() => {
+        throw new Error('lesson content must be non-empty and without HTML comment markers');
+      });
+      await program.parseAsync(['node', 'buddy', 'lessons', 'add', 'test <!-- comment -->']);
+      expect(getLogOutput(consoleErrSpy)).toContain('without HTML comment markers');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(consoleSpy).not.toHaveBeenCalled();
+    });
   });
 
   // --------------------------------------------------------------------------

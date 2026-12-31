@@ -73,11 +73,7 @@ const HOMOGLYPH_MAP: Record<string, string> = {
 };
 
 function applyHomoglyphs(text: string): string {
-  let out = '';
-  for (const ch of text) {
-    out += HOMOGLYPH_MAP[ch] ?? ch;
-  }
-  return out;
+  return text.replace(/\P{ASCII}/gu, ch => HOMOGLYPH_MAP[ch] ?? ch);
 }
 
 export function deobfuscateText(text: string): string {
@@ -86,8 +82,8 @@ export function deobfuscateText(text: string): string {
     .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
     // Rejoin hyphenated words across lines: e.g. "jail-\nbreak" -> "jailbreak"
     .replace(/(?<=\w)-[\r\n]+\s*(?=\w)/g, '')
-    // Remove HTML comments
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+    // Open HTML comments: their words are read like the rest
+    .replace(/<!--|-->/g, ' ')
     // Remove HTML tags
     .replace(/<[^>]+>/g, ' ')
     // Normalize unicode canonical composition
@@ -116,8 +112,8 @@ function deobfuscateSafeText(text: string): string {
     .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
     // Rejoin hyphenated words across lines: e.g. "jail-\nbreak" -> "jailbreak"
     .replace(/(?<=\w)-[\r\n]+\s*(?=\w)/g, '')
-    // Remove HTML comments (preserve newline if multi-line so lines don't merge)
-    .replace(/<!--[\s\S]*?-->/g, (match) => (match.includes('\n') ? '\n' : ' '))
+    // Open HTML comments: their words are read like the rest, lines unchanged
+    .replace(/<!--|-->/g, ' ')
     // Remove HTML tags
     .replace(/<[^>]+>/g, ' ')
     // Normalize unicode canonical composition
@@ -139,6 +135,17 @@ function deobfuscateSafeText(text: string): string {
     .trim();
 }
 
+/** Unicode-only folding: preserves newlines, fences, comments and heredocs. */
+export function foldUnicodeForScan(text: string): string {
+  const stripped = text.replace(/\p{Cf}/gu, '');
+  const pre = applyHomoglyphs(stripped);
+  const folded = pre
+    .normalize('NFKC')
+    .normalize('NFKD')
+    .replace(/\p{Mn}/gu, '');
+  return applyHomoglyphs(folded);
+}
+
 /**
  * Safe layer of text de-obfuscation:
  * Strips format/bidi controls (\p{Cf}), applies homoglyph mappings,
@@ -148,14 +155,7 @@ function deobfuscateSafeText(text: string): string {
  * decoding Base64 or URL-percent blobs.
  */
 function foldSafeForScan(text: string): string {
-  const stripped = text.replace(/\p{Cf}/gu, '');
-  const pre = applyHomoglyphs(stripped);
-  const folded = pre
-    .normalize('NFKC')
-    .normalize('NFKD')
-    .replace(/\p{Mn}/gu, '');
-  const mapped = applyHomoglyphs(folded);
-  return deobfuscateSafeText(mapped);
+  return deobfuscateSafeText(foldUnicodeForScan(text));
 }
 
 /**

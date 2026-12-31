@@ -39,6 +39,8 @@ export async function applyRequestedPermissionMode(
     throw new Error(invalidMessage(permissionMode, PERMISSION_MODES.join(', ')));
   }
   const { getPermissionModeManager } = await import('../security/permission-modes.js');
-  getPermissionModeManager().setMode(permissionMode as ResolvedPermissionMode);
+  if (getPermissionModeManager().setMode(permissionMode as ResolvedPermissionMode) === false) {
+    throw new Error('Permission mode refused by managed policy.');
+  }
   return permissionMode as ResolvedPermissionMode;
 }

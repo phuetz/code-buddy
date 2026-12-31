@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { runIntegrationChecks } from '../../src/doctor/integrations.js';
 import { loadMCPConfig } from '../../src/mcp/config.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Fixture repositories are the operator's own (audit 2026-10-21, finding 1).
+trustProjectFixtures();
 let root: string;
 beforeEach(() => { root=fs.mkdtempSync(path.join(os.tmpdir(),'doctor-readonly-oracle-')); vi.stubEnv('HOME',path.join(root,'home')); vi.stubEnv('USERPROFILE',path.join(root,'home')); fs.mkdirSync(path.join(root,'home')); });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); fs.rmSync(root,{recursive:true,force:true}); });

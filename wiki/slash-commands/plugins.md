@@ -24,7 +24,6 @@ Gérer les plugins installés et leur catalogue.
 
 Attendu : Liste des plugins installes et de la marketplace
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/plugins/terminal.txt)
 
 ## Invocation prévue
 

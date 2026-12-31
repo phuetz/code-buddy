@@ -214,6 +214,18 @@ describe('BrowserOperatorExecutor', () => {
     expect(proof.harness.capabilities.map((cap: { id: string }) => cap.id)).toContain('codebuddy.browser_operator.live_control');
   });
 
+  it('refuses Browserbase before constructing a cloud session in local-only mode', async () => {
+    vi.stubEnv('CODEBUDDY_LOCAL_ONLY', 'true');
+    vi.stubEnv('BROWSERBASE_API_KEY', 'sample');
+    try {
+      const executor = new BrowserOperatorExecutor({ ...sampleDraft, mode: 'isolated' }, executorOptions);
+      executor.grantConsent('test-operator');
+      await expect(executor.execute(tempDir)).rejects.toThrow('Local-only mode refuses Browserbase');
+      expect(mockStagehandOptions).toBeUndefined();
+      expect(mockInit).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('forces local mode to a persistent private profile even when Browserbase is configured', async () => {
     const oldBrowserbaseKey = process.env.BROWSERBASE_API_KEY;
     const oldProfile = process.env.CODEBUDDY_BROWSER_OPERATOR_PROFILE_DIR;
@@ -298,7 +310,7 @@ describe('BrowserOperatorExecutor', () => {
         title: 'Fill email',
         requiresConsent: true,
         status: 'planned',
-        inputs: { selector: '#email', value: 'patrice@example.com' },
+        inputs: { selector: '#email', value: 'user@example.com' },
       },
       {
         id: 'press-enter',
@@ -345,7 +357,7 @@ describe('BrowserOperatorExecutor', () => {
     const result = await executor.execute(tempDir);
 
     expect(result.success).toBe(true);
-    expect(mockFill).toHaveBeenCalledWith('patrice@example.com');
+    expect(mockFill).toHaveBeenCalledWith('user@example.com');
     expect(mockPress).toHaveBeenCalledWith('Enter');
     expect(mockWheel).toHaveBeenCalledWith(0, 480);
     expect(mockEvaluate).toHaveBeenCalled();

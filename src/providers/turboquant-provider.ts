@@ -1,3 +1,4 @@
+import { modelFetch } from './model-egress.js';
 /**
  * TurboQuant Provider
  *
@@ -10,6 +11,7 @@
  * KV cache quantization reduces memory pressure by 2-4x with minimal quality loss.
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { logger } from '../utils/logger.js';
 import type { CodeBuddyMessage, CodeBuddyTool, CodeBuddyResponse, ChatOptions } from '../codebuddy/client.js';
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
@@ -241,7 +243,7 @@ export class TurboQuantProvider {
       stream: false,
     });
 
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body,
@@ -278,7 +280,7 @@ export class TurboQuantProvider {
     model: string
   ): AsyncGenerator<string> {
     const url = `${this.ollamaBase}/api/chat`;
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -353,7 +355,7 @@ export class TurboQuantProvider {
       Object.assign(body, extraBody);
     }
 
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -394,7 +396,7 @@ export class TurboQuantProvider {
       Object.assign(body, extraBody);
     }
 
-    const response = await fetch(url, {
+    const response = await modelFetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
@@ -444,7 +446,7 @@ export class TurboQuantProvider {
 
   private async pingOllama(): Promise<boolean> {
     try {
-      const response = await fetch(`${this.ollamaBase}/api/tags`, {
+      const response = await modelFetch(`${this.ollamaBase}/api/tags`, {
         signal: AbortSignal.timeout(5_000),
       });
       return response.ok;
@@ -456,7 +458,7 @@ export class TurboQuantProvider {
   private async pingVllm(): Promise<boolean> {
     if (!this.vllmBase) return false;
     try {
-      const response = await fetch(`${this.vllmBase}/v1/models`, {
+      const response = await modelFetch(`${this.vllmBase}/v1/models`, {
         signal: AbortSignal.timeout(5_000),
       });
       return response.ok;
@@ -559,8 +561,8 @@ export function createTurboQuantProvider(
       ...overrides?.turboquant,
     },
     modelRouting: {
-      lightweight: process.env['TURBOQUANT_LIGHTWEIGHT_MODEL'] ?? 'llama3.2',
-      heavy: process.env['TURBOQUANT_HEAVY_MODEL'] ?? 'qwen2.5-72b-instruct',
+      lightweight: process.env['TURBOQUANT_LIGHTWEIGHT_MODEL'] ?? fallbackData.turboQuantLight,
+      heavy: process.env['TURBOQUANT_HEAVY_MODEL'] ?? fallbackData.turboQuantHeavy,
       complexityThreshold: 'auto',
       ...overrides?.modelRouting,
     },

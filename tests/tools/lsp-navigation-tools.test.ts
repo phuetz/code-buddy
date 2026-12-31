@@ -131,6 +131,21 @@ describe('read-only LSP navigation tools with a mocked stdio server', () => {
     ]);
   });
 
+  it('waits for the semantic diagnostics on the first request to a cold server', async () => {
+    const coldClient = new LSPClient();
+    coldClient.registerServer({
+      language: 'typescript', command: process.execPath, args: [mockServerPath, '--split-diagnostics'],
+    });
+    try {
+      const tool = new LspDiagnosticsTool({ ...dependencies, client: coldClient });
+      const result = await tool.execute({ file: path.basename(sourceFile) }, workspace);
+      expect(result.success).toBe(true);
+      expect(result.output).toContain('Mock warning for answer — type inattendu');
+    } finally {
+      await coldClient.stopAll();
+    }
+  }, 15_000);
+
   it.each([
     [
       'lsp_definition',

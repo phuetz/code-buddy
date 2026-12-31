@@ -184,13 +184,13 @@ describe('research script skill candidate', () => {
 
       const installed = await installResearchScriptSkillCandidate(candidate, {
         approvedAt: '2026-05-18T17:45:00.000Z',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         rootDir,
       });
 
       expect(installed).toMatchObject({
         approvedAt: '2026-05-18T17:45:00.000Z',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         installedPath: '.codebuddy/skills/research-reviewed-workflow/SKILL.md',
         skillName: 'research-reviewed-workflow',
         sourceCandidatePath: candidate.skillPath,
@@ -198,7 +198,7 @@ describe('research script skill candidate', () => {
       const installedMarkdown = await fs.readFile(installed.absoluteInstalledPath, 'utf8');
       expect(installedMarkdown).toContain('## Reviewer Edit');
       expect(installedMarkdown).toContain('## Human Approval');
-      expect(installedMarkdown).toContain('- Approved by: Patrice');
+      expect(installedMarkdown).toContain('- Approved by: Auteur');
       expect(getSkillsHub().info(candidate.skillName)).toMatchObject({
         integrityOk: true,
         installed: {
@@ -397,7 +397,7 @@ describe('research script skill candidate', () => {
 
       await expect(
         installResearchScriptSkillCandidate(candidate, {
-          approvedBy: 'Patrice',
+          approvedBy: 'Auteur',
           rootDir,
         }),
       ).rejects.toThrow('not eligible for install');

@@ -1,3 +1,4 @@
+import { isLocalOnly } from '../providers/model-egress.js';
 /**
  * Dependency Analyzer Tool
  *
@@ -173,6 +174,7 @@ async function checkOutdatedPackages(
   dependencies: PackageDependency[]
 ): Promise<PackageDependency[]> {
   const outdated: PackageDependency[] = [];
+  if (isLocalOnly()) return outdated;
 
   try {
     const output = execSync('npm outdated --json', {
@@ -328,6 +330,7 @@ async function getSourceFiles(rootDir: string): Promise<string[]> {
  */
 function findCircularDependencies(rootDir: string): string[][] {
   const circular: string[][] = [];
+  if (isLocalOnly()) return circular;
 
   try {
     // Try to use madge if available

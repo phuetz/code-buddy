@@ -150,27 +150,20 @@ jobs:
           APP_PATH="$APP_DIR/$APP_NAME"
 
           echo "Launching: $APP_PATH"
-          open "$APP_PATH" &
-
-          # Wait for nav server to respond (port 19888)
-          echo "Waiting for nav server..."
+          PROFILE=$(mktemp -d "$RUNNER_TEMP/cowork.XXXXXXXX")
+          EXECUTABLE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP_PATH/Contents/Info.plist")
+          "$APP_PATH/Contents/MacOS/$EXECUTABLE" --user-data-dir="$PROFILE" &
+          APP_PID=$!
+          trap 'kill "$APP_PID" 2>/dev/null || true' EXIT
           for i in $(seq 1 30); do
-            if curl -sf http://127.0.0.1:19888/status > /dev/null 2>&1; then
-              echo "Nav server responded on attempt $i"
-              break
+            if node scripts/nav-status.mjs "$PROFILE" > /dev/null 2>&1; then
+              echo "Authenticated Cowork status on attempt $i"
+              exit 0
             fi
             sleep 0.5
           done
-
-          if curl -sf http://127.0.0.1:19888/status > /dev/null 2>&1; then
-            echo "Smoke test PASSED - app launched and nav server is responding"
-          else
-            echo "::warning::Nav server did not respond within 15s (app may need display)"
-          fi
-
-          # Clean shutdown
-          pkill -f "Open Cowork" 2>/dev/null || true
-          sleep 1
+          echo "::error::Cowork status unavailable. Check the profile and status token."
+          exit 1
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7

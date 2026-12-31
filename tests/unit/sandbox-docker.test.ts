@@ -1,52 +1,35 @@
 /**
  * Comprehensive Unit Tests for Docker Sandbox
  *
- * Tests Docker sandbox configuration and execution including:
+ * Tests Docker sandbox policy configuration including:
  * - Docker method configuration
- * - Container creation parameters
  * - Volume mount security
  * - Network isolation
  * - Resource limits
- * - Cleanup and error handling
  *
  * Note: These tests focus on the Docker sandbox configuration
- * as defined in the SandboxManager with method: 'docker'
+ * as defined in the SandboxManager with method: 'docker'. SandboxManager is
+ * policy-only; Docker execution is covered by tests/sandbox/docker-sandbox.test.ts.
+ * The former execution cases map there to: safe execution/stdout, spawn error,
+ * timeout/kill, stderr/exit, bounded output, empty and special commands, null
+ * exit codes, and concurrent output isolation. Dangerous commands remain
+ * rejected by the policy tests below before any transport is selected.
  */
 
-import * as childProcess from 'child_process';
 import * as path from 'path';
 import * as os from 'os';
-import { EventEmitter } from 'events';
-
-// Mock child_process before importing the module
-jest.mock('child_process', () => ({
-  spawn: jest.fn(),
-  SpawnOptions: {},
-}));
 
 import {
   SandboxManager,
-  SandboxConfig,
   getSandboxManager,
   resetSandboxManager,
 } from '../../src/security/sandbox';
 
-// Helper to create a mock child process
-function createMockChildProcess(): childProcess.ChildProcess {
-  const proc = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).stdout = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).stderr = new EventEmitter();
-  (proc as unknown as Record<string, unknown>).kill = jest.fn();
-  return proc as unknown as childProcess.ChildProcess;
-}
-
 describe('Docker Sandbox', () => {
   let manager: SandboxManager;
-  let mockSpawn: jest.MockedFunction<typeof childProcess.spawn>;
 
   beforeEach(() => {
     resetSandboxManager();
-    mockSpawn = childProcess.spawn as jest.MockedFunction<typeof childProcess.spawn>;
     jest.clearAllMocks();
   });
 
@@ -150,59 +133,6 @@ describe('Docker Sandbox', () => {
 
       expect(result.valid).toBe(false);
       expect(result.reason).toContain('dangerous');
-    });
-  });
-
-  // ============================================================
-  // Section 3: Docker Execution Flow
-  // ============================================================
-  describe('Docker Execution Flow', () => {
-    beforeEach(() => {
-      manager = new SandboxManager({ method: 'docker' });
-    });
-
-    it('should reject invalid commands before docker execution', async () => {
-      const result = await manager.execute('rm -rf /');
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toContain('dangerous');
-      expect(result.sandboxed).toBe(false);
-      expect(mockSpawn).not.toHaveBeenCalled();
-    });
-
-    it('should execute valid commands through docker', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('echo hello');
-
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('hello'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stdout).toBe('hello');
-    });
-
-    it('should handle docker execution errors', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('echo test');
-
-      setTimeout(() => {
-        (mockProcess as unknown as EventEmitter).emit('error', new Error('Docker error'));
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.exitCode).toBe(1);
-      expect(result.stderr).toBe('Docker error');
     });
   });
 
@@ -328,108 +258,6 @@ describe('Docker Sandbox', () => {
       const config = manager.getConfig();
 
       expect(config.maxOutputSize).toBe(1024 * 1024);
-    });
-  });
-
-  // ============================================================
-  // Section 7: Docker Timeout Handling
-  // ============================================================
-  describe('Docker Timeout Handling', () => {
-    beforeEach(() => {
-      jest.useFakeTimers();
-    });
-
-    afterEach(() => {
-      jest.useRealTimers();
-    });
-
-    it('should timeout docker commands that exceed limit', async () => {
-      manager = new SandboxManager({
-        method: 'docker',
-        timeoutMs: 1000,
-      });
-
-      const mockProcess = createMockChildProcess();
-      (mockProcess as unknown as Record<string, unknown>).kill = jest.fn(() => {
-        (mockProcess as unknown as EventEmitter).emit('close', 1);
-      });
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('sleep 100');
-
-      jest.advanceTimersByTime(1500);
-
-      const result = await executePromise;
-
-      expect(result.timedOut).toBe(true);
-      expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
-    });
-  });
-
-  // ============================================================
-  // Section 8: Docker Output Handling
-  // ============================================================
-  describe('Docker Output Handling', () => {
-    beforeEach(() => {
-      manager = new SandboxManager({ method: 'docker' });
-    });
-
-    it('should capture stdout from docker container', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('echo output');
-
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('output'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.stdout).toBe('output');
-    });
-
-    it('should capture stderr from docker container', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('invalid-command');
-
-      setTimeout(() => {
-        (mockProcess.stderr as EventEmitter).emit('data', Buffer.from('command not found'));
-        (mockProcess as unknown as EventEmitter).emit('close', 127);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.stderr).toBe('command not found');
-      expect(result.exitCode).toBe(127);
-    });
-
-    it('should limit output size from docker', async () => {
-      manager = new SandboxManager({
-        method: 'docker',
-        maxOutputSize: 100,
-      });
-
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('cat large-file');
-
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('x'.repeat(200)));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.stdout.length).toBeLessThanOrEqual(100);
     });
   });
 
@@ -607,89 +435,6 @@ describe('Docker Sandbox', () => {
       const instance2 = getSandboxManager({ method: 'docker' });
 
       expect(instance1).not.toBe(instance2);
-    });
-  });
-
-  // ============================================================
-  // Section 13: Docker Edge Cases
-  // ============================================================
-  describe('Docker Edge Cases', () => {
-    beforeEach(() => {
-      manager = new SandboxManager({ method: 'docker' });
-    });
-
-    it('should handle empty command in docker', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('');
-
-      setTimeout(() => {
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result).toBeDefined();
-    });
-
-    it('should handle special characters in docker commands', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('echo "hello $USER"');
-
-      setTimeout(() => {
-        (mockProcess.stdout as EventEmitter).emit('data', Buffer.from('hello user'));
-        (mockProcess as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.exitCode).toBe(0);
-    });
-
-    it('should handle null exit code from docker', async () => {
-      const mockProcess = createMockChildProcess();
-
-      mockSpawn.mockReturnValue(mockProcess);
-
-      const executePromise = manager.execute('echo test');
-
-      setTimeout(() => {
-        (mockProcess as unknown as EventEmitter).emit('close', null);
-      }, 10);
-
-      const result = await executePromise;
-
-      expect(result.exitCode).toBe(1);
-    });
-
-    it('should handle concurrent docker executions', async () => {
-      const mockProcess1 = createMockChildProcess();
-      const mockProcess2 = createMockChildProcess();
-
-      mockSpawn.mockReturnValueOnce(mockProcess1).mockReturnValueOnce(mockProcess2);
-
-      const promise1 = manager.execute('echo first');
-      const promise2 = manager.execute('echo second');
-
-      setTimeout(() => {
-        (mockProcess1.stdout as EventEmitter).emit('data', Buffer.from('first'));
-        (mockProcess1 as unknown as EventEmitter).emit('close', 0);
-      }, 10);
-
-      setTimeout(() => {
-        (mockProcess2.stdout as EventEmitter).emit('data', Buffer.from('second'));
-        (mockProcess2 as unknown as EventEmitter).emit('close', 0);
-      }, 20);
-
-      const [result1, result2] = await Promise.all([promise1, promise2]);
-
-      expect(result1.stdout).toBe('first');
-      expect(result2.stdout).toBe('second');
     });
   });
 

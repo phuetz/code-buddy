@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/address-key.js';
 /**
  * Speech Recognition
  *
@@ -112,6 +113,16 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
     const startTime = Date.now();
 
     try {
+      if (process.env.CODEBUDDY_VOICE_CONTRACT === 'true') {
+        const { getSpeechService } = await import('./speech-service.js');
+        const dir = await mkdtemp(join(tmpdir(), 'cb-recognition-'));
+        try {
+          const file = join(dir, 'input.wav'); await writeFile(file, audio);
+          const result = await getSpeechService().transcribe(file);
+          this.emit('speech-selection', { engine: result.engine, attempts: result.attempts });
+          return { text: result.text, isFinal: true, confidence: 0, processingTime: result.elapsedMs };
+        } finally { await rm(dir, { recursive: true, force: true }); }
+      }
       switch (this.config.provider) {
         case 'whisper':
           return await this.transcribeWithWhisper(audio);
@@ -148,7 +159,7 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
       formData.append('prompt', this.config.vocabulary.join(', '));
     }
 
-    const response = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+    const response = await guardedModelFetch()('https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${this.config.apiKey}`,
@@ -178,7 +189,7 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
       throw new Error('Google API key required');
     }
 
-    const response = await fetch(
+    const response = await guardedModelFetch()(
       `https://speech.googleapis.com/v1/speech:recognize?key=${this.config.apiKey}`,
       {
         method: 'POST',
@@ -268,7 +279,7 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
       `https://${region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1` +
       `?language=${encodeURIComponent(this.config.language)}&format=detailed`;
 
-    const response = await fetch(endpoint, {
+    const response = await guardedModelFetch()(endpoint, {
       method: 'POST',
       headers: {
         'Ocp-Apim-Subscription-Key': this.config.apiKey,
@@ -334,7 +345,7 @@ export class SpeechRecognizer extends EventEmitter implements ISpeechRecognizer 
       throw new Error('Deepgram API key required');
     }
 
-    const response = await fetch(
+    const response = await guardedModelFetch()(
       'https://api.deepgram.com/v1/listen?' +
         new URLSearchParams({
           language: this.config.language.split('-')[0] ?? this.config.language,

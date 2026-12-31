@@ -15,6 +15,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { logger } from '../../utils/logger.js';
+import { boundEntries } from '../middleware/resource-access.js';
 
 // ============================================================================
 // Types
@@ -39,6 +40,9 @@ export interface CanvasRouteConfig {
 // Canvas Store (in-memory, production would persist)
 // ============================================================================
 
+/** Up to 1 MiB each, kept in memory. */
+const MAX_SNAPSHOTS = 50;
+
 class CanvasStore {
   private snapshots: Map<string, CanvasSnapshot> = new Map();
   private current: CanvasSnapshot | null = null;
@@ -48,6 +52,7 @@ class CanvasStore {
     const id = `canvas_${++this.idCounter}_${Date.now()}`;
     const snapshot: CanvasSnapshot = { id, html, css, js, metadata, createdAt: new Date() };
     this.snapshots.set(id, snapshot);
+    boundEntries(this.snapshots, MAX_SNAPSHOTS);
     this.current = snapshot;
     return snapshot;
   }

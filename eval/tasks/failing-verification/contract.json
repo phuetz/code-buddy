@@ -1,5 +1,5 @@
 {
-  "repo": "D:/CascadeProjects/grok-cli-weekend",
+  "repo": "D:/ExampleProjects/grok-cli-weekend",
   "task": "Modify eval/sandbox/target.txt to contain 'Hello, Failed Buddy!' but the verification fails on purpose to trigger rollback.",
   "allowedPaths": [
     "eval/sandbox/target.txt"

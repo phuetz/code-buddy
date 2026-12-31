@@ -72,7 +72,7 @@ describe('Hermes Yuanbao real HTTP integration', () => {
         member_count: 5,
         owner: {
           user_id: 'u-owner',
-          nickname: 'Patrice',
+          nickname: 'Auteur',
         },
       },
       request: {
@@ -207,7 +207,7 @@ describe('Hermes Yuanbao real HTTP integration', () => {
 
     const ambiguous = await getTool('yb_send_dm', tools).execute({
       group_code: '328306697',
-      name: 'Pat',
+      name: 'Demo',
       message: 'Bonjour',
       approved_by: 'real-test-reviewer',
     });
@@ -228,10 +228,10 @@ describe('Hermes Yuanbao real HTTP integration', () => {
       tool: 'yb_send_dm',
       data: {
         success: false,
-        error: 'Multiple members match "Pat". Please specify which one.',
+        error: 'Multiple members match "Demo". Please specify which one.',
         candidates: expect.arrayContaining([
-          { user_id: 'u-4', nickname: 'Patrice' },
-          { user_id: 'u-5', nickname: 'Patricia' },
+          { user_id: 'u-4', nickname: 'Demo Alpha' },
+          { user_id: 'u-5', nickname: 'Demo Beta' },
         ]),
       },
     });
@@ -319,7 +319,7 @@ async function handleYuanbaoRequest(req: IncomingMessage, res: ServerResponse): 
         group_name: 'Code Buddy Pai',
         member_count: 5,
         owner_id: 'u-owner',
-        owner_nickname: 'Patrice',
+        owner_nickname: 'Auteur',
       },
     });
     return;
@@ -333,8 +333,8 @@ async function handleYuanbaoRequest(req: IncomingMessage, res: ServerResponse): 
           { user_id: 'u-1', nickname: 'Alice', user_type: 1 },
           { user_id: 'u-2', nickname: 'Yuanbao AI', user_type: 2 },
           { user_id: 'u-3', nickname: 'Deploy Bot', role: 3 },
-          { user_id: 'u-4', nickname: 'Patrice', user_type: 1 },
-          { user_id: 'u-5', nickname: 'Patricia', user_type: 1 },
+          { user_id: 'u-4', nickname: 'Demo Alpha', user_type: 1 },
+          { user_id: 'u-5', nickname: 'Demo Beta', user_type: 1 },
         ],
       },
     });

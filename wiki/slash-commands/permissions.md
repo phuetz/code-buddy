@@ -24,7 +24,6 @@ affichage des permissions d'outils et de la configuration par défaut.
 
 Attendu : Affichage de la liste des permissions d'outils et de la liste blanche
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/permissions/terminal.txt)
 
 ## Invocation prévue
 

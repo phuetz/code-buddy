@@ -74,4 +74,16 @@ describe('handleLessonsCommand', () => {
     });
     expect(result.entry?.content).toBe('rendered:markdown');
   });
+
+  it('should report a lesson the tracker rejects instead of throwing (interactive path has no catch)', () => {
+    mockTracker.add.mockImplementation(() => {
+      throw new Error('lesson content must be non-empty and without HTML comment markers');
+    });
+
+    let result: ReturnType<typeof handleLessonsCommand> | undefined;
+    expect(() => { result = handleLessonsCommand('add keep <!-- x --> here'); }).not.toThrow();
+    expect(result?.handled).toBe(true);
+    expect(result?.failed).toBe(true);
+    expect(result?.entry?.content).toContain('HTML comment markers');
+  });
 });

@@ -11,6 +11,8 @@ const { mockExecSync, mockSpawn, mockSpawnSync } = vi.hoisted(() => ({
 }));
 
 vi.mock('child_process', () => ({
+  execFile: (_cmd: string, _args: string[], _options: unknown, callback: (err: Error, out: string, errText: string) => void) =>
+    callback(new Error('offline'), '', 'offline'),
   execSync: mockExecSync,
   spawn: mockSpawn,
   spawnSync: mockSpawnSync,

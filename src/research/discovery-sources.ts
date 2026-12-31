@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /** Public catalogue sources for CKG discoveries. One bounded request per source. */
 import { logger } from '../utils/logger.js';
 import type { Publication } from './publication-sources.js';
@@ -79,7 +80,7 @@ export function parseHfModels(json: unknown, limit: number): Publication[] {
 
 async function getJson(url: URL, fetcher: typeof fetch, headers?: HeadersInit): Promise<unknown | null> {
   try {
-    const response = await fetcher(url.toString(), { headers, signal: AbortSignal.timeout(30_000) });
+    const response = await guardedModelFetch(fetcher)(url.toString(), { headers, signal: AbortSignal.timeout(30_000) });
     const remaining = response.headers.get('x-ratelimit-remaining');
     if (remaining === '0') logger.warn(`[research] ${url.host} rate limit exhausted; no retry`);
     if (!response.ok) {

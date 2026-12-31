@@ -167,8 +167,13 @@ export function createUserModelCommand(): Command {
         console.log(`This will remove ${status ? `${status} observations` : 'ALL observations'}. Pass --yes to confirm.`);
         return;
       }
-      const n = getUserModel(process.cwd()).clear(status);
-      console.log(`Cleared ${n} observation(s)${status ? ` (${status})` : ''}.`);
+      try {
+        const n = getUserModel(process.cwd()).clear(status);
+        console.log(`Cleared ${n} observation(s)${status ? ` (${status})` : ''}.`);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
     });
 
   // ---- analyze -------------------------------------------------------------

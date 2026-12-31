@@ -22,7 +22,6 @@ Le replay termine en environ 60 secondes et AGENTS.md existe sur disque. Le prem
 
 Attendu : Creation deterministe du dossier .codebuddy et du fichier AGENTS.md
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/replays/cases/init/terminal.txt)
 
 ## Invocation prévue
 

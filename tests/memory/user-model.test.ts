@@ -120,15 +120,63 @@ describe('LocalUserModel', () => {
     it('folds an observation into the active model and summary', () => {
       const model = new LocalUserModel(tmpDir);
       const { observation } = model.observe({ kind: 'working-style', content: 'Runs tests before marking done.' });
-      const accepted = model.accept(observation.id, { reviewedBy: 'Patrice' });
+      const accepted = model.accept(observation.id, { reviewedBy: 'Auteur' });
 
       expect(accepted.status).toBe('accepted');
-      expect(accepted.reviewedBy).toBe('Patrice');
+      expect(accepted.reviewedBy).toBe('Auteur');
       expect(model.getAccepted()).toHaveLength(1);
       const summary = model.summarize();
       expect(summary).toContain('<user_model>');
       expect(summary).toContain('Working style');
       expect(summary).toContain('Runs tests before marking done.');
+    });
+
+    it.each([
+      ['Je préfère des réponses courtes', 'Je préfère des réponses longues'],
+      ['Prefers concise answers', 'Prefers detailed answers'],
+    ])('supersedes a contradictory preference: %s → %s', (first, second) => {
+      const model = new LocalUserModel(tmpDir);
+      const old = model.observe({ kind: 'preference', content: first }).observation;
+      model.accept(old.id, { reviewedBy: 'reviewer' });
+      const current = model.observe({ kind: 'preference', content: second }).observation;
+      model.accept(current.id, { reviewedBy: 'reviewer' });
+
+      expect(model.get(old.id)?.supersededBy).toBe(current.id);
+      expect(model.getAccepted('preference').map((item) => item.id)).toEqual([current.id]);
+      expect(model.summarize()).toContain(second);
+      expect(model.summarize()).not.toContain(first);
+    });
+
+    it.each([
+      ['Prefers formal responses', 'Prefers informal responses'],
+      ['Préfère le mode clair', 'Préfère le mode sombre'],
+      ['Prefers dark mode', 'Does not prefer dark mode'],
+      ['Je préfère le thé', 'Je ne préfère pas le thé'],
+    ])('handles other opposites and negation: %s → %s', (first, second) => {
+      const model = new LocalUserModel(tmpDir);
+      const old = model.observe({ kind: 'preference', content: first }).observation;
+      model.accept(old.id, { reviewedBy: 'r' });
+      const current = model.observe({ kind: 'preference', content: second }).observation;
+      model.accept(current.id, { reviewedBy: 'r' });
+      expect(model.get(old.id)?.supersededBy).toBe(current.id);
+    });
+
+    it('keeps unrelated topics and allows returning to a superseded preference after reload', () => {
+      const model = new LocalUserModel(tmpDir);
+      const old = model.observe({ kind: 'preference', content: 'Prefers concise answers' }).observation;
+      model.accept(old.id, { reviewedBy: 'r' });
+      const unrelated = model.observe({ kind: 'preference', content: 'Prefers long walks' }).observation;
+      model.accept(unrelated.id, { reviewedBy: 'r' });
+      const current = model.observe({ kind: 'preference', content: 'Prefers detailed answers' }).observation;
+      model.accept(current.id, { reviewedBy: 'r' });
+      const reloaded = new LocalUserModel(tmpDir);
+      expect(reloaded.get(old.id)?.supersededBy).toBe(current.id);
+      expect(reloaded.getAccepted('preference').map((item) => item.id)).toEqual([unrelated.id, current.id]);
+      const reverted = reloaded.observe({ kind: 'preference', content: old.content });
+      expect(reverted.deduped).toBe(false);
+      reloaded.accept(reverted.observation.id, { reviewedBy: 'r' });
+      expect(reloaded.get(current.id)?.supersededBy).toBe(reverted.observation.id);
+      expect(reloaded.getAccepted('preference').map((item) => item.id)).toEqual([unrelated.id, reverted.observation.id]);
     });
 
     it('applies inline edits', () => {

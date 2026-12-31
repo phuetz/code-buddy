@@ -192,11 +192,14 @@ export class TodoTool {
   async createTodoList(todos: TodoItem[]): Promise<ToolResult> {
     try {
       // Check max items limit (like mistral-vibe)
-      const totalAfterAdd = this.todos.length + todos.length;
+      // Items whose id already exists are updated in place, not appended.
+      const existingIds = new Set(this.todos.map(t => t.id));
+      const addedCount = new Set(todos.filter(t => !existingIds.has(t.id)).map(t => t.id)).size;
+      const totalAfterAdd = this.todos.length + addedCount;
       if (totalAfterAdd > this.maxItems) {
         return {
           success: false,
-          error: `Cannot have more than ${this.maxItems} todos. Current: ${this.todos.length}, adding: ${todos.length}.`,
+          error: `Cannot have more than ${this.maxItems} todos. Current: ${this.todos.length}, adding: ${addedCount}.`,
         };
       }
 

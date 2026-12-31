@@ -10,6 +10,7 @@
  * 3. Plain-text storage (with warning)
  */
 
+import { rememberRuntimeSecret } from './runtime-secrets.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -35,6 +36,8 @@ export interface StoredCredentials {
   claudeApiKey?: string;
   openaiApiKey?: string;
   geminiApiKey?: string;
+  /** Address that `apiKey` was saved for. In the same file, so that they are written together. */
+  apiKeyAddress?: string;
   [key: string]: string | undefined;
 }
 
@@ -171,6 +174,7 @@ export class CredentialManager extends EventEmitter {
         const value = process.env[envVar];
         if (value) {
           logger.debug(`Credential ${key} loaded from environment variable ${envVar}`);
+          rememberRuntimeSecret(value);
           return value;
         }
       }
@@ -178,16 +182,35 @@ export class CredentialManager extends EventEmitter {
 
     // 2. Try stored credentials
     const stored = this.loadCredentials();
+    rememberRuntimeSecret(stored[key]);
     return stored[key];
+  }
+
+  /** The saved API key alone, without the environment variables that `getApiKey` prefers. */
+  public getStoredApiKey(): string | undefined {
+    const { apiKey } = this.loadCredentials();
+    rememberRuntimeSecret(apiKey);
+    return apiKey;
+  }
+
+  /** The address that the saved API key was saved for; undefined for a key saved without one. */
+  public getStoredApiKeyAddress(): string | undefined {
+    return this.loadCredentials().apiKeyAddress;
   }
 
   /**
    * Set a credential
    * Stores encrypted if encryption is enabled
    */
-  public setCredential(key: keyof StoredCredentials, value: string): void {
-    const credentials = this.loadCredentials();
+  public setCredential(key: keyof StoredCredentials, value: string, address?: string): void {
+    const credentials = this.loadForUpdate();
+    rememberRuntimeSecret(value);
     credentials[key] = value;
+    // A new key never keeps the address of the previous one.
+    if (key === 'apiKey') {
+      if (address) credentials.apiKeyAddress = address;
+      else delete credentials.apiKeyAddress;
+    }
     this.saveCredentials(credentials);
 
     this.emit('credential:set', { key });
@@ -198,8 +221,9 @@ export class CredentialManager extends EventEmitter {
    * Delete a credential
    */
   public deleteCredential(key: keyof StoredCredentials): void {
-    const credentials = this.loadCredentials();
+    const credentials = this.loadForUpdate();
     delete credentials[key];
+    if (key === 'apiKey') delete credentials.apiKeyAddress;
     this.saveCredentials(credentials);
 
     this.emit('credential:deleted', { key });
@@ -218,7 +242,7 @@ export class CredentialManager extends EventEmitter {
    */
   public listCredentialKeys(): string[] {
     const stored = this.loadCredentials();
-    const storedKeys = Object.keys(stored).filter(k => stored[k as keyof StoredCredentials]);
+    const storedKeys = Object.keys(stored).filter(k => k !== 'apiKeyAddress' && stored[k as keyof StoredCredentials]);
 
     // Also include environment-based credentials
     const envKeys: string[] = [];
@@ -243,10 +267,10 @@ export class CredentialManager extends EventEmitter {
   }
 
   /**
-   * Set the API key (convenience method)
+   * Set the API key (convenience method), with the address it is for when it is known
    */
-  public setApiKey(apiKey: string): void {
-    this.setCredential('apiKey', apiKey);
+  public setApiKey(apiKey: string, address?: string): void {
+    this.setCredential('apiKey', apiKey, address);
   }
 
   /**
@@ -266,7 +290,7 @@ export class CredentialManager extends EventEmitter {
     envCredentialCount: number;
   } {
     const stored = this.loadCredentials();
-    const storedCount = Object.keys(stored).filter(k => stored[k as keyof StoredCredentials]).length;
+    const storedCount = Object.keys(stored).filter(k => k !== 'apiKeyAddress' && stored[k as keyof StoredCredentials]).length;
 
     let envCount = 0;
     for (const envVars of Object.values(ENV_VAR_MAPPINGS)) {
@@ -334,6 +358,25 @@ export class CredentialManager extends EventEmitter {
       });
       return {};
     }
+  }
+
+  /**
+   * Read the file again before changing it: another process may have added a
+   * key. When it cannot be decrypted, keep a copy, because the write that
+   * follows replaces every key it holds. A failed copy stops the write.
+   */
+  private loadForUpdate(): StoredCredentials {
+    this.cachedCredentials = null;
+    const credentials = this.loadCredentials();
+    if (!this.cachedCredentials && fs.existsSync(this.credentialsPath)) {
+      const content = fs.readFileSync(this.credentialsPath);
+      if (content.toString('utf-8').trim()) {
+        const copy = `${this.credentialsPath}.corrupt.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
+        fs.writeFileSync(copy, content, { mode: 0o600, flag: 'wx' });
+        logger.warn('Unreadable credentials file; its content was kept in a copy', { path: copy });
+      }
+    }
+    return credentials;
   }
 
   /**
@@ -461,6 +504,6 @@ export function getApiKey(): string | undefined {
 /**
  * Set the API key in secure storage
  */
-export function setApiKey(apiKey: string): void {
-  getCredentialManager().setApiKey(apiKey);
+export function setApiKey(apiKey: string, address?: string): void {
+  getCredentialManager().setApiKey(apiKey, address);
 }

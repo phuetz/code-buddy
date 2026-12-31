@@ -1,7 +1,12 @@
 import { vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as executionPolicy from '../../src/tools/bash/execution-policy.js';
 import { BashTool } from '../../src/tools/bash';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 import {
   approveSandboxUnavailableEscalations,
   clearSandboxEscalationBridge,
@@ -9,9 +14,12 @@ import {
 
 describe('BashTool - Streaming Execution', () => {
   let bash: BashTool;
+  let workspace: string;
 
   beforeEach(() => {
     delete process.env.CODEBUDDY_NATIVE_SANDBOX;
+    workspace = mkdtempSync(join(tmpdir(), 'bash-streaming-'));
+    initializeGitFixture(workspace);
     bash = new BashTool();
     // Auto-approve bash commands for tests
     const service = ConfirmationService.getInstance();
@@ -19,6 +27,7 @@ describe('BashTool - Streaming Execution', () => {
     // Hosts without a sandbox backend (Windows CI) escalate every allowed
     // command to an exact grant: stand in for the approving human.
     approveSandboxUnavailableEscalations(service);
+    approveUnknownForms();
   });
 
   afterEach(() => {
@@ -28,11 +37,12 @@ describe('BashTool - Streaming Execution', () => {
     const service = ConfirmationService.getInstance();
     clearSandboxEscalationBridge(service);
     service.setSessionFlag('bashCommands', false);
+    rmSync(workspace, { recursive: true, force: true });
   });
 
   it('should stream output line by line', async () => {
     const chunks: string[] = [];
-    const gen = bash.executeStreaming('echo "line1"; echo "line2"; echo "line3"', 10000);
+    const gen = bash.executeStreaming('echo "line1"; echo "line2"; echo "line3"', 10000, workspace);
 
     let result = await gen.next();
     while (!result.done) {
@@ -41,14 +51,14 @@ describe('BashTool - Streaming Execution', () => {
     }
 
     const fullOutput = chunks.join('');
-    expect(fullOutput).toContain('line1');
+    expect(fullOutput, result.value.error).toContain('line1');
     expect(fullOutput).toContain('line2');
     expect(fullOutput).toContain('line3');
-    expect(result.value.success).toBe(true);
+    expect(result.value.success, result.value.error).toBe(true);
   });
 
   it('should return error result for blocked commands', async () => {
-    const gen = bash.executeStreaming('rm -rf /', 10000);
+    const gen = bash.executeStreaming('rm -rf /', 10000, workspace);
     const result = await gen.next();
     // Should immediately return done with error
     expect(result.done).toBe(true);
@@ -57,7 +67,7 @@ describe('BashTool - Streaming Execution', () => {
 
   it('should return error for failed commands', async () => {
     const chunks: string[] = [];
-    const gen = bash.executeStreaming('ls /nonexistent-dir-12345', 10000);
+    const gen = bash.executeStreaming('ls /nonexistent-dir-12345', 10000, workspace);
 
     let result = await gen.next();
     while (!result.done) {
@@ -70,7 +80,7 @@ describe('BashTool - Streaming Execution', () => {
 
   // sleep is not available on Windows
   (process.platform === 'win32' ? it.skip : it)('should handle timeout', async () => {
-    const gen = bash.executeStreaming('sleep 60', 500);
+    const gen = bash.executeStreaming('sleep 60', 500, workspace);
     const chunks: string[] = [];
 
     let result = await gen.next();
@@ -87,13 +97,13 @@ describe('BashTool - Streaming Execution', () => {
     // Exercise the direct streaming spawn on every host, including hosts
     // whose workspace sandbox normally buffers stdout until completion.
     vi.spyOn(executionPolicy, 'executeInWorkspaceSandbox').mockResolvedValue({
-      available: false, reason: 'Workspace sandbox unavailable (direct streaming test)',
+      available: false, reason: 'Workspace sandbox unavailable', unavailableBackend: true,
     });
     const controller = new AbortController();
     const gen = bash.executeStreaming(
       'sleep 60 & echo ABORT_READY; wait',
       30000,
-      undefined,
+      workspace,
       controller.signal,
     );
     // Wait for the child to start, then consume until the executor's close
@@ -111,4 +121,20 @@ describe('BashTool - Streaming Execution', () => {
     expect(result.value.success).toBe(false);
     expect(result.value.error).toContain('aborted by user');
   }, 15000);
+
+  it('names the documented recovery of a transient sandboxed failure (banc Hermes 20/10, v18-09)', async () => {
+    // The -p path streams: the hint written for the buffered path never
+    // reached the model (essai de fumée du 20/10).
+    vi.spyOn(executionPolicy, 'executeInWorkspaceSandbox').mockResolvedValue({
+      available: true,
+      result: { stdout: 'partial\n', stderr: 'Temporary unavailable: run the same command again\n', exitCode: 17, backend: 'landlock', timedOut: false },
+    } as Awaited<ReturnType<typeof executionPolicy.executeInWorkspaceSandbox>>);
+    const gen = bash.executeStreaming('echo flaky', 10000, workspace);
+    let result = await gen.next();
+    while (!result.done) result = await gen.next();
+    expect(result.value.success).toBe(false);
+    expect(result.value.error).toContain('partial');
+    expect(result.value.error).toContain('[sandbox:landlock; exit code 17]');
+    expect(result.value.error).toContain('re-run the same command unchanged');
+  });
 });

@@ -8,8 +8,7 @@
  * or when settings.json contains a `turboquant` block.
  */
 
-import { existsSync, readFileSync } from 'fs';
-import { join } from 'path';
+import { readProjectSettings } from '../../security/project-settings.js';
 import { logger } from '../../utils/logger.js';
 import type { PluginProvider } from '../types.js';
 import {
@@ -56,9 +55,7 @@ let activeProvider: TurboQuantProvider | null = null;
  */
 function readSettingsConfig(): Partial<TurboQuantProviderConfig> | null {
   try {
-    const settingsPath = join(process.cwd(), '.codebuddy', 'settings.json');
-    if (!existsSync(settingsPath)) return null;
-    const raw = JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, unknown>;
+    const raw = readProjectSettings(process.cwd());
     if (raw['turboquant'] && typeof raw['turboquant'] === 'object') {
       return raw['turboquant'] as Partial<TurboQuantProviderConfig>;
     }

@@ -510,7 +510,7 @@ describe('headless CLI exit codes', () => {
       }
 
       const result = await runCliAgainstFailingProvider(address.port);
-      expect(result.exitCode).toBe(1);
+      expect(result.exitCode, JSON.stringify(result)).toBe(1);
 
       const parsed = JSON.parse(result.stdout);
       expect(parsed.result).toContain('qa forced provider failure');
@@ -569,6 +569,7 @@ describe('headless CLI exit codes', () => {
       expect(result.exitCode).toBe(3);
       expect(JSON.parse(result.stdout).result).toContain('create_file(');
       expect(result.stderr).toContain('le modèle a décrit un appel d’outil sans l’exécuter');
+      expect(result.stderr).toContain('create_file');
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

@@ -70,11 +70,19 @@ describe('compactTurnMessagesInPlace', () => {
   it('SHRINKS the shared array in place and keeps tool pairs valid (the old code was a no-op)', () => {
     const messages = longTranscript(30);
     const before = messages.length;
+    const request = messages[1];
+    const lastExchange = structuredClone(messages.slice(-2));
     const sameRef = messages;
 
     const changed = compactTurnMessagesInPlace(tinyManager(), messages);
 
     expect(changed).toBe(true);
+    expect(messages[1]).toEqual(request);
+    expect(messages[2]).toMatchObject({
+      role: 'assistant',
+      content: expect.stringMatching(/^\[Conversation Summary\]\n\d+ earlier messages/),
+    });
+    expect(messages.slice(-2)).toEqual(lastExchange);
     expect(messages).toBe(sameRef); // same reference — every holder sees the compaction
     expect(messages.length).toBeLessThan(before);
     expect(toolPairsValid(messages)).toBe(true); // repaired, no orphaned results

@@ -14,6 +14,7 @@ import {
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn().mockReturnValue(true),
+  readdirSync: jest.fn().mockReturnValue([]),
   readFileSync: jest.fn().mockReturnValue('const x = null;\nconst y = x.value;'),
   writeFileSync: jest.fn(),
   copyFileSync: jest.fn(),
@@ -58,6 +59,18 @@ describe('IterativeRepairEngine', () => {
     codeSnippet: 'const y = x.value;',
     testCommand: 'npm test',
     previousAttempts: [],
+  });
+
+  it('restores a proposed edit and never runs tests when the import inventory is unreadable', async () => {
+    const fs = await import('fs');
+    const { spawn } = await import('child_process');
+    const unavailable = jest.spyOn(fs.default, 'readdirSync').mockImplementation(() => { throw new Error('unreadable'); });
+    try {
+      const result = await engine.repair(createMockContext("TypeError: Cannot read property 'value' of null"));
+      expect(result.success).toBe(false);
+      expect(spawn).not.toHaveBeenCalled();
+      expect(fs.writeFileSync).toHaveBeenLastCalledWith('test.ts', 'const x = null;\nconst y = x.value;', 'utf-8');
+    } finally { unavailable.mockRestore(); }
   });
 
   describe('Constructor', () => {

@@ -1,3 +1,4 @@
+import { readProjectFile } from '../security/project-file.js';
 /**
  * Declared SSH sandbox hosts.
  *
@@ -268,8 +269,7 @@ export function loadSshHostCatalog(
   const userJson = readJsonFile(userFile);
   if (userJson) catalogs.push(parseSshHostCatalog(userJson));
 
-  const projectFile = join(cwd, '.codebuddy', 'ssh-hosts.json');
-  const projectJson = readJsonFile(projectFile);
+  const projectJson = readProjectFile(cwd, 'ssh-hosts.json');
   if (projectJson) catalogs.push(parseSshHostCatalog(projectJson));
 
   const fileOverride = env.CODEBUDDY_SSH_HOSTS_FILE?.trim();

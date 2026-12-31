@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyLines, previewLines } from '../tools/tool-preview.js';
 /**
  * Shared diff generation utility
  *
@@ -38,6 +39,18 @@ export interface DiffOptions {
   summaryPrefix?: string;
   /** Include file path in summary (default: true) */
   includeFilePath?: boolean;
+}
+
+/**
+ * Summary prefix of a diff shown for approval, before anything is written.
+ * "Updated" is kept for the result after the write.
+ */
+export const PROPOSED_CHANGE_PREFIX = 'Proposed change to';
+
+/** True for the summary line that heads a generated diff (preview or result). */
+export function isDiffSummaryLine(line: string | undefined): boolean {
+  return line !== undefined
+    && (line.startsWith('Updated ') || line.startsWith('Created ') || line.startsWith(`${PROPOSED_CHANGE_PREFIX} `));
 }
 
 const DEFAULT_OPTIONS: Required<DiffOptions> = {
@@ -247,12 +260,20 @@ function formatSummary(
 }
 
 /**
+ * Label of a file in a unified-diff header (`a/…`, `b/…`).
+ * An absolute path would otherwise give `a//data/…`; leading separators are dropped.
+ */
+export function diffHeaderPath(side: 'a' | 'b', filePath: string): string {
+  return `${side}/${filePath.replace(/^[\\/]+/, '')}`;
+}
+
+/**
  * Format hunks into unified diff format
  */
 function formatDiff(hunks: DiffHunk[], filePath: string, summary: string): string {
   let diff = summary + '\n';
-  diff += `--- a/${filePath}\n`;
-  diff += `+++ b/${filePath}\n`;
+  diff += `--- ${diffHeaderPath('a', filePath)}\n`;
+  diff += `+++ ${diffHeaderPath('b', filePath)}\n`;
 
   for (const hunk of hunks) {
     diff += `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@\n`;
@@ -309,7 +330,17 @@ export function generateDiff(
   }
 
   // Build hunks with context
-  const hunks = buildHunks(oldLines, newLines, changes, opts.contextLines);
+  // Compare the original lines, but never render private material in a
+  // hunk, including unchanged context that is private on just one side.
+  const left = maskKeyLines(oldLines);
+  const right = maskKeyLines(newLines);
+  for (let i = 0; i < left.length; i++) {
+    if (oldLines[i] === newLines[i] && right[i] !== newLines[i]) left[i] = right[i]!;
+  }
+  const hunks = buildHunks(left, right, changes, opts.contextLines);
+  for (const hunk of hunks) {
+    for (const line of hunk.lines) line.content = cleanPreviewValue(line.content);
+  }
 
   // Count changes
   const { added: addedLines, removed: removedLines } = countChanges(hunks);
@@ -359,11 +390,11 @@ export function generateDiffFromStrings(
  * @returns Formatted diff string
  */
 export function generateCreationDiff(content: string, filePath: string): string {
-  const lines = content.split('\n');
+  const lines = previewLines(content);
   const diffContent = [
     `Created ${filePath}`,
     `--- /dev/null`,
-    `+++ b/${filePath}`,
+    `+++ ${diffHeaderPath('b', filePath)}`,
     `@@ -0,0 +1,${lines.length} @@`,
     ...lines.map((line) => `+${line}`),
   ].join('\n');
@@ -379,10 +410,10 @@ export function generateCreationDiff(content: string, filePath: string): string 
  * @returns Formatted diff string
  */
 export function generateDeletionDiff(content: string, filePath: string): string {
-  const lines = content.split('\n');
+  const lines = previewLines(content);
   const diffContent = [
     `Deleted ${filePath}`,
-    `--- a/${filePath}`,
+    `--- ${diffHeaderPath('a', filePath)}`,
     `+++ /dev/null`,
     `@@ -1,${lines.length} +0,0 @@`,
     ...lines.map((line) => `-${line}`),

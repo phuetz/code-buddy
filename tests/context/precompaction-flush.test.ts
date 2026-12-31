@@ -17,6 +17,7 @@ import {
 // Redirect HOME/USERPROFILE for global fallback tests
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
+const originalCodeBuddyHome = process.env.CODEBUDDY_HOME;
 
 describe('PrecompactionFlusher', () => {
   let tmpDir: string;
@@ -28,12 +29,14 @@ describe('PrecompactionFlusher', () => {
     // Point HOME to tmpDir for global fallback
     process.env.HOME = path.join(tmpDir, 'fake-home');
     process.env.USERPROFILE = path.join(tmpDir, 'fake-home');
+    process.env.CODEBUDDY_HOME = path.join(tmpDir, 'fake-profile');
   });
 
   afterEach(async () => {
     process.env.HOME = originalHome;
     process.env.USERPROFILE = originalUserProfile;
-    await fs.remove(tmpDir);
+    process.env.CODEBUDDY_HOME = originalCodeBuddyHome;
+    if (process.env.CODEBUDDY_KEEP_QA_ARTIFACTS !== 'true') await fs.remove(tmpDir);
   });
 
   // Helper: build N messages
@@ -105,13 +108,29 @@ describe('PrecompactionFlusher', () => {
       expect(result.writtenTo).toContain('MEMORY.md');
     });
 
-    it('should strip NO_REPLY prefix when followed by long content', async () => {
-      const longFacts = 'NO_REPLY\n' + Array(50).fill('- fact line').join('\n');
+    it('should suppress NO_REPLY even with a long body', async () => {
+      const longFacts = 'NO_REPLY\r\n' + Array(50).fill('- fact line').join('\r\n');
       const chatFn = jest.fn().mockResolvedValue(longFacts);
       const result = await flusher.flush(makeMessages(5), chatFn, tmpDir);
 
-      expect(result.flushed).toBe(true);
-      expect(result.factsCount).toBe(50);
+      expect(result.suppressed).toBe(true);
+      expect(result.factsCount).toBe(0);
+      expect(await fs.pathExists(path.join(tmpDir, 'MEMORY.md'))).toBe(false);
+    });
+
+    it.each([
+      ['indented first line', '    - Hidden example'],
+      ['tab-indented first line', '\t- Hidden example'],
+      ['CRLF fence', '```md\r\n- Hidden example\r\n```'],
+      ['HTML comment', '<!--\r\n- Hidden example\r\n-->'],
+      ['raw HTML block', '<pre>\r\n- Hidden example\r\n</pre>'],
+    ])('keeps only the fact after a %s', async (_label, example) => {
+      const result = await flusher.flush(makeMessages(5), async () => `${example}\r\n- Kept fact`, tmpDir);
+      const memory = await fs.readFile(path.join(tmpDir, 'MEMORY.md'), 'utf8');
+
+      expect(result.factsCount).toBe(1);
+      expect(memory).toContain('- Kept fact');
+      expect(memory).not.toContain('Hidden example');
     });
 
     it('should return flushed=false when chatFn throws', async () => {
@@ -165,18 +184,16 @@ describe('PrecompactionFlusher', () => {
     it('should fallback to global when workDir write fails', async () => {
       const nonexistent = path.join(tmpDir, 'no', 'such', 'dir');
       const result = await callSaveFacts(flusher, '- Fallback fact', nonexistent);
-      expect(result).toContain('.codebuddy');
-      expect(result).toContain('MEMORY.md');
+      expect(result).toBe(path.join(tmpDir, 'fake-profile', 'MEMORY.md'));
     });
 
     it('should return null when both local and global writes fail', async () => {
-      // Point HOME underneath a regular FILE: no mkdir can succeed below it on
+      // Point the profile underneath a regular FILE: no mkdir can succeed below it on
       // any OS (`/dev/null/impossible` is a perfectly creatable `C:\dev\null\…`
       // on Windows).
       const blocker = path.join(tmpDir, 'blocker-file');
       fs.writeFileSync(blocker, 'not a directory');
-      process.env.HOME = path.join(blocker, 'impossible');
-      process.env.USERPROFILE = path.join(blocker, 'impossible');
+      process.env.CODEBUDDY_HOME = path.join(blocker, 'impossible');
       const nonexistent = path.join(tmpDir, 'no', 'such', 'dir');
       const result = await callSaveFacts(flusher, '- Lost fact', nonexistent);
       expect(result).toBeNull();

@@ -40,7 +40,7 @@ function hangingValidator(): ChildProcess {
     stderr.end();
     return true;
   });
-  Object.assign(child, { stdout, stderr, pid: 42, kill });
+  Object.assign(child, { stdout, stderr, kill });
   process.nextTick(() => stdout.write('before-sleep'));
   return child;
 }
@@ -70,6 +70,51 @@ describe('ShadowWorkspace', () => {
     fs.rmSync(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  it.runIf(process.platform === 'win32')('keeps the published shadow path when Git rejects its administrative path', async () => {
+    let retried = false;
+    const launch: SpawnFn = (command, args, options) => {
+      if (!retried && command === 'git' && args.includes('worktree') && args.includes('add')) {
+        retried = true;
+        return spawn(process.execPath, ['-e', "console.error(\"fatal: '$GIT_DIR' too big\"); process.exitCode = 128"], options);
+      }
+      return spawn(command, args, options);
+    };
+    const workspace = new ShadowWorkspace(repo, launch, shadowBase);
+    const before = await workspace.getStatus();
+    const result = await workspace.runSpeculative([{ path: 'tracked.txt', content: 'proposal' }]);
+    expect(retried).toBe(true);
+    expect(result.ok, result.stdoutTail).toBe(true);
+    expect(await workspace.getStatus()).toMatchObject({ shadowPath: before.shadowPath, exists: true });
+    expect(await workspace.list()).toHaveLength(1);
+  });
+
+  it.runIf(process.platform === 'win32')('recovers from Filename too long in a deep Git administrative directory', async () => {
+    // A repository path of 165 characters yields a 245-character administrative
+    // path before Git creates refs and other metadata below it.
+    const deepRepo = path.join(testRoot, 'r'.repeat(Math.max(1, 164 - testRoot.length)));
+    fs.renameSync(repo, deepRepo);
+    git(deepRepo, 'config', 'core.longpaths', 'false');
+    const operations: string[] = [];
+    const diagnostics: string[] = [];
+    const launch: SpawnFn = (command, args, options) => {
+      const child = spawn(command, args, options);
+      const index = args.indexOf('worktree');
+      if (command === 'git' && index >= 0) {
+        operations.push(args[index + 1]!);
+        child.stderr?.on('data', chunk => diagnostics.push(chunk.toString()));
+      }
+      return child;
+    };
+    const workspace = new ShadowWorkspace(deepRepo, launch, shadowBase);
+    const before = await workspace.getStatus();
+    const result = await workspace.runSpeculative([{ path: 'tracked.txt', content: 'proposal' }]);
+    expect(diagnostics.join('')).toMatch(/Filename too long/i);
+    expect(result.ok, result.stdoutTail).toBe(true);
+    expect(operations.join(' ')).toContain('add prune add move');
+    expect(await workspace.getStatus()).toMatchObject({ shadowPath: before.shadowPath, exists: true });
+    expect(await workspace.list()).toHaveLength(1);
+  });
+
   it('creates lazily, writes proposals, and resyncs to the repository HEAD before each run', async () => {
     fs.mkdirSync(path.join(repo, 'node_modules'));
     fs.writeFileSync(path.join(repo, 'node_modules/dependency.txt'), 'shared dependency');
@@ -81,7 +126,7 @@ describe('ShadowWorkspace', () => {
       { path: 'src/new.ts', content: 'export const shadow = true;\n' },
     ]);
 
-    expect(first.ok).toBe(true);
+    expect(first.ok, first.stdoutTail).toBe(true);
     const status = await workspace.getStatus();
     expect(status.exists).toBe(true);
     expect(status.shadowPath).not.toBeNull();

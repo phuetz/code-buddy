@@ -2,7 +2,11 @@
  * RTK Command Proxy Tests
  */
 
-import { execSync } from 'child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
+import * as commands from '../../src/utils/command-exists.js';
 import {
   isRTKAvailable,
   resetRTKCache,
@@ -11,60 +15,87 @@ import {
   getCompressionStats,
 } from '../../src/utils/rtk-compressor.js';
 
-jest.mock('child_process', () => ({
-  execSync: jest.fn(),
-}));
-
-const mockedExecSync = execSync as jest.MockedFunction<typeof execSync>;
+let bin: string;
+const lookup = vi.spyOn(commands, 'executableCandidates');
 
 beforeEach(() => {
   resetRTKCache();
-  jest.clearAllMocks();
+  lookup.mockClear();
+  bin = makeTmpDir('rtk-proxy-');
+  vi.stubEnv('PATH', bin);
 });
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  removeTestDir(bin);
+});
+
+function installRtk() {
+  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'rtk.exe' : 'rtk'), '', { mode: 0o755 });
+}
 
 describe('isRTKAvailable', () => {
   it('should return true when rtk binary is found', () => {
-    mockedExecSync.mockReturnValue(Buffer.from('/usr/bin/rtk'));
+    installRtk();
 
     expect(isRTKAvailable()).toBe(true);
-    const expectedCmd = process.platform === 'win32' ? 'where rtk' : 'which rtk';
-    expect(mockedExecSync).toHaveBeenCalledWith(expectedCmd, { stdio: 'ignore' });
+    if (process.platform === 'win32') {
+      expect(lookup).toHaveBeenCalledWith('rtk', process.cwd(), expect.objectContaining({
+        PATH: [process.cwd(), bin].join(';'), PATHEXT: expect.stringMatching(/^\.PS1;/),
+      }), 'win32');
+    } else {
+      expect(lookup).toHaveBeenCalledWith('rtk', process.cwd(), expect.objectContaining({ PATH: bin }), process.platform);
+    }
+  });
+
+  it('does not probe or use a cached RTK while imports are present', () => {
+    const root = makeTmpDir('rtk-import-');
+    try {
+      installRtk();
+      vi.stubEnv('CODEBUDDY_IMPORTED_SKILL_ROOTS', root);
+      fs.mkdirSync(path.join(root, 'imported-document'));
+      expect(isRTKAvailable()).toBe(false);
+      expect(lookup).not.toHaveBeenCalled();
+      vi.stubEnv('CODEBUDDY_IMPORTED_SKILL_ROOTS', '');
+      expect(isRTKAvailable()).toBe(true);
+      vi.stubEnv('CODEBUDDY_IMPORTED_SKILL_ROOTS', root);
+      expect(wrapWithRTK('git status')).toBe('git status');
+    } finally {
+      vi.unstubAllEnvs();
+      removeTestDir(root);
+    }
   });
 
   it('should return false when rtk binary is not found', () => {
-    mockedExecSync.mockImplementation(function() {
-      throw new Error('not found');
-    });
-
     expect(isRTKAvailable()).toBe(false);
   });
 
-  it('should cache the result', () => {
-    mockedExecSync.mockReturnValue(Buffer.from('/usr/bin/rtk'));
+  it('should cache the PATH expansion', () => {
+    installRtk();
 
     isRTKAvailable();
     isRTKAvailable();
     isRTKAvailable();
 
-    expect(mockedExecSync).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
   });
 
   it('should reset cache with resetRTKCache', () => {
-    mockedExecSync.mockReturnValue(Buffer.from('/usr/bin/rtk'));
+    installRtk();
 
     isRTKAvailable();
-    expect(mockedExecSync).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenCalledTimes(1);
 
     resetRTKCache();
     isRTKAvailable();
-    expect(mockedExecSync).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenCalledTimes(2);
   });
 });
 
 describe('wrapWithRTK', () => {
   beforeEach(() => {
     // Make RTK available for wrapping tests
-    mockedExecSync.mockReturnValue(Buffer.from('/usr/bin/rtk'));
+    installRtk();
     isRTKAvailable(); // warm cache
   });
 
@@ -112,10 +143,7 @@ describe('wrapWithRTK', () => {
 
   it('should return original when RTK is not available', () => {
     resetRTKCache();
-    mockedExecSync.mockImplementation(function() {
-      throw new Error('not found');
-    });
-
+    vi.stubEnv('PATH', path.join(bin, 'missing'));
     expect(wrapWithRTK('git status')).toBe('git status');
   });
 });
@@ -143,6 +171,42 @@ describe('isRTKCompatible', () => {
     expect(isRTKCompatible('vim file.txt')).toBe(false);
     expect(isRTKCompatible('rtk git status')).toBe(false);
     expect(isRTKCompatible('git log | head -5')).toBe(false);
+  });
+});
+
+describe('RTK shell syntax', () => {
+  beforeEach(() => {
+    installRtk();
+  });
+
+  it.each([
+    'git diff | git apply',
+    'git diff | patch -p1',
+    'curl -s http://x | sh',
+    'git log > out.txt',
+    'git log >> out.txt',
+    'grep x < input.txt',
+    'git status 2>&1 | grep a',
+    'docker ps && rm x',
+    'git status || git help',
+    'ls -la; git status',
+    'git log -n "$(get-count)"',
+    'git log --since=`last-build-date`',
+    'ls -la\ngit status',
+    'docker ps &',
+  ])('leaves compound syntax unchanged in %j', (command) => {
+    expect({ compatible: isRTKCompatible(command), wrapped: wrapWithRTK(command) }).toEqual({
+      compatible: false,
+      wrapped: command,
+    });
+  });
+
+  it('conservatively skips shell metacharacters even in quoted arguments', () => {
+    const command = 'git log --grep="a|b"';
+    expect({ compatible: isRTKCompatible(command), wrapped: wrapWithRTK(command) }).toEqual({
+      compatible: false,
+      wrapped: command,
+    });
   });
 });
 

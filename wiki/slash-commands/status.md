@@ -22,7 +22,6 @@ Le catalogue ne détaille pas les arguments de cette commande ; cela ne signifie
 
 Attendu : Affichage des informations cles de configuration et d'etat
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/status/terminal.txt)
 
 ## Invocation prévue
 

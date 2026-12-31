@@ -10,6 +10,22 @@ import {
 } from '../../src/avatar/avatar-protocol.js';
 
 describe('avatar performance protocol', () => {
+  it('clears clocked gestures and ignores late samples after interruption', () => {
+    const bus = new AvatarEventBus();
+    const state = new AvatarPlaybackStateMachine();
+    const cue = planAvatarPerformance('Bonjour.');
+    state.consume(bus.publish({ type: 'avatar.listening', turnId: 't', cue }));
+    state.consume(bus.publish({ type: 'avatar.turn.started', turnId: 't', cue }));
+    state.consume(bus.publish({ type: 'avatar.audio.clock', turnId: 't', playedFrames: 160,
+      sampleRate: 16000, atMs: 100, boundary: 'software_loopback' }));
+    state.consume(bus.publish({ type: 'avatar.speech.interrupted', turnId: 't', reason: 'barge_in' }));
+    state.consume(bus.publish({ type: 'avatar.audio.clock', turnId: 't', playedFrames: 320,
+      sampleRate: 16000, atMs: 110, boundary: 'software_loopback' }));
+    expect(state.snapshot()).toMatchObject({ phase: 'interrupted', text: '' });
+    expect(state.snapshot().cue).toBeUndefined();
+    expect(state.snapshot().playbackClock).toBeUndefined();
+  });
+
   it('maps emotional and deliberative turns to restrained performance cues', () => {
     const sadness = planAvatarPerformance('Je suis vraiment triste aujourd’hui.');
     const philosophy = planAvatarPerformance("Penses-tu qu'une IA peut aimer ?");

@@ -300,15 +300,22 @@ describe('ContextManagerV2', () => {
   });
 
   describe('Tool Result Truncation', () => {
+    const call: CodeBuddyMessage = {
+      role: 'assistant', content: null,
+      tool_calls: [{ id: 'call_123', type: 'function', function: { name: 'run', arguments: '{}' } }],
+    };
+
     it('should truncate long tool results when over limit', () => {
       const longToolResult = 'X'.repeat(2000);
       const messages: CodeBuddyMessage[] = [
         { role: 'user', content: 'Run a command' },
+        call,
         {
           role: 'tool',
           content: longToolResult,
           tool_call_id: 'call_123',
         } as CodeBuddyMessage,
+        { role: 'user', content: 'Continue' },
       ];
 
       const truncatingManager = new ContextManagerV2({
@@ -316,15 +323,17 @@ describe('ContextManagerV2', () => {
         responseReserveTokens: 20,
         recentMessagesCount: 10,
         enableSummarization: false,
+        enableEnhancedCompression: false,
       });
 
       const prepared = truncatingManager.prepareMessages(messages);
 
       const toolMsg = prepared.find((m) => m.role === 'tool');
       expect(toolMsg).toBeDefined();
-      // Tool message may be truncated
+      expect(prepared[1]).toEqual(call);
       if (toolMsg && typeof toolMsg.content === 'string') {
         expect(toolMsg.content.length).toBeGreaterThan(0);
+        expect(toolMsg.content.length).toBeLessThan(longToolResult.length);
       }
 
       truncatingManager.dispose();
@@ -334,6 +343,7 @@ describe('ContextManagerV2', () => {
       const shortToolResult = 'Success!';
       const messages: CodeBuddyMessage[] = [
         { role: 'user', content: 'Run a command' },
+        call,
         {
           role: 'tool',
           content: shortToolResult,
@@ -345,6 +355,7 @@ describe('ContextManagerV2', () => {
       const toolMsg = prepared.find((m) => m.role === 'tool');
 
       expect(toolMsg).toBeDefined();
+      expect(prepared).toEqual(messages);
       if (toolMsg) {
         expect(toolMsg.content).toBe(shortToolResult);
       }

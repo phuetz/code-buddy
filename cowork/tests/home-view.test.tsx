@@ -10,7 +10,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Capture startSession from the useIPC hook (the real first-message path).
-const startSessionSpy = vi.fn(async (title: string) => ({ id: 'created', title } as unknown));
+const startSessionSpy = vi.fn(async (title: string, _prompt?: string, _cwd?: string) => ({ id: 'created', title } as unknown));
 vi.mock('../src/renderer/hooks/useIPC', () => ({
   useIPC: () => ({ startSession: startSessionSpy }),
 }));
@@ -41,7 +41,7 @@ describe('HomeView', () => {
     useAppStore.setState({
       sessions: [],
       activeSessionId: null,
-      primaryView: 'chat',
+      primaryView: 'threads',
       showLiveLauncher: false,
       showSkillsManager: false,
       workingDir: '/home/me/project',
@@ -83,21 +83,29 @@ describe('HomeView', () => {
     const firstBtn = recents.querySelector('button')!;
     act(() => firstBtn.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(useAppStore.getState().activeSessionId).toBe('new');
-    expect(useAppStore.getState().primaryView).toBe('chat');
+    expect(useAppStore.getState().primaryView).toBe('threads');
   });
 
-  it('quick chips route via store actions (research → live launcher, doc → skills)', () => {
+  it('research and document tiles route via store actions (research → live launcher, doc → document studio)', () => {
     render();
-    const quick = container.querySelector('[data-testid="home-quick"]')!;
-    const buttons = [...quick.querySelectorAll('button')];
-
-    const research = buttons.find((b) => b.textContent?.includes('Search'))!;
+    const research = container.querySelector('[data-testid="home-tile-research"]')!;
     act(() => research.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     expect(useAppStore.getState().showLiveLauncher).toBe(true);
 
-    const doc = buttons.find((b) => b.textContent?.includes('document'))!;
+    const doc = container.querySelector('[data-testid="home-tile-document"]')!;
     act(() => doc.dispatchEvent(new MouseEvent('click', { bubbles: true })));
-    expect(useAppStore.getState().showSkillsManager).toBe(true);
+    expect(useAppStore.getState().showSkillsManager).toBe(false);
+    expect(useAppStore.getState().primaryView).toBe('atelier');
+    expect(useAppStore.getState().primarySection).toBe('creations');
+    expect(useAppStore.getState().creationsTab).toBe('doc');
+  });
+
+  it('DEF-08 (recette 11/10) : une seule entrée de recherche large, plus de rangée qui double les tuiles', () => {
+    render();
+    expect(container.querySelector('[data-testid="home-quick"]')).toBeNull();
+    const labels = [...container.querySelectorAll('button')].map((b) => (b.textContent ?? '').trim());
+    expect(labels.filter((label) => /^(Search|Research|Create a document)$/.test(label))).toEqual(['Research']);
+    expect(container.querySelector('[data-testid="home-tile-research"]')?.getAttribute('title')).toBe('Wide research + planning flow');
   });
 
   it('renders no recents block when there are no sessions', () => {

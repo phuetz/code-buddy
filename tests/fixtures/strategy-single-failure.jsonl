@@ -1,0 +1,8 @@
+{"id": "single-rounds-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-rounds-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-rounds-3", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-rounds-4", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-rounds-5", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-rounds-6", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=50 limit=50 cost=0.4 outcome=failure failure=max-rounds"}
+{"id": "single-ok-1", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=12 cost=0.1 outcome=success"}
+{"id": "single-ok-2", "source": "run", "kind": "delegation", "detail": "lane run", "context": "engine=fixture rounds=48 cost=0.3 outcome=success"}

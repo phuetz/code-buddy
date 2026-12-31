@@ -5,6 +5,7 @@ import { EventEmitter } from 'events';
 
 import * as os from 'os';
 import * as fs from 'fs';
+import * as path from 'path';
 import * as child_process from 'child_process';
 
 const { actualOs, actualFs, actualCp } = vi.hoisted(() => {
@@ -35,7 +36,8 @@ vi.mock('fs', async () => {
     writeFileSync: vi.fn(actual.writeFileSync),
     unlinkSync: vi.fn(actual.unlinkSync),
     readFileSync: vi.fn(actual.readFileSync),
-    accessSync: vi.fn(actual.accessSync),
+    openSync: vi.fn(() => 87),
+    closeSync: vi.fn(),
     constants: actual.constants,
   };
 });
@@ -66,14 +68,20 @@ const mockRelease = os.release as jest.Mock;
 const mockExistsSync = fs.existsSync as jest.Mock;
 const mockWriteFileSync = fs.writeFileSync as jest.Mock;
 const mockUnlinkSync = fs.unlinkSync as jest.Mock;
-const mockAccessSync = fs.accessSync as jest.Mock;
+const mockOpenSync = fs.openSync as jest.Mock;
 const mockSpawn = child_process.spawn as jest.Mock;
+
+// Inspect the target argv inside the fixed POSIX supervisor.
+function targetArgv(command: string, args: string[]): string[] {
+  return command === '/bin/sh' && args[2] === 'group-guard' ? args.slice(3) : [command, ...args];
+}
 
 function createMockProcess(exitCode = 0, stdoutData = '', stderrData = '') {
   
   const proc = new EventEmitter();
   proc.stdout = new EventEmitter();
   proc.stderr = new EventEmitter();
+  proc.stdio = [null, null, null, new EventEmitter()];
   proc.kill = jest.fn();
 
   setTimeout(() => {
@@ -85,7 +93,23 @@ function createMockProcess(exitCode = 0, stdoutData = '', stderrData = '') {
   return proc;
 }
 
+// The launcher chooses its supervisor and passes seccomp fd 9 using process.platform,
+// independently of the mocked os.platform() used by capability detection.
+function simulatePosixSupervisor() {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  if (descriptor.value === 'win32') {
+    Object.defineProperty(process, 'platform', { ...descriptor, value: 'linux' });
+  }
+  return () => { Object.defineProperty(process, 'platform', descriptor); };
+}
+
 describe('Landlock + Seccomp Sandbox', () => {
+  // OSSandbox scans its workDir for sensitive files. The shared /tmp can hold
+  // hundreds of thousands of entries and made these mocked runs time out.
+  let workDir: string;
+  beforeAll(() => { workDir = actualFs.mkdtempSync(path.join(actualOs.tmpdir(), 'landlock-workdir-')); });
+  afterAll(() => { actualFs.rmSync(workDir, { recursive: true, force: true }); });
+
   beforeEach(() => {
     clearCapabilitiesCache();
     resetOSSandbox();
@@ -177,6 +201,14 @@ describe('Landlock + Seccomp Sandbox', () => {
   });
 
   describe('detectCapabilities() with Landlock', () => {
+    it('does not select a POSIX sandbox on Windows', async () => {
+      mockPlatform.mockReturnValue('win32');
+      mockSpawn.mockImplementation(() => createMockProcess(1));
+      expect(await detectCapabilities()).toMatchObject({
+        landlock: false, bubblewrap: false, seatbelt: false, recommended: 'none',
+      });
+    });
+
     it('should include landlock property in capabilities', async () => {
       const capabilities = await detectCapabilities();
 
@@ -184,7 +216,8 @@ describe('Landlock + Seccomp Sandbox', () => {
       expect(typeof capabilities.landlock).toBe('boolean');
     });
 
-    it('should recommend landlock when landlock and bubblewrap are both available on Linux', async () => {
+    it('should recommend landlock when landlock and bubblewrap are both available on Linux', async ctx => {
+      ctx.onTestFinished(simulatePosixSupervisor());
       mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockImplementation((p: string) => {
         if (p === '/proc/sys/kernel/unprivileged_landlock_restrict') return true;
@@ -192,6 +225,7 @@ describe('Landlock + Seccomp Sandbox', () => {
       });
 
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
+        [cmd, ...args] = targetArgv(cmd, args);
         if (cmd === 'bwrap' && args.includes('--unshare-user')) {
           return createMockProcess(0);
         }
@@ -204,12 +238,14 @@ describe('Landlock + Seccomp Sandbox', () => {
       expect(caps.recommended).toBe('landlock');
     });
 
-    it('should recommend bubblewrap when landlock is not available', async () => {
+    it('should recommend bubblewrap when landlock is not available', async ctx => {
+      ctx.onTestFinished(simulatePosixSupervisor());
       mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(false);
       mockRelease.mockReturnValue('4.19.0-generic');
 
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
+        [cmd, ...args] = targetArgv(cmd, args);
         if (cmd === 'bwrap' && args.includes('--unshare-user')) {
           return createMockProcess(0);
         }
@@ -222,10 +258,12 @@ describe('Landlock + Seccomp Sandbox', () => {
       expect(caps.recommended).toBe('bubblewrap');
     });
 
-    it('should not detect landlock on macOS', async () => {
+    it('should not detect landlock on macOS', async ctx => {
+      ctx.onTestFinished(simulatePosixSupervisor());
       mockPlatform.mockReturnValue('darwin');
 
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
+        [cmd, ...args] = targetArgv(cmd, args);
         // Seatbelt is detected by a functional probe: `sandbox-exec -p <profile> /usr/bin/true`.
         if (cmd === 'sandbox-exec' && args[0] === '-p') {
           return createMockProcess(0);
@@ -327,6 +365,7 @@ describe('Landlock + Seccomp Sandbox', () => {
   // ==========================================================================
 
   describe('OSSandbox with landlock backend', () => {
+    beforeEach(simulatePosixSupervisor);
     it('should select landlock backend when explicitly configured and available', async () => {
       mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockImplementation((p: string) => {
@@ -334,13 +373,13 @@ describe('Landlock + Seccomp Sandbox', () => {
         return true;
       });
 
-      mockSpawn.mockImplementation((cmd: string) => {
+      mockSpawn.mockImplementation(() => {
         return createMockProcess(0, '/usr/bin/bwrap\n');
       });
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -362,7 +401,7 @@ describe('Landlock + Seccomp Sandbox', () => {
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -375,12 +414,13 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {});
+      mockOpenSync.mockReturnValue(87);
 
-      let executedViaShell = false;
+      let executedViaBwrap = false;
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
-        if (cmd === 'sh' && args[0] === '-c') {
-          executedViaShell = true;
+        [cmd, ...args] = targetArgv(cmd, args);
+        if (cmd === 'bwrap' && args.includes('--seccomp')) {
+          executedViaBwrap = true;
           return createMockProcess(0, 'hello world\n');
         }
         // Capability detection calls
@@ -389,7 +429,7 @@ describe('Landlock + Seccomp Sandbox', () => {
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -397,7 +437,7 @@ describe('Landlock + Seccomp Sandbox', () => {
       expect(result.backend).toBe('landlock');
       expect(result.sandboxed).toBe(true);
       expect(result.exitCode).toBe(0);
-      expect(executedViaShell).toBe(true);
+      expect(executedViaBwrap).toBe(true);
     });
 
     it('should include --seccomp flag in bwrap arguments', async () => {
@@ -405,27 +445,30 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {});
+      mockOpenSync.mockReturnValue(87);
 
-      let shellCommand = '';
+      let shellCommand: string[] = [];
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
-        if (cmd === 'sh' && args[0] === '-c') {
-          shellCommand = args[1];
+        [cmd, ...args] = targetArgv(cmd, args);
+        if (cmd === 'bwrap' && args.includes('--seccomp')) {
+          shellCommand = args;
         }
         return createMockProcess(0, 'ok\n');
       });
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
       await sandbox.exec('ls', ['-la']);
 
       expect(shellCommand).toContain('--seccomp');
-      expect(shellCommand).toContain("'9'");
-      expect(shellCommand).toContain('9<');
+      expect(shellCommand[shellCommand.indexOf('--seccomp') + 1]).toBe('9');
+      expect(shellCommand.slice(-2)).toEqual(['ls', '-la']);
+      expect(mockSpawn.mock.calls.at(-1)?.[2].stdio[9]).toBe(87);
+      expect(fs.closeSync).toHaveBeenCalledWith(87);
     });
 
     it('should clean up seccomp filter file after execution', async () => {
@@ -433,7 +476,7 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {});
+      mockOpenSync.mockReturnValue(87);
 
       mockSpawn.mockImplementation(function() {
         return createMockProcess(0);
@@ -441,7 +484,7 @@ describe('Landlock + Seccomp Sandbox', () => {
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -466,6 +509,7 @@ describe('Landlock + Seccomp Sandbox', () => {
   // ==========================================================================
 
   describe('Fallback behavior', () => {
+    beforeEach(simulatePosixSupervisor);
     it('should fall back to bubblewrap when seccomp filter generation fails', async () => {
       mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
@@ -485,7 +529,7 @@ describe('Landlock + Seccomp Sandbox', () => {
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -501,7 +545,7 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {
+      mockOpenSync.mockImplementation(function() {
         throw new Error('ENOENT');
       });
 
@@ -511,7 +555,7 @@ describe('Landlock + Seccomp Sandbox', () => {
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
       });
 
@@ -526,25 +570,27 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {});
+      mockOpenSync.mockReturnValue(87);
 
-      let shellCommand = '';
+      let shellCommand: string[] = [];
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
-        if (cmd === 'sh' && args[0] === '-c') {
-          shellCommand = args[1];
+        [cmd, ...args] = targetArgv(cmd, args);
+        if (cmd === 'bwrap' && args.includes('--seccomp')) {
+          shellCommand = args;
         }
         return createMockProcess(0);
       });
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
         allowNetwork: true,
       });
 
       await sandbox.exec('curl', ['https://example.com']);
 
+      expect(shellCommand).toContain('--seccomp');
       expect(shellCommand).not.toContain('--unshare-net');
     });
 
@@ -553,19 +599,20 @@ describe('Landlock + Seccomp Sandbox', () => {
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
-      mockAccessSync.mockImplementation(function() {});
+      mockOpenSync.mockReturnValue(87);
 
-      let shellCommand = '';
+      let shellCommand: string[] = [];
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
-        if (cmd === 'sh' && args[0] === '-c') {
-          shellCommand = args[1];
+        [cmd, ...args] = targetArgv(cmd, args);
+        if (cmd === 'bwrap' && args.includes('--seccomp')) {
+          shellCommand = args;
         }
         return createMockProcess(0);
       });
 
       const sandbox = new OSSandbox({
         backend: 'landlock',
-        workDir: '/tmp',
+        workDir,
         timeout: 5000,
         allowNetwork: false,
       });

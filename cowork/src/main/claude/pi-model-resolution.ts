@@ -1,3 +1,5 @@
+import { CONVERSATION_WINDOW, UNKNOWN_MODEL } from '../../shared/model-data';
+import { anthropicDefaultModel } from '../../shared/anthropic-models';
 import { getModel, type Api, type Model } from '@mariozechner/pi-ai';
 import { isOfficialOpenAIBaseUrl } from '../config/auth-utils';
 
@@ -40,6 +42,7 @@ export interface SyntheticPiModelFallback {
 }
 
 export function resolvePiRouteProtocol(provider?: string, customProtocol?: string): string {
+  if (provider === 'chatgpt') return 'openai-codex';
   if (provider === 'custom') {
     if (customProtocol === 'openai' || customProtocol === 'gemini') {
       return customProtocol;
@@ -72,6 +75,9 @@ function shouldDisableDeveloperRoleForEndpoint(
 
 export function inferPiApi(protocol: string): string {
   switch (protocol) {
+    case 'chatgpt':
+    case 'openai-codex':
+      return 'openai-codex-responses';
     case 'anthropic':
       return 'anthropic-messages';
     case 'gemini':
@@ -81,43 +87,6 @@ export function inferPiApi(protocol: string): string {
     default:
       return 'openai-completions';
   }
-}
-
-/**
- * Known context window / max output specs for common Ollama model families.
- * Used as a middle layer between user config overrides and the hardcoded default.
- */
-const KNOWN_MODEL_SPECS: Record<string, { contextWindow: number; maxTokens: number }> = {
-  'qwen3.5': { contextWindow: 258048, maxTokens: 32768 },
-  qwen3: { contextWindow: 40960, maxTokens: 8192 },
-  'qwen2.5': { contextWindow: 131072, maxTokens: 8192 },
-  llama3: { contextWindow: 131072, maxTokens: 4096 },
-  'llama3.1': { contextWindow: 131072, maxTokens: 4096 },
-  'llama3.2': { contextWindow: 131072, maxTokens: 4096 },
-  'llama3.3': { contextWindow: 131072, maxTokens: 4096 },
-  'deepseek-r1': { contextWindow: 65536, maxTokens: 8192 },
-  'deepseek-v3': { contextWindow: 65536, maxTokens: 8192 },
-  gemma2: { contextWindow: 8192, maxTokens: 4096 },
-  gemma3: { contextWindow: 131072, maxTokens: 8192 },
-  phi3: { contextWindow: 131072, maxTokens: 4096 },
-  phi4: { contextWindow: 16384, maxTokens: 4096 },
-  mistral: { contextWindow: 32768, maxTokens: 4096 },
-  mixtral: { contextWindow: 32768, maxTokens: 4096 },
-  codellama: { contextWindow: 16384, maxTokens: 4096 },
-  'command-r': { contextWindow: 131072, maxTokens: 4096 },
-};
-
-function lookupModelSpecs(
-  modelId: string
-): { contextWindow: number; maxTokens: number } | undefined {
-  const lower = modelId.toLowerCase();
-  // Match by prefix: "qwen3.5:0.8b" → "qwen3.5", "deepseek-r1-distill" → "deepseek-r1"
-  for (const [key, specs] of Object.entries(KNOWN_MODEL_SPECS)) {
-    if (lower === key || lower.startsWith(key + ':') || lower.startsWith(key + '-')) {
-      return specs;
-    }
-  }
-  return undefined;
 }
 
 export function buildSyntheticPiModel(
@@ -132,7 +101,6 @@ export function buildSyntheticPiModel(
 ): Model<Api> {
   const api = apiOverride || inferPiApi(protocol);
   const autoReasoning = reasoning ?? REASONING_MODEL_PATTERN.test(modelId);
-  const knownSpecs = lookupModelSpecs(modelId);
   return {
     id: modelId,
     name: modelId,
@@ -142,8 +110,8 @@ export function buildSyntheticPiModel(
     reasoning: autoReasoning,
     input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: contextWindow ?? knownSpecs?.contextWindow ?? 128000,
-    maxTokens: maxTokens ?? knownSpecs?.maxTokens ?? 16384,
+    contextWindow: contextWindow ?? CONVERSATION_WINDOW,
+    maxTokens: maxTokens ?? UNKNOWN_MODEL.maxOutputTokens,
   } as Model<Api>;
 }
 
@@ -156,6 +124,9 @@ export function resolveSyntheticPiModelFallback(
   const parsedProvider = parts.length >= 2 ? parts[0] : '';
   const strippedModelId = parts.length >= 2 ? parts.slice(1).join('/') : modelString;
   const baseUrl = input.baseUrl?.trim() || '';
+  if (input.rawProvider === 'chatgpt') {
+    return { provider: 'openai-codex', modelId: strippedModelId };
+  }
   const preservesExplicitPrefixedId =
     rawModel.includes('/') &&
     (input.rawProvider === 'openrouter' ||
@@ -185,8 +156,11 @@ export function resolveSyntheticPiModelFallback(
 
 export function resolvePiModelString(input: PiModelStringInput): string {
   const model = input.model?.trim();
+  if (input.provider === 'chatgpt' && model) {
+    return `openai-codex/${model.replace(/^(?:chatgpt|openai-codex|openai|anthropic)\//, '')}`;
+  }
   if (!model) {
-    return input.defaultModel || 'anthropic/claude-sonnet-4';
+    return input.defaultModel || `anthropic/${anthropicDefaultModel()}`;
   }
   if (model.includes('/')) {
     return model;
@@ -224,6 +198,10 @@ export function buildPiModelLookupCandidates(
   modelString: string,
   options: Pick<PiModelLookupOptions, 'configProvider' | 'rawProvider'> = {}
 ): PiModelLookupCandidate[] {
+  if (options.rawProvider === 'chatgpt' || options.configProvider === 'openai-codex') {
+    const model = modelString.trim().replace(/^(?:chatgpt|openai-codex|openai|anthropic)\//, '');
+    return [{ provider: 'openai-codex', model }, { provider: 'openai', model }];
+  }
   const keyProvider =
     options.configProvider === 'custom' ? 'anthropic' : options.configProvider || 'anthropic';
   const rawProvider = options.rawProvider?.trim() || '';
@@ -260,12 +238,19 @@ export function applyPiModelRuntimeOverrides(
   model: Model<Api>,
   options: PiModelLookupOptions = {}
 ): Model<Api> {
+  if (options.rawProvider === 'chatgpt' || options.configProvider === 'openai-codex') {
+    // Registry capabilities remain useful, but the subscription provider owns
+    // transport, endpoint and account-header handling.
+    return {
+      ...model,
+      provider: 'openai-codex',
+      api: 'openai-codex-responses',
+      baseUrl: options.customBaseUrl || 'https://chatgpt.com/backend-api/codex',
+    } as Model<Api>;
+  }
   let nextModel = model;
   const isCustomProvider = options.rawProvider === 'custom' || options.configProvider === 'custom';
-  const shouldHonorConfiguredBaseUrl = options.rawProvider === 'openai' || isCustomProvider;
-  const modelHasBaseUrl = Boolean(nextModel.baseUrl);
-
-  if (options.customBaseUrl && (shouldHonorConfiguredBaseUrl || !modelHasBaseUrl)) {
+  if (options.customBaseUrl) {
     nextModel = { ...nextModel, baseUrl: options.customBaseUrl } as typeof nextModel;
   }
 

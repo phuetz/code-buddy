@@ -4,6 +4,11 @@
  * Tests the UX slash commands: /undo, /diff, /context stats, /search, /test, /fix, /review
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import {
   handleUndo,
   handleDiff,
@@ -46,13 +51,21 @@ describe('handleDiff', () => {
     expect(result.entry).toBeDefined();
   });
 
-  it('should show git diff output or no changes message', async () => {
-    const result = await handleDiff([]);
-    expect(result.handled).toBe(true);
-    // Should either show diff content or "No uncommitted changes"
-    const content = result.entry?.content || '';
-    const hasDiff = content.includes('diff') || content.includes('changes') || content.includes('Changes');
-    expect(hasDiff).toBe(true);
+  it('reports no changes in a clean repository', async () => {
+    const dir = makeTmpDir('slash-diff-');
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      vi.stubEnv('GIT_DIR', undefined);
+      vi.stubEnv('GIT_WORK_TREE', undefined);
+      initializeGitFixture(dir);
+      const result = await handleDiff([]);
+      expect(result.handled).toBe(true);
+      expect(result.entry?.content).toContain('No uncommitted changes');
+    } finally {
+      vi.unstubAllEnvs();
+      cwd.mockRestore();
+      removeTestDir(dir);
+    }
   });
 
   it('should have assistant type entry', async () => {
@@ -180,6 +193,24 @@ describe('handleSearch', () => {
     // Should either find results or report no matches
     const hasResult = content.includes('Search results') || content.includes('No matches');
     expect(hasResult).toBe(true);
+  });
+
+  it('keeps the results received when the output exceeds the buffer', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'search-overflow-'));
+    const line = 'motcourant ' + 'x'.repeat(1000) + '\n';
+    // --max-count=20 par fichier : 400 fichiers × 20 lignes × 1 ko dépassent 5 Mo.
+    for (let i = 0; i < 400; i++) fs.writeFileSync(path.join(dir, `f${i}.txt`), line.repeat(20));
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(dir);
+    try {
+      vi.stubEnv('PATH', ''); // Only the bundled ripgrep can search this non-repository.
+      const content = (await handleSearch(['motcourant'])).entry?.content || '';
+      expect(content).toContain('Search results for "motcourant" (showing first 20 of more than ');
+      expect(content).not.toContain('ENOBUFS');
+    } finally {
+      vi.unstubAllEnvs();
+      cwd.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('should report no matches for non-existent pattern', async () => {

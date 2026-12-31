@@ -16,12 +16,15 @@
  *  INSIGHT — Non-obvious observation useful for future tasks
  */
 
+import { containsCredential } from '../fleet/privacy-lint.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
 import { logger } from '../utils/logger.js';
 import { readTextAtomicSync, writeFileAtomicSync } from '../utils/atomic-write.js';
 import { getLessonProvenanceIndex } from './lesson-provenance.js';
+import { retirementMask } from './lesson-retirement-state.js';
 import { BM25Index } from '../search/bm25.js';
 
 // ============================================================================
@@ -55,6 +58,8 @@ export interface LessonPatch {
 
 /** Options for the per-turn lessons context block. */
 export interface LessonsContextOptions {
+  includeLesson?: (lesson: LessonItem) => boolean;
+  onPresented?: (lessons: readonly LessonItem[]) => void;
   /** Rank lessons against this text (BM25) within each category; default = recency. */
   query?: string;
   /** Character budget for the lesson lines (default 2000). */
@@ -341,16 +346,47 @@ export interface LessonsStats {
   newestAt: number | null;
 }
 
+/**
+ * Why `LessonsTracker.add()` would refuse this lesson, or null. The line format
+ * is `- [id] content <!-- date source[:context] -->`: a comment marker in the
+ * content or context, or a line break in the context, would corrupt it. Callers
+ * that must not fail half-way (bulk restore, gates) check every lesson first.
+ */
+export function lessonFormatProblem(content: string, context?: string): string | null {
+  const flat = content.replace(/[\r\n]+/g, ' ').trim();
+  if (!flat || flat.includes('<!--') || flat.includes('-->')) {
+    return 'lesson content must be non-empty and without HTML comment markers';
+  }
+  const ctx = context?.trim();
+  if (ctx !== undefined && (/[\r\n]/.test(ctx) || ctx.includes('<!--') || ctx.includes('-->'))) {
+    return 'lesson context must be a single line without HTML comment markers';
+  }
+  return credentialProblem(content, context);
+}
+
+/** Lessons are kept in clear and injected into every turn. */
+function credentialProblem(...texts: Array<string | undefined>): string | null {
+  return texts.some(text => text && containsCredential(text))
+    ? 'lesson holds a credential: name the environment variable instead'
+    : null;
+}
+
 // ============================================================================
 // Singleton registry (one tracker per working directory)
 // ============================================================================
 
 const registry = new Map<string, LessonsTracker>();
 
+function globalLessonsPath(): string {
+  const profile = getConfiguredCodeBuddyHome();
+  return path.join(profile ? path.resolve(profile) : path.join(os.homedir(), '.codebuddy'), 'lessons.md');
+}
+
 export function getLessonsTracker(workDir: string = process.cwd()): LessonsTracker {
-  const key = path.resolve(workDir);
+  const directory = path.resolve(workDir);
+  const key = JSON.stringify([directory, globalLessonsPath()]);
   if (!registry.has(key)) {
-    registry.set(key, new LessonsTracker(key));
+    registry.set(key, new LessonsTracker(directory));
     if (registry.size > 20) {
       const firstKey = registry.keys().next().value;
       if (firstKey) registry.delete(firstKey);
@@ -370,8 +406,21 @@ export class LessonsTracker {
   /** Which file(s) each lesson id was loaded from (see load()). */
   private locationsById = new Map<string, LessonLocation[]>();
   private loaded = false;
+  private fileVersions = '';
+  private pendingWrites = 0;
+  private pendingAdditions = new Map<string, LessonItem>();
+
+  private diskVersions(): string {
+    return [this.globalPath, this.projectPath].map(file => {
+      try {
+        const st = fs.statSync(file);
+        return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+      } catch { return 'missing'; }
+    }).join('|');
+  }
   private _cachedBlock: string | null = null;
   private _cachedKey = '';
+  private cachedShown?: LessonItem[];
   private _cacheTime = 0;
   /**
    * Serialized write chain (F33).
@@ -390,25 +439,31 @@ export class LessonsTracker {
    */
   private _writeChain: Promise<void> = Promise.resolve();
 
-  constructor(private workDir: string) {
+  constructor(private workDir: string, storage?: { projectPath: string; globalPath: string }) {
     const projectDir = path.join(workDir, '.codebuddy');
-    this.projectPath = path.join(projectDir, 'lessons.md');
-    this.globalPath = path.join(os.homedir(), '.codebuddy', 'lessons.md');
+    this.projectPath = storage?.projectPath ?? path.join(projectDir, 'lessons.md');
+    this.globalPath = storage?.globalPath ?? globalLessonsPath();
   }
 
-  /**
-   * Enqueue a write through the serialized chain. Errors are logged but
-   * don't break the chain so later writes can still proceed.
-   */
+  /** Wait for queued persistence before a session releases its lessons store. */
+  async whenWritesComplete(): Promise<void> {
+    await this._writeChain;
+  }
+
+  /** Serialize writes; failures are logged without poisoning later writes. */
   private enqueueWrite(fn: () => void): Promise<void> {
+    this.pendingWrites++;
     this._writeChain = this._writeChain
       .then(() => {
         try {
           fn();
+          this.fileVersions = this.diskVersions();
         } catch (err) {
           logger.warn('[lessons] write failed', {
             error: err instanceof Error ? err.message : String(err),
           });
+        } finally {
+          this.pendingWrites--;
         }
       });
     return this._writeChain;
@@ -419,8 +474,11 @@ export class LessonsTracker {
   // --------------------------------------------------------------------------
 
   load(): void {
-    if (this.loaded) return;
+    const versions = this.diskVersions();
+    if (this.loaded && (this.pendingWrites > 0 || versions === this.fileVersions)) return;
     this.loaded = true;
+    this.fileVersions = versions;
+    this._cachedBlock = null;
     const globalItems = this.loadFile(this.globalPath);
     const projectItems = this.loadFile(this.projectPath);
     // Origin tracking: management ops (rm/edit) must rewrite the FILE(S) an id
@@ -444,6 +502,10 @@ export class LessonsTracker {
         logger.warn(`[lessons] duplicate ID "${item.id}" — project overrides global`);
       }
       byId.set(item.id, item);
+    }
+    for (const item of this.pendingAdditions.values()) {
+      byId.set(item.id, item);
+      this.locationsById.set(item.id, [{ scope: 'project', path: this.projectPath }]);
     }
     this.items = Array.from(byId.values());
   }
@@ -471,6 +533,7 @@ export class LessonsTracker {
         this.locationsOf(item.id).some(loc => loc.path === this.projectPath),
       );
       writeFileAtomicSync(this.projectPath, this.serialiseItems(projectItems), { mode: 0o600 });
+      for (const item of projectItems) this.pendingAdditions.delete(item.id);
     });
   }
 
@@ -482,6 +545,10 @@ export class LessonsTracker {
     provenance?: { runId?: string; outcomeId?: string; sagaId?: string; note?: string }
   ): LessonItem {
     this.load();
+    const problem = lessonFormatProblem(content, context);
+    if (problem) throw new Error(problem);
+    content = content.replace(/[\r\n]+/g, ' ').trim();
+    if (context !== undefined) context = context.trim() || undefined;
     const item: LessonItem = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
       category,
@@ -491,6 +558,7 @@ export class LessonsTracker {
       source,
     };
     this.items.push(item);
+    this.pendingAdditions.set(item.id, item);
     this.locationsById.set(item.id, [{ scope: 'project', path: this.projectPath }]);
     this._cachedBlock = null;
     this.save();
@@ -540,6 +608,8 @@ export class LessonsTracker {
     this.load();
     const item = this.items.find(i => i.id === id);
     if (!item) return undefined;
+    const problem = credentialProblem(patch.content, patch.context ?? undefined);
+    if (problem) throw new Error(problem);
     // The line format is `- [id] content <!-- date source[:context] -->`:
     // the parser cuts content at the first `<!--`; context is a single
     // token (hyphens allowed, e.g. audit-execution) and must stay one line.
@@ -576,6 +646,7 @@ export class LessonsTracker {
     if (idx === -1) return { removed: false, removedFrom: [] };
     const locations = this.locationsOf(id);
     this.items.splice(idx, 1);
+    this.pendingAdditions.delete(id);
     this.locationsById.delete(id);
     this._cachedBlock = null;
     for (const loc of locations) {
@@ -608,6 +679,7 @@ export class LessonsTracker {
     this.items = category
       ? this.items.filter(i => i.category !== category)
       : [];
+    for (const [id, item] of this.pendingAdditions) if (!category || item.category === category) this.pendingAdditions.delete(id);
     this._cachedBlock = null;
     this.save();
     return before - this.items.length;
@@ -618,11 +690,23 @@ export class LessonsTracker {
     return category ? this.items.filter(i => i.category === category) : this.items;
   }
 
+  /** Keep list() unfiltered for human review, editing and restoration. */
+  activeLessons(category?: LessonCategory): LessonItem[] {
+    const items = this.list(category);
+    if (process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW !== 'true') return items;
+    return this.filterProjectLessons(items, retirementMask(this.workDir));
+  }
+
+  private filterProjectLessons(items: LessonItem[], include: (item: LessonItem) => boolean): LessonItem[] {
+    return items.filter(item => {
+      const locations = this.locationsOf(item.id);
+      return locations.length !== 1 || locations[0]?.scope !== 'project' || include(item);
+    });
+  }
+
   search(query: string, category?: LessonCategory): LessonItem[] {
-    this.load();
     const q = query.toLowerCase();
-    return this.items.filter(item => {
-      if (category && item.category !== category) return false;
+    return this.activeLessons(category).filter(item => {
       return (
         item.content.toLowerCase().includes(q) ||
         (item.context?.toLowerCase().includes(q) ?? false)
@@ -637,8 +721,7 @@ export class LessonsTracker {
     const includeKeywords = options.includeKeywords !== false;
     const normalizedQuery = query?.toLowerCase().trim();
     const normalizedConcept = normalizeGraphConceptFilter(options.concept);
-    const lessons = this.items
-      .filter(item => !category || item.category === category)
+    const lessons = this.activeLessons(category)
       .filter(item => {
         if (!normalizedQuery) return true;
         return (
@@ -776,21 +859,27 @@ export class LessonsTracker {
    */
   buildContextBlock(options: LessonsContextOptions = {}): string | null {
     const maxChars = options.maxChars ?? DEFAULT_LESSONS_CONTEXT_CHARS;
+    const includeLesson = options.includeLesson ?? (process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true'
+      ? retirementMask(this.workDir) : undefined);
+    const trackOutcomes = process.env.CODEBUDDY_LESSON_OUTCOMES === 'true' || !!options.includeLesson;
     const cacheKey = `${maxChars}|${options.query ?? ''}`;
-    if (this._cachedBlock !== null && this._cachedKey === cacheKey && Date.now() - this._cacheTime < 5000) {
+    if (!includeLesson && this._cachedBlock !== null && this._cachedKey === cacheKey &&
+        Boolean(this.cachedShown) === trackOutcomes && Date.now() - this._cacheTime < 5000) {
+      if (this.cachedShown) options.onPresented?.(this.cachedShown);
       return this._cachedBlock;
     }
     this.load();
-    if (this.items.length === 0) return null;
+    const active = includeLesson ? this.filterProjectLessons(this.items, includeLesson) : this.items;
+    if (active.length === 0) return null;
 
     // Relevance ranking within categories: BM25 against the current message
     // (transient index, small corpus — same pattern as the CKG's hybrid leg).
     let relevance: Map<string, number> | null = null;
-    if (options.query?.trim() && this.items.length > 1) {
+    if (options.query?.trim() && active.length > 1) {
       try {
         const index = new BM25Index();
-        index.addDocuments(this.items.map(item => ({ id: item.id, content: `${item.context ?? ''} ${item.content}` })));
-        relevance = new Map(index.search(options.query, this.items.length).map(r => [r.id, r.score]));
+        index.addDocuments(active.map(item => ({ id: item.id, content: `${item.context ?? ''} ${item.content}` })));
+        relevance = new Map(index.search(options.query, active.length).map(r => [r.id, r.score]));
       } catch {
         relevance = null; // lexical ranking is best-effort — recency still applies
       }
@@ -804,7 +893,7 @@ export class LessonsTracker {
     };
 
     const grouped = new Map<LessonCategory, LessonItem[]>();
-    for (const item of this.items) {
+    for (const item of active) {
       const arr = grouped.get(item.category) ?? [];
       arr.push(item);
       grouped.set(item.category, arr);
@@ -815,7 +904,8 @@ export class LessonsTracker {
       '## Active Lessons (apply to this turn)',
       '',
     ];
-    const shownIds: string[] = [];
+    let shownCount = 0;
+    const shown: LessonItem[] | undefined = trackOutcomes ? [] : undefined;
     let used = 0;
     // Best-fit packing IN priority order: try categories RULE→…→INSIGHT and, within each, rank/recency.
     // A single over-budget item is SKIPPED (not a hard stop), so one long RULE lesson no longer starves
@@ -830,10 +920,11 @@ export class LessonsTracker {
         if (used + line.length > maxChars) continue; // skip this over-budget item, keep packing smaller ones
         lines.push(line);
         used += line.length;
-        shownIds.push(item.id);
+        shownCount++;
+        shown?.push(item);
       }
     }
-    const dropped = this.items.length - shownIds.length;
+    const dropped = active.length - shownCount;
     if (dropped > 0) {
       lines.push(
         '',
@@ -842,27 +933,12 @@ export class LessonsTracker {
     }
     lines.push('</lessons_context>');
 
-    // Record usage off the hot path — only for the lessons actually INJECTED
-    // (the old version claimed usage for every lesson every turn, which would
-    // skew provenance stats once budgeting drops some).
-    const workDir = this.workDir;
-    Promise.resolve().then(async () => {
-      try {
-        const { RunStore } = await import('../observability/run-store.js');
-        const activeRunId = RunStore.getInstance().getCurrentRunId();
-        if (activeRunId) {
-          const index = getLessonProvenanceIndex(workDir);
-          for (const id of shownIds) {
-            index.recordUsage(id, activeRunId);
-          }
-        }
-      } catch (err) {
-        logger.debug('[lessons] failed to record usage in background', { error: String(err) });
-      }
-    });
+    // Only the explicit run observer can associate a presentation with a run.
+    this.cachedShown = shown;
+    if (shown) options.onPresented?.(shown);
 
     const result = lines.join('\n');
-    this._cachedBlock = result;
+    this._cachedBlock = includeLesson ? null : result;
     this._cachedKey = cacheKey;
     this._cacheTime = Date.now();
     return result;

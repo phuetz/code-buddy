@@ -24,7 +24,6 @@ garde-fou de branche git (interdiction de créer une PR sur la branche master).
 
 Attendu : Affichage du sélecteur ou validation des arguments/prérequis ; action complète non validée.
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/pr/terminal.txt)
 
 ## Invocation prévue
 

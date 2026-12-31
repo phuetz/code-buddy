@@ -67,7 +67,7 @@ export interface AgentContextFacadeDeps {
  * - Context statistics and configuration
  */
 export class AgentContextFacade {
-  private readonly tokenCounter: TokenCounter;
+  private readonly deps: AgentContextFacadeDeps;
   private readonly contextManager: ContextManagerV2;
   private readonly getSessionId: () => string | undefined;
 
@@ -75,9 +75,13 @@ export class AgentContextFacade {
   private memoryEnabled = true;
 
   constructor(deps: AgentContextFacadeDeps) {
-    this.tokenCounter = deps.tokenCounter;
+    this.deps = deps;
     this.contextManager = deps.contextManager;
     this.getSessionId = deps.getSessionId;
+  }
+
+  private get tokenCounter(): TokenCounter {
+    return this.deps.tokenCounter;
   }
 
   // ============================================================================

@@ -1,4 +1,5 @@
-import { spawn } from 'child_process';
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
+import { spawnTimed, stopTimedOutChild } from '../../utils/child-timeout.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -72,7 +73,9 @@ function quoteWinArg(value: string): string {
   return cleaned;
 }
 
-function runBrv(brvPath: string, args: string[], timeoutMs: number, cwd: string): Promise<BrvResult> {
+function runBrv(brvPath: string, args: string[], timeoutMs: number, cwd: string): Promise<BrvResult | null> {
+  // A temporary policy refusal uses local memory without disabling future calls.
+  if (importedHostRefusal()) return Promise.resolve(null);
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -82,12 +85,12 @@ function runBrv(brvPath: string, args: string[], timeoutMs: number, cwd: string)
     // shell with each argument explicitly quoted/sanitised.
     const isWinBatch = process.platform === 'win32' && /\.(cmd|bat)$/i.test(brvPath);
     const child = isWinBatch
-      ? spawn([brvPath, ...args].map(quoteWinArg).join(' '), { cwd, shell: true, windowsHide: true })
-      : spawn(brvPath, args, { cwd, shell: false, windowsHide: true });
-    const timer = setTimeout(() => {
+      ? spawnTimed([brvPath, ...args].map(quoteWinArg).join(' '), { cwd, shell: true, windowsHide: true })
+      : spawnTimed(brvPath, args, { cwd, shell: false, windowsHide: true });
+    const timer = setTimeout(async () => {
       if (settled) return;
       settled = true;
-      child.kill();
+      await stopTimedOutChild(child);
       resolve({ success: false, output: '', error: `brv timed out after ${timeoutMs}ms` });
     }, timeoutMs);
     child.stdout?.on('data', (d) => (stdout += String(d)));
@@ -124,7 +127,7 @@ export class ByteRoverMemoryProvider implements MemoryProvider {
 
   /** Available only when the brv CLI is actually installed. */
   isAvailable(): boolean {
-    return this.brvPath !== null;
+    return this.brvPath !== null && !importedHostRefusal();
   }
 
   async initialize(): Promise<void> {
@@ -145,27 +148,28 @@ export class ByteRoverMemoryProvider implements MemoryProvider {
     if (!this.brvPath) return this.fallback.remember(key, value, options);
     const content = `${key}: ${value}`.slice(0, 5000);
     const res = await runBrv(this.brvPath, ['curate', '--', content], CURATE_TIMEOUT_MS, this.cwd);
+    if (!res) return this.fallback.remember(key, value, options);
     if (!res.success) {
       logger.warn('ByteRoverMemoryProvider: curate failed, falling back to local', { error: res.error });
       await this.fallback.remember(key, value, options);
     }
   }
 
-  private async query(query: string): Promise<string> {
-    if (!this.brvPath) return '';
+  private async query(query: string): Promise<string | null> {
+    if (!this.brvPath) return null;
     const res = await runBrv(this.brvPath, ['query', '--', query.trim().slice(0, 5000)], QUERY_TIMEOUT_MS, this.cwd);
+    if (!res) return null;
     return res.success ? res.output : '';
   }
 
   async recall(key: string, scope?: 'project' | 'user'): Promise<string | null> {
-    if (!this.brvPath) return this.fallback.recall(key, scope);
     const out = await this.query(key);
     return out || this.fallback.recall(key, scope);
   }
 
   async getRelevantMemories(query: string, limit = 5): Promise<Memory[]> {
-    if (!this.brvPath) return this.fallback.getRelevantMemories(query, limit);
     const out = await this.query(query);
+    if (out === null) return this.fallback.getRelevantMemories(query, limit);
     if (!out) return [];
     return [
       {
@@ -180,7 +184,7 @@ export class ByteRoverMemoryProvider implements MemoryProvider {
   }
 
   async getContextForPrompt(): Promise<string> {
-    if (!this.brvPath) return this.fallback.getContextForPrompt();
-    return this.query('working preferences and project conventions');
+    const out = await this.query('working preferences and project conventions');
+    return out ?? this.fallback.getContextForPrompt();
   }
 }

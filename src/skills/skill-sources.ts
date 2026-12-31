@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Skill sources — a small "referential" of named places skills can be imported
  * from. A source is a local directory or a git repo. Persisted to
@@ -103,14 +105,15 @@ export function removeSource(name: string): boolean {
 /** Resolve a source to a local directory (clone/pull a git source into the cache). */
 export function resolveSourceDir(source: SkillSource): string {
   if (source.type === 'dir' || source.type === 'exchange') return source.location;
+  checkAutomaticNetwork('skill download');
   // git: shallow clone or pull into the cache.
   const dir = path.join(cacheRoot(), source.name);
   fs.mkdirSync(cacheRoot(), { recursive: true });
   try {
     if (fs.existsSync(path.join(dir, '.git'))) {
-      execFileSync('git', ['-C', dir, 'pull', '--ff-only', '--depth', '1'], { stdio: 'ignore' });
+      execFileSync('git', withGitSafety(['-C', dir, 'pull', '--ff-only', '--depth', '1']), { stdio: 'ignore' });
     } else {
-      execFileSync('git', ['clone', '--depth', '1', source.location, dir], { stdio: 'ignore' });
+      execFileSync('git', withGitSafety(['clone', '--depth', '1', source.location, dir]), { stdio: 'ignore' });
     }
   } catch (err) {
     logger.warn(`skill source "${source.name}": git fetch failed — ${err instanceof Error ? err.message : String(err)}`);

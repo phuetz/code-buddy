@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { hasBash, spawnBashScript } from '../setup/platform-fixtures.js';
+import { bashExecutable, hasBash, spawnBashScript } from '../setup/platform-fixtures.js';
 
 // Git Bash runs these integrations on Windows; skip only when Bash is unavailable.
 const skipWithoutBash = process.platform === 'win32' && !hasBash();
@@ -199,7 +199,7 @@ beforeEach(async () => {
   // Model the BSD runner: GNU-only options and sha256sum are unavailable.
   for (const command of ['find', 'realpath', 'sha256sum']) {
     const real = command === 'sha256sum' ? ''
-      : execFileSync('bash', ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim();
+      : execFileSync(bashExecutable(), ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim();
     const script = command === 'sha256sum'
       ? '#!/usr/bin/env bash\nexit 127\n'
       : `#!/usr/bin/env bash\nfor arg in "$@"; do case "$arg" in -printf|-e) exit 1;; esac; done\nexec '${real}' "$@"\n`;

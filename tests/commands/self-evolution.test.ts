@@ -33,7 +33,10 @@ describe('self evolution CLI', () => {
       readEvolutionNotes: async () => notes,
     }).parseAsync(['node', 'changelog', '--self', '--since', '2026-09-01', '--limit', '1']);
 
-    expect(stdout.join('')).toContain('# Évolutions documentées de Code Buddy');
+    expect(stdout.join('')).toContain('# Documented Code Buddy evolution');
+    expect(stdout.join('')).toContain('- Variables: `CODEBUDDY_SENSORY_AEC_TRUST`');
+    expect(stdout.join('')).toContain('- Commands: `buddy self evolution`');
+    expect(stdout.join('')).toContain('- Activation: opt-in');
     expect(stdout.join('')).toContain('Une voix plus sûre');
     expect(stdout.join('')).not.toContain('Contexte vérifié');
   });

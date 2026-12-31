@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../../../../src/providers/model-egress';
 /**
  * Remote Backend transport (Phase B2).
  *
@@ -130,6 +131,7 @@ export class RemoteBackend {
       let settled = false;
       let ws: WebSocket;
       try {
+        checkRequestAddress(url);
         ws = new WebSocket(url);
       } catch (err) {
         this.setStatus('error', err instanceof Error ? err.message : String(err));

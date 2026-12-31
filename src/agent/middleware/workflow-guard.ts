@@ -2,9 +2,8 @@
  * Workflow Guard Middleware
  *
  * Detects tasks that require planning before acting (priority 45).
- * When the first user message contains 3+ distinct action verbs AND
- * there is no existing PLAN.md, emits a `steer` hint suggesting
- * the agent create a plan before diving into implementation.
+ * At the start of a turn, suggests a plan when the user requests 3+
+ * distinct actions and PLAN.md is absent. Warns once per conversation.
  *
  * This resolves the plan-first vs bug-fix tension:
  * - Single-file fixes with 1-2 verbs: proceed directly
@@ -34,18 +33,28 @@ const ACTION_VERBS = new Set([
   'document', 'explain', 'analyse', 'analyze',
 ]);
 
+const PLAN_WARNING_PREFIX = '[workflow-guard] This task has ';
+
 function countDistinctActionVerbs(text: string): number {
   const words = text.toLowerCase().match(/\b\w+\b/g) ?? [];
   const found = new Set<string>();
   for (const word of words) {
-    // Check base form and common conjugations
-    if (ACTION_VERBS.has(word)) found.add(word);
-    // Strip trailing 's' for 3rd person singular (creates → create)
-    else if (word.endsWith('s') && ACTION_VERBS.has(word.slice(0, -1))) found.add(word.slice(0, -1));
-    // Strip 'ing' (creating → create)
-    else if (word.endsWith('ing') && ACTION_VERBS.has(word.slice(0, -3))) found.add(word.slice(0, -3));
-    // Strip 'ed' (created → create)
-    else if (word.endsWith('ed') && ACTION_VERBS.has(word.slice(0, -2))) found.add(word.slice(0, -2));
+    if (ACTION_VERBS.has(word)) {
+      found.add(word);
+      continue;
+    }
+
+    const suffix = /(?:ing|ed|s)$/.exec(word)?.[0];
+    if (!suffix) continue;
+
+    const stem = word.slice(0, -suffix.length);
+    if (ACTION_VERBS.has(stem)) {
+      found.add(stem);
+    } else if (suffix !== 's') {
+      // Some verbs lose the final e before -ing or -ed.
+      const restored = `${stem}e`;
+      if (ACTION_VERBS.has(restored)) found.add(restored);
+    }
   }
   return found.size;
 }
@@ -160,9 +169,10 @@ export function detectStarterIntent(text: string): string | null {
 export class WorkflowGuardMiddleware implements ConversationMiddleware {
   readonly name = 'workflow-guard';
   readonly priority = 45;
+  private readonly warnedConversations = new WeakSet<MiddlewareContext['messages']>();
 
   beforeTurn(context: MiddlewareContext): MiddlewareResult {
-    // Only trigger on the very first turn (round 0) of a session
+    // Only consider planning before the first tool round of each user turn.
     if (context.toolRound !== 0) {
       return { action: 'continue' };
     }
@@ -207,6 +217,18 @@ export class WorkflowGuardMiddleware implements ConversationMiddleware {
       }
     }
 
+    // The executor keeps the warning as a system hint. Recover the latch
+    // from that hint when a conversation is restored from a copied transcript.
+    if (this.warnedConversations.has(context.messages) || context.messages.some(message =>
+      message.role === 'system' &&
+      typeof message.content === 'string' &&
+      message.content.startsWith('<context type="middleware-hint">\n') &&
+      message.content.includes(`\n${PLAN_WARNING_PREFIX}`),
+    )) {
+      this.warnedConversations.add(context.messages);
+      return { action: 'continue' };
+    }
+
     const verbCount = countDistinctActionVerbs(text);
 
     // Compute structural complexity from graph (if available)
@@ -224,6 +246,7 @@ export class WorkflowGuardMiddleware implements ConversationMiddleware {
 
     // Trigger if 3+ action verbs OR high structural complexity (>8)
     if (needsPlan && (verbCount >= 3 || structuralScore > 8)) {
+      this.warnedConversations.add(context.messages);
       const reason = structuralScore > 8
         ? `structural complexity ${structuralScore} (high fan-in / cross-module)`
         : `${verbCount} distinct actions`;
@@ -242,7 +265,7 @@ export class WorkflowGuardMiddleware implements ConversationMiddleware {
       return {
         action: 'warn',
         message: [
-          `[workflow-guard] This task has ${reason}.`,
+          `${PLAN_WARNING_PREFIX}${reason}.`,
           'Consider initialising a plan first: call the `plan` tool with action="init"',
           'or create PLAN.md to break the work into verifiable steps before acting.',
           `Proceeding without a plan — but be mindful of the Verification Contract.${docsHint}`,

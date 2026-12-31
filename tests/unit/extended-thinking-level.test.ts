@@ -12,6 +12,14 @@ describe('ExtendedThinkingManager.applyThinkingLevel', () => {
     resetExtendedThinking();
   });
 
+  it('tracks an explicit off selection for automatic per-turn hints', () => {
+    const et = getExtendedThinking();
+    expect(et.isExplicitlyConfigured()).toBe(false);
+    et.applyThinkingLevel('off');
+    expect(et.isExplicitlyConfigured()).toBe(true);
+    expect(et.getThinkingConfig()).toEqual({});
+  });
+
   it('disables thinking for "off" (after having been enabled)', () => {
     const et = getExtendedThinking();
     et.applyThinkingLevel('high');

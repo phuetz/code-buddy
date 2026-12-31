@@ -16,6 +16,19 @@ describe('voice turn taking', () => {
     expect(isLikelyIncompleteVoiceTurn('I was thinking because')).toBe(true);
   });
 
+  it('recognizes the six synthetic corpus pause prefixes as unfinished', () => {
+    for (const prefix of [
+      'Je pensais que',
+      'Je voulais te demander si',
+      'Je me demande si',
+      'Recherche dans les documents pour',
+      'Je veux te demander de',
+      'Commence par',
+    ]) {
+      expect(isLikelyIncompleteVoiceTurn(prefix), prefix).toBe(true);
+    }
+  });
+
   it('does not delay clearly completed turns', () => {
     expect(isLikelyIncompleteVoiceTurn('Explique-moi cette fonctionnalité.')).toBe(false);
     expect(isLikelyIncompleteVoiceTurn('Pourquoi le ciel est bleu ?')).toBe(false);

@@ -8,6 +8,7 @@
 import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs-extra';
+import { currentProcessStart } from '../../src/utils/file-lock.js';
 import {
   SpecStore,
   getSpecStore,
@@ -65,14 +66,83 @@ describe('SpecStore', () => {
   });
 
   describe('state machine — legal transitions', () => {
+    it('checks both reservation and outcome while holding the story lock', () => {
+      const store = new SpecStore(tmpDir);
+      const project = store.createProject('p');
+      const story = newStory(store, project.id);
+      const selected = store.approveStory(project.id, story.id, 'Reviewer');
+      const lock = path.join(tmpDir, '.codebuddy', 'specs', project.id, 'stories', story.id + '.md.lock');
+      fs.mkdirSync(lock);
+      expect(() => store.reserveStoryRun(selected, 'one')).toThrow(/busy.*no other run/i);
+      expect(() => store.reserveStoryRun(selected, 'one')).toThrow(lock);
+      expect(() => store.finishStoryRun(project.id, story.id, 'one', undefined)).toThrow(lock);
+      fs.rmdirSync(lock);
+      store.reserveStoryRun(selected, 'one');
+      expect(() => store.reserveStoryRun(selected, 'two')).toThrow(/changed/);
+      expect(() => store.resumeStory(project.id, story.id, 'bypass')).toThrow(/already reserved/);
+      const finish = (run: string) => store.finishStoryRun(project.id, story.id, run, { evidence: 'passed' },
+        () => expect(fs.existsSync(lock)).toBe(true));
+      expect(finish('two')).toBe(false);
+      expect(finish('one')).toBe(true);
+      expect(finish('one')).toBe(false);
+      expect(store.getStory(project.id, story.id)).toMatchObject({ status: 'done', evidence: 'passed' });
+    });
+
+    it('distinguishes a recycled PID from another run within this process', () => {
+      const store = new SpecStore(tmpDir);
+      const { id } = store.createProject('p');
+      const story = newStory(store, id);
+      store.approveStory(id, story.id, 'Reviewer');
+      const previous = store.startStory(id, story.id, {
+        runId: 'old', ownerPid: process.pid, ownerStart: currentProcessStart + '1',
+      });
+      expect(store.finishStoryRun(id, story.id, 'old', { evidence: 'stale' })).toBe(false);
+      store.reserveStoryRun(previous, 'new');
+      const live = store.getStory(id, story.id)!;
+      expect(live.lineage?.ownerStart).toBe(currentProcessStart);
+      expect(() => store.reserveStoryRun(live, 'second')).toThrow(/already running/);
+      expect(store.finishStoryRun(id, story.id, 'new', undefined)).toBe(true);
+      expect(store.getStory(id, story.id)?.lineage).not.toHaveProperty('ownerStart');
+    });
+
+    it.each([undefined, 'unknown'])('keeps an unverifiable owner (%s) and explains the manual exit', ownerStart => {
+      const store = new SpecStore(tmpDir);
+      const { id } = store.createProject('p');
+      const story = newStory(store, id);
+      store.approveStory(id, story.id, 'Reviewer');
+      const old = store.startStory(id, story.id, { runId: 'old', ownerPid: process.pid, ownerStart });
+      const reserve = () => store.reserveStoryRun(old, 'new');
+      expect(reserve).toThrow(/only if no run is active/i);
+      for (const action of ['block', 'reopen', 'approve']) {
+        expect(reserve).toThrow(`buddy spec story ${action} ${story.id} --project ${id}`);
+      }
+      expect(store.getStory(id, story.id)?.lineage?.runId).toBe('old');
+      store.blockStory(id, story.id, 'interrupted run');
+      store.reopenStory(id, story.id);
+      store.reserveStoryRun(store.approveStory(id, story.id, 'Reviewer'), 'new');
+    });
+
+    it('in_progress stays in_progress under a new run, and nothing else can be resumed', () => {
+      const store = new SpecStore(tmpDir);
+      const p = store.createProject('p');
+      const s = newStory(store, p.id);
+      expect(() => store.resumeStory(p.id, s.id, 'run-0')).toThrow(SpecTransitionError);
+      store.approveStory(p.id, s.id, 'Auteur');
+      expect(() => store.resumeStory(p.id, s.id, 'run-0')).toThrow(SpecTransitionError);
+      store.startStory(p.id, s.id, { runId: 'run-1' });
+      expect(store.resumeStory(p.id, s.id, 'run-2')).toMatchObject({ status: 'in_progress', lineage: { runId: 'run-2' } });
+      store.completeStory(p.id, s.id, 'proof');
+      expect(() => store.resumeStory(p.id, s.id, 'run-3')).toThrow(SpecTransitionError);
+    });
+
     it('draft → approved (requires reviewer) → in_progress → done (requires evidence)', () => {
       const store = new SpecStore(tmpDir);
       const p = store.createProject('p');
       const s = newStory(store, p.id);
 
-      const approved = store.approveStory(p.id, s.id, 'Patrice');
+      const approved = store.approveStory(p.id, s.id, 'Auteur');
       expect(approved.status).toBe('approved');
-      expect(approved.reviewedBy).toBe('Patrice');
+      expect(approved.reviewedBy).toBe('Auteur');
 
       const started = store.startStory(p.id, s.id, { runId: 'run-1' });
       expect(started.status).toBe('in_progress');
@@ -210,11 +280,11 @@ describe('SpecStore', () => {
     it('records a per-phase reviewer and persists it on the manifest', () => {
       const store = new SpecStore(tmpDir);
       const p = store.createProject('p', 'prd');
-      store.recordPlanApproval(p.id, 'prd', 'Patrice');
+      store.recordPlanApproval(p.id, 'prd', 'Auteur');
       expect(() => store.recordPlanApproval(p.id, 'architecture', '  ')).toThrow(/reviewer/i);
 
       const reloaded = new SpecStore(tmpDir);
-      expect(reloaded.getProject(p.id)?.planApprovals?.prd?.by).toBe('Patrice');
+      expect(reloaded.getProject(p.id)?.planApprovals?.prd?.by).toBe('Auteur');
     });
   });
 

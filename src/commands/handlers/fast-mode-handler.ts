@@ -12,6 +12,8 @@
  *   /fast model <m> — Set the fast model to use
  */
 
+import { getAnthropicModel } from '../../config/model-defaults.js';
+import { fallbackData } from '../../config/model-fallbacks.js';
 import type { CommandHandlerResult } from './branch-handlers.js';
 import { failureFlag } from '../slash-failure.js';
 
@@ -20,16 +22,13 @@ import { failureFlag } from '../slash-failure.js';
 // ============================================================================
 
 let fastModeEnabled = false;
-let fastModel = 'grok-4-fast';
+let fastModel = fallbackData.fastMode.default;
 let previousModel: string | null = null;
 
 // Default fast models per provider prefix
 const FAST_MODEL_DEFAULTS: Record<string, string> = {
-  'grok': 'grok-4-fast',
-  'claude': 'claude-haiku-4-5',
-  'gpt': 'gpt-4.1-mini',
-  'gemini': 'gemini-3.1-flash-lite',
-  'o4': 'o4-mini',
+  ...fallbackData.fastMode.byPrefix,
+  'claude': getAnthropicModel('light'),
 };
 
 // ============================================================================

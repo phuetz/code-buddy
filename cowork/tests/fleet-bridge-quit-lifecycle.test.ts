@@ -144,7 +144,7 @@ describe('FleetBridge quit lifecycle', () => {
     it('also disarms the bridge on the dev fast quit path', () => {
       const beforeQuit = indexSource.slice(indexSource.indexOf("app.on('before-quit'"));
       const devPath = beforeQuit.slice(
-        beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL) {'),
+        beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL && !lastWindowClosed) {'),
         beforeQuit.indexOf('return;')
       );
 
@@ -169,7 +169,7 @@ describe('FleetBridge quit lifecycle', () => {
     it('also stops peer discovery on the dev fast quit path', () => {
       const beforeQuit = indexSource.slice(indexSource.indexOf("app.on('before-quit'"));
       const devPath = beforeQuit.slice(
-        beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL) {'),
+        beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL && !lastWindowClosed) {'),
         beforeQuit.indexOf('return;')
       );
 

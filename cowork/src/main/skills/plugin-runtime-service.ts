@@ -1,3 +1,4 @@
+import { checkAutomaticNetwork } from '../../../../src/providers/model-egress.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFile } from 'node:child_process';
@@ -120,6 +121,7 @@ export class PluginRuntimeService {
   }
 
   async install(pluginRef: string): Promise<PluginInstallResultV2> {
+    checkAutomaticNetwork('plugin download');
     log(`[PluginRuntime] Install requested: ${pluginRef}`);
     const catalog = await this.catalogService.listAnthropicPlugins(false, false);
     const requested = pluginRef.trim();
@@ -335,6 +337,7 @@ export class PluginRuntimeService {
         /* use process.env.PATH */
       }
     }
+    if (args[0] === 'plugin' && args[1] === 'install') checkAutomaticNetwork('plugin download');
     const result = await execFileAsync(command, args, {
       env,
       encoding: 'utf8',

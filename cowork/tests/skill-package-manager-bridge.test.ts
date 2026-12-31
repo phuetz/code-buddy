@@ -77,7 +77,7 @@ describe('skill package manager bridge', () => {
       installedAt: 1,
       integrityOk: true,
       lastLifecycleReason: 'Paused during review.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'audit-helper',
       path: 'D:/workspace/.codebuddy/skills/audit-helper/SKILL.md',
       rollbackableCount: 0,
@@ -104,19 +104,19 @@ describe('skill package manager bridge', () => {
     const rootDir = path.resolve('workspace');
     const result = await setSkillPackageLifecycleForReview({
       action: 'disable',
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       name: 'audit-helper',
       reason: 'Paused during review.',
       rootDir,
     });
 
     expect(setHermesSkillPackageLifecycle).toHaveBeenCalledWith(rootDir, 'audit-helper', 'disable', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Paused during review.',
     });
     expect(result).toMatchObject({
       package: {
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'audit-helper',
         status: 'disabled',
       },
@@ -144,7 +144,7 @@ describe('skill package manager bridge', () => {
       installedAt: 1,
       integrityOk: true,
       lastLifecycleReason: 'Restore snapshot.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'audit-helper',
       path: 'D:/workspace/.codebuddy/skills/audit-helper/SKILL.md',
       rollbackableCount: 2,
@@ -170,7 +170,7 @@ describe('skill package manager bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await rollbackSkillPackageForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       name: 'audit-helper',
       reason: 'Restore snapshot.',
       rootDir,
@@ -178,13 +178,13 @@ describe('skill package manager bridge', () => {
     });
 
     expect(rollbackHermesSkillPackage).toHaveBeenCalledWith(rootDir, 'audit-helper', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Restore snapshot.',
       snapshotId: 'snapshot-1',
     });
     expect(result).toMatchObject({
       package: {
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'audit-helper',
         rollbackableCount: 2,
         status: 'active',
@@ -215,14 +215,14 @@ describe('skill package manager bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await deleteSkillPackageForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       name: 'obsolete-helper',
       reason: 'Obsolete after review.',
       rootDir,
     });
 
     expect(deleteHermesSkillPackage).toHaveBeenCalledWith(rootDir, 'obsolete-helper', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Obsolete after review.',
     });
     expect(result).toMatchObject({
@@ -240,7 +240,7 @@ describe('skill package manager bridge', () => {
       installedAt: 1,
       integrityOk: true,
       lastLifecycleReason: 'Use cached hub update.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'cached-helper',
       path: 'D:/workspace/.codebuddy/skills/cached-helper/SKILL.md',
       rollbackableCount: 1,
@@ -266,7 +266,7 @@ describe('skill package manager bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await updateSkillPackageForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       name: 'cached-helper',
       reason: 'Use cached hub update.',
       rootDir,
@@ -274,14 +274,14 @@ describe('skill package manager bridge', () => {
     });
 
     expect(updateHermesSkillPackage).toHaveBeenCalledWith(rootDir, 'cached-helper', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       force: undefined,
       reason: 'Use cached hub update.',
       version: '0.2.0',
     });
     expect(result).toMatchObject({
       package: {
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'cached-helper',
         version: '0.2.0',
       },
@@ -299,7 +299,7 @@ describe('skill package manager bridge', () => {
       installedAt: 1,
       integrityOk: true,
       lastLifecycleReason: 'Restore canonical cache.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'reset-helper',
       path: 'D:/workspace/.codebuddy/skills/reset-helper/SKILL.md',
       rollbackableCount: 1,
@@ -325,7 +325,7 @@ describe('skill package manager bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await resetSkillPackageForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       name: 'reset-helper',
       reason: 'Restore canonical cache.',
       rootDir,
@@ -333,14 +333,14 @@ describe('skill package manager bridge', () => {
     });
 
     expect(resetHermesSkillPackage).toHaveBeenCalledWith(rootDir, 'reset-helper', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       reason: 'Restore canonical cache.',
       version: '0.1.0',
     });
     expect(result).toMatchObject({
       package: {
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'reset-helper',
       },
       summary: {
@@ -357,7 +357,7 @@ describe('skill package manager bridge', () => {
       installedAt: 1,
       integrityOk: true,
       lastLifecycleReason: 'Review exact wording.',
-      lastLifecycleReviewer: 'Patrice',
+      lastLifecycleReviewer: 'Auteur',
       name: 'patch-helper',
       path: 'D:/workspace/.codebuddy/skills/patch-helper/SKILL.md',
       rollbackableCount: 1,
@@ -383,7 +383,7 @@ describe('skill package manager bridge', () => {
 
     const rootDir = path.resolve('workspace');
     const result = await patchSkillPackageForReview({
-      approvedBy: 'Patrice',
+      approvedBy: 'Auteur',
       expectedReplacements: 1,
       name: 'patch-helper',
       newText: 'Reviewed patch wording.',
@@ -393,7 +393,7 @@ describe('skill package manager bridge', () => {
     });
 
     expect(patchHermesSkillPackage).toHaveBeenCalledWith(rootDir, 'patch-helper', {
-      actor: 'Patrice',
+      actor: 'Auteur',
       expectedReplacements: 1,
       newText: 'Reviewed patch wording.',
       oldText: 'Original patch wording.',
@@ -401,7 +401,7 @@ describe('skill package manager bridge', () => {
     });
     expect(result).toMatchObject({
       package: {
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'patch-helper',
         rollbackableCount: 1,
       },

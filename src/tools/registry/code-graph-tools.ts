@@ -1,3 +1,4 @@
+import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Code Graph Tool — Dedicated tool for code structure queries
  *
@@ -21,21 +22,29 @@
  */
 
 import type { ToolResult } from '../../types/index.js';
-import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
+import type { KnowledgeGraph } from '../../knowledge/knowledge-graph.js';
+import type { ITool, IToolExecutionContext, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
 
 export class CodeGraphTool implements ITool {
   readonly name = 'code_graph';
   readonly description = 'Query the code dependency graph: find callers, callees, impact analysis, generate flowcharts, class hierarchies, and dependency paths';
 
-  async execute(input: Record<string, unknown>): Promise<ToolResult> {
+  async execute(input: Record<string, unknown>, context?: IToolExecutionContext): Promise<ToolResult> {
+    const cwd = context?.cwd ?? process.cwd();
+    const { getProjectCodeGraph, formatCodeGraphProvenance } = await import('../../knowledge/code-graph-persistence.js');
+    const { graph, provenance } = getProjectCodeGraph(cwd);
+    const result = await this.executeOperation(graph, cwd, input);
+    if (result.success && result.output) {
+      result.output = `${formatCodeGraphProvenance(provenance)}\n${result.output}`;
+    }
+    return result;
+  }
+
+  private async executeOperation(graph: KnowledgeGraph, cwd: string, input: Record<string, unknown>): Promise<ToolResult> {
     const operation = input.operation as string;
     const query = (input.query as string) ?? '';
     const target = (input.target as string) ?? '';
     const depth = Math.min((input.depth as number) ?? 2, 6);
-
-    // Lazy-load graph and utilities
-    const { getKnowledgeGraph } = await import('../../knowledge/knowledge-graph.js');
-    const graph = getKnowledgeGraph();
 
     if (graph.getStats().tripleCount === 0) {
       return {
@@ -52,7 +61,7 @@ export class CodeGraphTool implements ITool {
       if (!hasCallData) {
         try {
           const { populateDeepCodeGraph } = await import('../../knowledge/code-graph-deep-populator.js');
-          const added = populateDeepCodeGraph(graph, process.cwd());
+          const added = populateDeepCodeGraph(graph, cwd);
           if (added === 0) {
             return {
               success: true,
@@ -82,10 +91,10 @@ export class CodeGraphTool implements ITool {
       case 'dead_code': return this.deadCode(graph);
       case 'coupling': return this.coupling(graph);
       case 'refactor': return this.refactorSuggestions(graph);
-      case 'drift': return this.drift(graph);
-      case 'snapshot': return this.saveSnapshot(graph);
-      case 'visualize': return this.visualize(graph);
-      case 'impact_preview': return this.impactPreview(graph);
+      case 'drift': return this.drift(graph, cwd);
+      case 'snapshot': return this.saveSnapshot(graph, cwd);
+      case 'visualize': return this.visualize(graph, cwd);
+      case 'impact_preview': return this.impactPreview(graph, cwd);
       case 'stats': return this.stats(graph);
       default:
         return { success: false, error: `Unknown operation: ${operation}. Available: who_calls, what_calls, impact, flowchart, class_tree, file_map, find_path, module_deps, communities, semantic_search, dead_code, coupling, refactor, drift, snapshot, visualize, impact_preview, stats` };
@@ -531,9 +540,8 @@ export class CodeGraphTool implements ITool {
     return { success: true, output: lines.join('\n') };
   }
 
-  private async drift(graph: import('../../knowledge/knowledge-graph.js').KnowledgeGraph): Promise<ToolResult> {
+  private async drift(graph: KnowledgeGraph, cwd: string): Promise<ToolResult> {
     const { detectDrift, formatDrift, getSnapshotInfo } = await import('../../knowledge/graph-drift.js');
-    const cwd = process.cwd();
 
     const info = getSnapshotInfo(cwd);
     if (!info) {
@@ -548,16 +556,14 @@ export class CodeGraphTool implements ITool {
     return { success: true, output: formatDrift(drift) };
   }
 
-  private async saveSnapshot(graph: import('../../knowledge/knowledge-graph.js').KnowledgeGraph): Promise<ToolResult> {
+  private async saveSnapshot(graph: KnowledgeGraph, cwd: string): Promise<ToolResult> {
     const { saveSnapshot } = await import('../../knowledge/graph-drift.js');
-    const cwd = process.cwd();
     saveSnapshot(graph, cwd);
     return { success: true, output: `Snapshot saved (${graph.getStats().tripleCount} triples). Use \`code_graph drift\` later to detect architecture changes.` };
   }
 
-  private async visualize(graph: import('../../knowledge/knowledge-graph.js').KnowledgeGraph): Promise<ToolResult> {
+  private async visualize(graph: KnowledgeGraph, cwd: string): Promise<ToolResult> {
     const { generateVisualization } = await import('../../knowledge/graph-visualizer.js');
-    const cwd = process.cwd();
 
     let communities: import('../../knowledge/community-detection.js').CommunityResult | undefined;
     try {
@@ -573,13 +579,13 @@ export class CodeGraphTool implements ITool {
     };
   }
 
-  private async impactPreview(graph: import('../../knowledge/knowledge-graph.js').KnowledgeGraph): Promise<ToolResult> {
+  private async impactPreview(graph: KnowledgeGraph, cwd: string): Promise<ToolResult> {
     // Get changed files from git diff
     const { execSync } = await import('child_process');
     let changedFiles: string[];
     try {
-      const diff = execSync('git diff --name-only HEAD', { encoding: 'utf-8', cwd: process.cwd() });
-      const staged = execSync('git diff --name-only --cached', { encoding: 'utf-8', cwd: process.cwd() });
+      const diff = execSync(safeGitCommand('git diff --name-only HEAD'), { encoding: 'utf-8', cwd });
+      const staged = execSync(safeGitCommand('git diff --name-only --cached'), { encoding: 'utf-8', cwd });
       changedFiles = [...new Set([...diff.trim().split('\n'), ...staged.trim().split('\n')])]
         .filter(f => f.length > 0);
     } catch {

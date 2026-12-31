@@ -1,3 +1,6 @@
+import { modelHttp } from '../providers/model-http.js';
+import { assertAddressAllowed } from '../providers/address-key.js';
+import { resolveSessionPath } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { Readable } from 'stream';
@@ -40,7 +43,7 @@ export class AudioTool {
    */
   async getInfo(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'audio');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -169,7 +172,7 @@ export class AudioTool {
    */
   async transcribe(filePath: string, options: { language?: string; prompt?: string } = {}): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'audio');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -233,7 +236,6 @@ export class AudioTool {
     options: { language?: string; prompt?: string }
   ): Promise<ToolResult> {
     const FormData = (await import('form-data')).default;
-    const axios = (await import('axios')).default;
 
     const form = new FormData();
     const buffer = await this.vfs.readFileBuffer(filePath);
@@ -249,10 +251,12 @@ export class AudioTool {
     form.append('response_format', 'verbose_json');
 
     try {
-      const response = await axios.post(
+      assertAddressAllowed(undefined, undefined, 'voice transcription');
+      const response = await modelHttp.post(
         'https://api.openai.com/v1/audio/transcriptions',
         form,
         {
+          maxRedirects: 0,
           headers: {
             'Authorization': `Bearer ${apiKey}`,
             ...form.getHeaders()
@@ -294,7 +298,7 @@ export class AudioTool {
    */
   async toBase64(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'audio');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -340,7 +344,7 @@ export class AudioTool {
    */
   async listAudioFiles(dirPath: string = '.'): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), dirPath);
+      const resolvedPath = resolveSessionPath(dirPath, 'audio');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

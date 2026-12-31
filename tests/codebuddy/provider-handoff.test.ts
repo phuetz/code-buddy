@@ -48,7 +48,8 @@ describe('provider handoff', () => {
     });
     expect(next.some((m) => typeof m.content === 'string' && m.content.includes('conversation reprise par ollama:qwen3.8-ctx32k:latest'))).toBe(true);
     const toolResults = next.filter((m) => m.role === 'tool');
-    expect(toolResults).toHaveLength(1);
+    expect(toolResults).toEqual([]);
+    expect(next.at(-1)).toEqual({ role: 'assistant', content: '[Missing tool result: list_directory (call_1)]' });
     expect(buildResumeNote({
       fromProvider: 'chatgpt',
       toProvider: 'ollama',
@@ -116,8 +117,10 @@ describe('provider handoff', () => {
     expect(handoff.budgetTokens).toBe(failoverPromptBudgetTokens('qwen3:4b-instruct'));
 
     const toolResults = handoff.messages.filter((m) => m.role === 'tool');
-    expect(toolResults).toHaveLength(1);
-    expect((toolResults[0] as { tool_call_id?: string }).tool_call_id).toBe('call_list');
+    expect(toolResults).toEqual([]);
+    expect(handoff.messages.at(-1)).toEqual({
+      role: 'assistant', content: '[Missing tool result: list_directory (call_list)]',
+    });
   });
 
   it('flags a pruned prompt that still exceeds the backup window', async () => {

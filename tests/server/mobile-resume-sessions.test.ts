@@ -98,7 +98,7 @@ describe('mobile resume sessions API', () => {
   }
 
   function token(userId: string): string {
-    return createUserToken(userId, ['chat'], SECRET);
+    return createUserToken(userId, ['sessions'], SECRET);
   }
 
   it('lists recent sessions with origin and hides another profile', async () => {

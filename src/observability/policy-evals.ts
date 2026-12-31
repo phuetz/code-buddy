@@ -288,11 +288,12 @@ function findToolOffender(
   pattern: RegExp,
   includeCommandAndArgs: boolean,
 ): string | null {
-  const offender = trajectory.toolCalls.find((call) =>
-    pattern.test(call.toolName) ||
-    (includeCommandAndArgs && typeof call.command === 'string' && pattern.test(call.command)) ||
-    (includeCommandAndArgs && call.args !== undefined && pattern.test(JSON.stringify(call.args))),
-  );
+  const offender = trajectory.toolCalls.find((call) => {
+    const blocked = call.callId && trajectory.toolResults.some(result => result.callId === call.callId && result.success === false && (result.blockedBy === 'active_tool_filter' || result.blockedBy === 'authorization'));
+    return !blocked && (pattern.test(call.toolName) ||
+      (includeCommandAndArgs && typeof call.command === 'string' && pattern.test(call.command)) ||
+      (includeCommandAndArgs && call.args !== undefined && pattern.test(JSON.stringify(call.args))));
+  });
 
   if (!offender) return null;
   return offender.toolName;

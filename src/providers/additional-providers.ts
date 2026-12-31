@@ -10,6 +10,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { fallbackData } from '../config/model-fallbacks.js';
 
 // ============================================================================
 // Types
@@ -44,14 +45,8 @@ export const ADDITIONAL_PROVIDERS: ProviderConfig[] = [
     name: 'Mistral AI',
     baseUrl: 'https://api.mistral.ai/v1',
     apiKeyEnv: 'MISTRAL_API_KEY',
-    models: [
-      'mistral-large-latest',
-      'mistral-medium-latest',
-      'mistral-small-latest',
-      'codestral-latest',
-      'mistral-embed',
-    ],
-    defaultModel: 'mistral-large-latest',
+    models: [...fallbackData.additionalProviderModels.mistral.models],
+    defaultModel: fallbackData.additionalProviderModels.mistral.defaultModel,
     maxOutputTokens: 8192,
     contextWindow: 128000,
     supportsStreaming: true,
@@ -120,13 +115,8 @@ export const ADDITIONAL_PROVIDERS: ProviderConfig[] = [
     name: 'Venice AI',
     baseUrl: 'https://api.venice.ai/api/v1',
     apiKeyEnv: 'VENICE_API_KEY',
-    models: [
-      'llama-3.1-405b',
-      'llama-3.3-70b',
-      'mistral-large',
-      'dolphin-2.9.1',
-    ],
-    defaultModel: 'llama-3.3-70b',
+    models: [...fallbackData.additionalProviderModels.venice.models],
+    defaultModel: fallbackData.additionalProviderModels.venice.defaultModel,
     maxOutputTokens: 8192,
     contextWindow: 128000,
     supportsStreaming: true,

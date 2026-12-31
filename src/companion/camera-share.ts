@@ -13,6 +13,7 @@
  * @module companion/camera-share
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { getOllamaV1BaseUrl } from '../utils/ollama-url.js';
 import { readdir, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -199,9 +200,13 @@ async function defaultAnalyze(imagePath: string, env: NodeJS.ProcessEnv): Promis
     "Décris en une ou deux phrases courtes, en français, ce que montre cette image. Sois factuelle. N'invente rien hors champ.",
     [img],
   );
-  const model = env.CODEBUDDY_VISION_MODEL?.trim() || 'moondream';
+  const model = env.CODEBUDDY_VISION_MODEL?.trim() || fallbackData.roleModels.vision;
   const baseURL = env.CODEBUDDY_VISION_BASE_URL?.trim() || getOllamaV1BaseUrl(env);
-  const client = new CodeBuddyClient(env.OLLAMA_API_KEY || 'ollama', model, baseURL);
+  const { requireKeyForAddress } = await import('../providers/address-key.js');
+  const apiKey = requireKeyForAddress(baseURL, 'the camera description', 'CODEBUDDY_VISION_API_KEY', {
+    explicit: env.CODEBUDDY_VISION_API_KEY, env,
+  });
+  const client = new CodeBuddyClient(apiKey, model, baseURL, { enableFallbacks: false });
   const resp = await client.chat([{ role: 'user', content } as never], []);
   return String(resp?.choices?.[0]?.message?.content ?? '').trim();
 }

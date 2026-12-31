@@ -40,6 +40,7 @@ import { gatherCompletionContext } from './context-gatherer.js';
 import { AICompletionProvider } from './ai-completion-provider.js';
 import type { AICompletionConfig } from './ai-completion-provider.js';
 import { registerInlineCompletionHandler } from './inline-completion-handler.js';
+import { createLspClient } from './create-client.js';
 
 // Create connection
 const connection = createConnection(ProposedFeatures.all);
@@ -63,7 +64,7 @@ interface CodeBuddyLSPSettings {
 
 const defaultSettings: CodeBuddyLSPSettings = {
   apiKey: '',
-  model: process.env.GROK_MODEL?.trim() || 'grok-3-latest',
+  model: '',
   enableDiagnostics: true,
   enableCompletions: true,
   maxTokens: 2048,
@@ -116,18 +117,23 @@ connection.onInitialize((_params: InitializeParams): InitializeResult => {
   };
 });
 
+function refreshClient(): void {
+  try {
+    codebuddyClient = createLspClient(globalSettings);
+    aiCompletionProvider.setClient(codebuddyClient);
+    logger.info('Code Buddy client initialized');
+  } catch (error) {
+    // The previous provider is no longer the one the user chose.
+    codebuddyClient = null;
+    aiCompletionProvider.setClient(null);
+    logger.warn(error instanceof Error ? error.message : String(error));
+  }
+}
+
 connection.onInitialized(() => {
   logger.info('Code Buddy LSP server initialized');
 
-  // Initialize Code Buddy client with API key
-  const apiKey = process.env.GROK_API_KEY || globalSettings.apiKey;
-  if (apiKey) {
-    codebuddyClient = new CodeBuddyClient(apiKey, globalSettings.model);
-    aiCompletionProvider.setClient(codebuddyClient);
-    logger.info('Code Buddy client initialized');
-  } else {
-    logger.warn('No API key configured');
-  }
+  refreshClient();
 
   // Update AI completion config from settings
   if (globalSettings.aiCompletion) {
@@ -146,11 +152,7 @@ connection.onDidChangeConfiguration((change) => {
   };
 
   // Reinitialize client
-  const apiKey = process.env.GROK_API_KEY || globalSettings.apiKey;
-  if (apiKey) {
-    codebuddyClient = new CodeBuddyClient(apiKey, globalSettings.model);
-    aiCompletionProvider.setClient(codebuddyClient);
-  }
+  refreshClient();
 
   // Update AI completion config
   if (globalSettings.aiCompletion) {

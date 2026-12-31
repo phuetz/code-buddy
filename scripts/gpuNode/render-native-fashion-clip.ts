@@ -290,13 +290,22 @@ async function loadTemplate(
 
 async function loadTemplates(options: NativeFashionRenderOptions): Promise<LoadedTemplates> {
   const needKeyframe = !options.keyframe || options.segments > 1;
-  const [keyframe, i2v, flf2v, upscale, interpolate] = await Promise.all([
+  const settled = await Promise.allSettled([
     loadTemplate(options.workflowsDir, 'keyframe-flux.json', KEYFRAME_FLUX_TEMPLATE_CONTRACT, needKeyframe),
     loadTemplate(options.workflowsDir, 'i2v-wan-lightx2v.json', I2V_WAN_LIGHTX2V_TEMPLATE_CONTRACT, true),
     loadTemplate(options.workflowsDir, 'i2v-wan-flf2v.json', I2V_WAN_FLF2V_TEMPLATE_CONTRACT, false),
     loadTemplate(options.workflowsDir, 'upscale-seedvr2.json', UPSCALE_SEEDVR2_TEMPLATE_CONTRACT, !options.skipUpscale),
     loadTemplate(options.workflowsDir, 'interpolate-rife.json', INTERPOLATE_RIFE_TEMPLATE_CONTRACT, !options.skipInterpolate),
   ]);
+  // Report the first failure in declaration order: Promise.all would surface whichever
+  // read lost the race, so the preflight error named a different template from run to run.
+  const failed = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failed) throw failed.reason;
+  const loaded = (index: number): { template?: LoadedWorkflowTemplate; digest?: string } => {
+    const result = settled[index];
+    return result?.status === 'fulfilled' ? result.value : {};
+  };
+  const [keyframe, i2v, flf2v, upscale, interpolate] = [loaded(0), loaded(1), loaded(2), loaded(3), loaded(4)];
   if (!i2v.template || !i2v.digest) throw new Error('Internal error: required i2v template did not load');
   const digests: Record<string, string> = { 'i2v-wan-lightx2v.json': i2v.digest };
   for (const [name, value] of [

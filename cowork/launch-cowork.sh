@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 #
 # launch-cowork.sh — lance l'app desktop Cowork sur Linux (loop dev léger,
-# d'après cowork/DEV-LINUX.md). Compile via `vite build` si besoin puis démarre
+# d'après cowork/DEV-LINUX.md). Compile via `npm run build:vite` si besoin puis démarre
 # Electron avec les bons flags (--no-sandbox --disable-gpu).
+#
+# CODEBUDDY_COWORK_SANDBOX=true garde le bac à sable de Chromium (pas de
+# --no-sandbox). Sous Ubuntu 23.10+, scripts/linux-userns-preflight.sh vérifie
+# d'abord que la restriction AppArmor des espaces de noms le permet ; sinon le
+# lanceur s'arrête (code 3) en expliquant quoi faire. Sans la variable, rien ne
+# change.
 #
 # Usage :
 #   xvfb-run -a ./launch-cowork.sh     # affichage X isolé, build si nécessaire
@@ -61,7 +67,9 @@ if [ -z "${CODEBUDDY_TTS_VOICE:-}" ]; then
   done
 fi
 if [ -z "${CODEBUDDY_CHROMIUM_PATH:-}" ]; then
-  chrome_cand=$(ls -1d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux64/chrome 2>/dev/null | sort -V | tail -1)
+  # Sans cache Playwright, `ls` échoue : avec pipefail, set -e arrêtait le
+  # script en silence (exit 2) avant même la première ligne de journal.
+  chrome_cand=$(ls -1d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux64/chrome 2>/dev/null | sort -V | tail -1 || true)
   [ -n "$chrome_cand" ] && export CODEBUDDY_CHROMIUM_PATH="$chrome_cand"
 fi
 [ -n "${CODEBUDDY_TTS_VOICE:-}" ] && log "voix Piper : $(basename "$CODEBUDDY_TTS_VOICE")" \
@@ -74,6 +82,14 @@ if [ ! -x "$ELECTRON" ]; then
   echo "Electron introuvable ($ELECTRON)." >&2
   echo "Installez d'abord les deps :  (cd \"$COWORK_DIR\" && npm install)" >&2
   exit 1
+fi
+SANDBOX_FLAG="--no-sandbox"
+if [ "${CODEBUDDY_COWORK_SANDBOX:-}" = true ]; then
+  preflight_rc=0
+  bash "$COWORK_DIR/scripts/linux-userns-preflight.sh" "$ELECTRON" || preflight_rc=$?
+  [ "$preflight_rc" = 0 ] || exit "$preflight_rc"
+  SANDBOX_FLAG=""
+  log "bac à sable Chromium actif (CODEBUDDY_COWORK_SANDBOX=true)"
 fi
 
 # --- Relance propre : tuer l'instance en cours ---
@@ -105,8 +121,8 @@ fi
 
 # --- Build si nécessaire ---
 if [ "$FORCE_BUILD" = 1 ] || [ ! -f "$MAIN" ]; then
-  log "vite build (~30 s → dist-electron/)…"
-  run "(cd \"$COWORK_DIR\" && npx vite build)"
+  log "npm run build:vite (~30 s → dist-electron/, tas Node jusqu'à 8 Gio)…"
+  run "(cd \"$COWORK_DIR\" && npm run build:vite)"
 else
   log "dist-electron/ déjà présent (—build pour forcer)"
 fi
@@ -121,18 +137,18 @@ log "lancement Cowork  (DISPLAY=$DISPLAY_ARG$SUFFIX)"
 
 if [ "$DRY" = 1 ]; then
   echo "   [dry-run] DISPLAY=$DISPLAY_ARG NODE_ENV=production \\"
-  echo "             $ELECTRON --no-sandbox --disable-gpu $CDP_FLAG \\"
+  echo "             $ELECTRON ${SANDBOX_FLAG:+$SANDBOX_FLAG }--disable-gpu $CDP_FLAG \\"
   echo "             $MAIN"
   exit 0
 fi
 
 if [ "$BG" = 1 ]; then
   DISPLAY="$DISPLAY_ARG" NODE_ENV=production nohup \
-    "$ELECTRON" --no-sandbox --disable-gpu $CDP_FLAG "$MAIN" >"$LOG" 2>&1 &
+    "$ELECTRON" $SANDBOX_FLAG --disable-gpu $CDP_FLAG "$MAIN" >"$LOG" 2>&1 &
   disown
   echo "Cowork lancé en arrière-plan (PID $!). Logs : $LOG"
 else
   echo "Cowork démarre (Ctrl-C pour quitter). Logs → console."
   exec env DISPLAY="$DISPLAY_ARG" NODE_ENV=production \
-    "$ELECTRON" --no-sandbox --disable-gpu $CDP_FLAG "$MAIN"
+    "$ELECTRON" $SANDBOX_FLAG --disable-gpu $CDP_FLAG "$MAIN"
 fi

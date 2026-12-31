@@ -13,7 +13,7 @@ Sa promesse :
 
 > Présent quand tu en as besoin, silencieux quand tu vis.
 
-Un samedi ou un jour férié augmente la probabilité que Patrice soit disponible
+Un samedi ou un jour férié augmente la probabilité que l’utilisateur soit disponible
 à la maison ; il ne le prouve pas. Le système distingue toujours :
 
 1. le type de journée ;
@@ -153,7 +153,7 @@ type HomeMode =
 
 Priorité des signaux :
 
-1. état explicitement choisi par Patrice ;
+1. état explicitement choisi par l’utilisateur ;
 2. calendrier personnel confirmé ;
 3. présence Home Assistant consentie et fraîche ;
 4. visage reconnu récemment, qui signifie seulement « devant la caméra » ;
@@ -161,7 +161,7 @@ Priorité des signaux :
 
 La caméra non vue ne signifie pas absent du domicile. Une présence Home
 Assistant peut utiliser uniquement les lectures `person`, `device_tracker` ou
-`binary_sensor`, jamais un appel de service, avec entité choisie par Patrice,
+`binary_sensor`, jamais un appel de service, avec entité choisie par l’utilisateur,
 fraîcheur et confiance visibles.
 
 ### États simples
@@ -192,7 +192,7 @@ Le `CompanionConductor` reçoit un `InteractionPolicy` calculé :
 - confidentialité selon présence et invités ;
 - raisons ayant déclenché la proposition.
 
-Le dialogue demandé par Patrice n'est pas limité. Le budget ne concerne que les
+Le dialogue demandé par l’utilisateur n'est pas limité. Le budget ne concerne que les
 initiatives spontanées.
 
 ### Comportement par défaut d'un jour libre
@@ -246,7 +246,7 @@ La journée sans interaction est un fonctionnement réussi.
 - images locales et éphémères ;
 - ne jamais révéler romans, messages, agenda ou projets privés ;
 - demander les contraintes alimentaires des invités uniquement pour le repas en
-  cours, avec consentement et sans les rattacher au profil de Patrice.
+  cours, avec consentement et sans les rattacher au profil de l’utilisateur.
 
 ## Assistant repas
 
@@ -615,7 +615,7 @@ toujours confirmés au moment exact de l'action.
 - Vendredi saint dans une commune concernée et non concernée ;
 - API indisponible avec cache valide puis cache périmé ;
 - samedi avec journée de travail explicite ;
-- jour férié avec Patrice absent ;
+- jour férié avec l’utilisateur absent ;
 - caméra vide : aucune présence positive ;
 - visage présent et mode `silent` : aucune voix ;
 - personne inconnue ou invités : aucune donnée privée.

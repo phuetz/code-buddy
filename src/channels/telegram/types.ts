@@ -336,7 +336,27 @@ export interface TelegramReplyKeyboardMarkup {
 /**
  * Telegram update object
  */
+export interface TelegramWidgetQuery {
+  id: string;
+  from: TelegramUser;
+  chat?: TelegramChat;
+  message_id?: number;
+  chat_instance: string;
+  type: { type: string };
+  data: string;
+}
+
+export interface TelegramWidgetOptions {
+  html: string;
+  chat_data?: string;
+  public_data?: string;
+  caption?: string;
+  allow_queries?: boolean;
+  reply_markup?: TelegramInlineKeyboardMarkup;
+}
+
 export interface TelegramUpdate {
+  widget_query?: TelegramWidgetQuery;
   update_id: number;
   message?: TelegramMessage;
   edited_message?: TelegramMessage;

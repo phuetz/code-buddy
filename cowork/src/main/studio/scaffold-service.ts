@@ -8,8 +8,9 @@
  * @module main/studio/scaffold-service
  */
 
-import { basename, dirname } from 'path';
+import { basename } from 'path';
 import { loadCoreModule } from '../utils/core-loader.js';
+import { resolveStudioDestination, StudioDestinationError } from './studio-destination.js';
 
 export type StudioTemplateId = 'react-tailwind' | 'react-ts' | 'express-api' | 'node-cli' | 'expo-rn';
 export type StudioTemplateVars = Record<string, string | boolean>;
@@ -36,7 +37,15 @@ export interface ScaffoldProjectResult {
 
 export type ScaffoldResult<T> =
   | { ok: true; data: T }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: string };
+
+export interface ScaffoldServiceDeps {
+  /**
+   * Trusted workspace roots, the same list the preview checks. Without it,
+   * every generation is refused (fail closed).
+   */
+  trustedRoots?: () => string[];
+}
 
 type CoreGenerateOptions = {
   template: string;
@@ -108,17 +117,20 @@ function projectNameFrom(targetDir: string, vars: StudioTemplateVars): string {
 export class ScaffoldService {
   private enginePromise: Promise<CoreTemplateEngine | null> | null = null;
 
+  constructor(private readonly deps: ScaffoldServiceDeps = {}) {}
+
   listTemplates(): TemplateCard[] {
     return STUDIO_TEMPLATES;
   }
 
   async scaffoldProject(input: ScaffoldProjectInput): Promise<ScaffoldResult<ScaffoldProjectResult>> {
     try {
-      const targetDir = input.targetDir.trim();
-      if (!targetDir) return { ok: false, error: 'targetDir is required' };
       if (!SUPPORTED_TEMPLATE_IDS.has(input.template)) {
         return { ok: false, error: `Unsupported template: ${input.template}` };
       }
+      // Refuse before any write, with the same trust rule as the preview.
+      const destination = await resolveStudioDestination(input.targetDir, this.deps.trustedRoots);
+      const targetDir = destination.projectDir;
 
       const engine = await this.getEngine();
       if (!engine) return { ok: false, error: 'Core TemplateEngine is unavailable' };
@@ -136,7 +148,7 @@ export class ScaffoldService {
       const result = await engine.generate({
         template: input.template,
         projectName: dirName,
-        outputDir: dirname(targetDir),
+        outputDir: destination.parentDir,
         variables: { ...vars, projectName: interpolationName },
         ...(input.designSystem ? { designSystem: input.designSystem } : {}),
       });
@@ -151,6 +163,9 @@ export class ScaffoldService {
         },
       };
     } catch (error) {
+      if (error instanceof StudioDestinationError) {
+        return { ok: false, error: error.message, code: error.code };
+      }
       return { ok: false, error: errorMessage(error) };
     }
   }
@@ -167,6 +182,9 @@ export function listScaffoldTemplates(): TemplateCard[] {
   return STUDIO_TEMPLATES;
 }
 
-export function scaffoldProject(input: ScaffoldProjectInput): Promise<ScaffoldResult<ScaffoldProjectResult>> {
-  return new ScaffoldService().scaffoldProject(input);
+export function scaffoldProject(
+  input: ScaffoldProjectInput,
+  deps: ScaffoldServiceDeps = {},
+): Promise<ScaffoldResult<ScaffoldProjectResult>> {
+  return new ScaffoldService(deps).scaffoldProject(input);
 }

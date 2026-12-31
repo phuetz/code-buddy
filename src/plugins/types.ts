@@ -184,8 +184,39 @@ export interface PluginContext {
    */
   registerContextEngine(engine: ContextEngine): void;
 
+  /**
+   * Observe the agent's tool calls (before and after each call).
+   * Hooks are read-only: their return value is ignored, so a plugin cannot
+   * rewrite tool arguments or results. They are removed when the plugin is
+   * deactivated or reloaded.
+   */
+  registerHook(hook: PluginHookRegistration): void;
+
   /** Path to plugin's data directory */
   dataDir: string;
+}
+
+/** Agent cycle points a plugin hook can observe. */
+export type PluginHookEvent = 'before_tool_call' | 'after_tool_call';
+
+export const PLUGIN_HOOK_EVENTS: readonly PluginHookEvent[] = ['before_tool_call', 'after_tool_call'];
+
+/** Serializable snapshot handed to a plugin hook (copied, never the live object). */
+export interface PluginHookPayload {
+  event: PluginHookEvent;
+  toolName: string;
+  toolCallId: string;
+  args: Record<string, unknown>;
+  sessionId?: string;
+  /** Only for `after_tool_call`. `output` is truncated to 100 000 characters. */
+  result?: { success: boolean; output?: string; error?: string };
+}
+
+export interface PluginHookRegistration {
+  event: PluginHookEvent;
+  /** Unique per plugin and event; letters, digits, `_` and `-`. */
+  name?: string;
+  handler: (payload: PluginHookPayload) => void | Promise<void>;
 }
 
 /**

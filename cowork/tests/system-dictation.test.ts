@@ -24,19 +24,19 @@ describe('SystemDictationService', () => {
       schedule: (callback) => { restore = callback; },
     });
 
-    await expect(service.paste(' Bonjour Patrice. ')).resolves.toEqual({
+    await expect(service.paste(' Bonjour Auteur. ')).resolves.toEqual({
       ok: true,
       copied: true,
       pasted: true,
       mechanism: 'wtype',
     });
-    expect(clipboard.current()).toBe('Bonjour Patrice.');
+    expect(clipboard.current()).toBe('Bonjour Auteur.');
     expect(execFile).toHaveBeenCalledWith(
       'wtype',
       ['-M', 'ctrl', '-P', 'v', '-p', 'v', '-m', 'ctrl'],
       expect.any(Function)
     );
-    expect(JSON.stringify(execFile.mock.calls)).not.toContain('Bonjour Patrice');
+    expect(JSON.stringify(execFile.mock.calls)).not.toContain('Bonjour Auteur');
     restore?.();
     expect(clipboard.current()).toBe('before');
   });

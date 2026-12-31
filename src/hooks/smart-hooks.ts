@@ -1,3 +1,5 @@
+import { hookCommandRefusal, hookContextNames, spawnHook } from './hook-process.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 /**
  * Smart Hook System
  *
@@ -10,7 +12,7 @@
  * Also supports async hook execution with result tracking.
  */
 
-import { spawn } from 'child_process';
+import { buildHookEnv, hookShell } from './project-hook-config.js';
 import { randomUUID } from 'crypto';
 import { logger } from '../utils/logger.js';
 
@@ -56,6 +58,8 @@ export interface SmartHookResult {
   output?: string;
   /** Execution duration in ms */
   duration?: number;
+  /** The runner stopped the hook at its own deadline */
+  timedOut?: boolean;
 }
 
 // ============================================================================
@@ -115,16 +119,24 @@ export class SmartHookRunner {
       return { ok: false, reason: 'No command specified for command hook' };
     }
 
-    const renderedCommand = this.renderTemplate(hook.command, input);
+    const refusal = await hookCommandRefusal(undefined, hook.command,
+      { pattern: /\{\{(\w+)\}\}/g, names: hookContextNames, values: input,
+        hookInput: { ...Object.fromEntries(hookContextNames.map(name => [name, undefined])), ...input } });
+    if (refusal) return { ok: false, reason: refusal };
+    const shell = process.platform === 'win32'
+      ? hookShell(hook.command)
+      : { executable: '/bin/sh', args: ['-c', hook.command], options: {} };
     const timeout = hook.timeout ?? 30000;
 
     return new Promise<SmartHookResult>((resolve) => {
       let timedOut = false;
 
-      const child = spawn('/bin/sh', ['-c', renderedCommand], {
+      const child = spawnHook(shell.executable, shell.args, {
+        ...shell.options,
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: {
-          ...process.env,
+          ...buildHookEnv(),
           HOOK_EVENT: hook.event,
           HOOK_INPUT: JSON.stringify(input),
         },
@@ -133,9 +145,10 @@ export class SmartHookRunner {
       let stdout = '';
       let stderr = '';
 
-      const timeoutId = setTimeout(() => {
+      const timeoutId = setTimeout(async () => {
         timedOut = true;
-        child.kill('SIGTERM');
+        await stopTimedOutChild(child);
+        resolve({ ok: false, reason: 'Command hook timed out', timedOut: true });
       }, timeout);
 
       child.stdout?.on('data', (data: Buffer) => {
@@ -149,10 +162,7 @@ export class SmartHookRunner {
       child.on('close', (code) => {
         clearTimeout(timeoutId);
 
-        if (timedOut) {
-          resolve({ ok: false, reason: 'Command hook timed out' });
-          return;
-        }
+        if (timedOut) return;
 
         if (code !== 0) {
           resolve({
@@ -170,6 +180,7 @@ export class SmartHookRunner {
       });
 
       child.on('error', (error) => {
+        if (timedOut) return;
         clearTimeout(timeoutId);
         resolve({ ok: false, reason: error.message });
       });
@@ -187,15 +198,13 @@ export class SmartHookRunner {
     const renderedPrompt = this.renderTemplate(hook.prompt, input);
 
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn('No API key set, prompt hook returning rendered prompt', { source: 'SmartHookRunner' });
         return { ok: true, output: renderedPrompt };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks', { ...(hook.model ? { model: hook.model } : {}) });
       const response = await client.chat(
         [{ role: 'user', content: renderedPrompt }],
         [],
@@ -232,15 +241,13 @@ export class SmartHookRunner {
     const maxTurns = hook.maxTurns ?? 5;
 
     try {
-      const { CodeBuddyClient } = await import('../codebuddy/client.js');
-      const { resolveActiveProviderApiKey } = await import('../config/env-schema.js');
-      const apiKey = resolveActiveProviderApiKey();
-      if (!apiKey) {
+      const { hasAuxiliaryLlm, createRequiredAuxiliaryClient } = await import('../providers/auxiliary-llm.js');
+      if (!hasAuxiliaryLlm('hooks')) {
         logger.warn('No API key set, agent hook returning rendered prompt', { source: 'SmartHookRunner' });
         return { ok: true, output: renderedPrompt };
       }
 
-      const client = new CodeBuddyClient(apiKey);
+      const client = createRequiredAuxiliaryClient('hooks', { ...(hook.model ? { model: hook.model } : {}) });
       const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
         { role: 'system', content: renderedPrompt },
         { role: 'user', content: `Context:\n${JSON.stringify(input, null, 2)}\n\nEvaluate this context and respond with your decision. Include "ALLOW" or "DENY" in your response.` },

@@ -1,7 +1,9 @@
+import { modelHttp } from '../providers/model-http.js';
+import { safeGitCommand } from '../utils/git-safety.js';
+import { readGitMention } from './git-mention.js';
 import fs from "fs-extra";
 import * as path from "path";
-import axios from "axios";
-import { exec } from "child_process";
+import { exec, execFile } from "child_process";
 import { promisify } from "util";
 import { getErrorMessage } from "../types/index.js";
 import {
@@ -10,6 +12,30 @@ import {
 } from '../context/file-mentions.js';
 
 const execAsync = promisify(exec);
+
+const RG_CODE_GLOB = 'code:*.{ts,tsx,js,jsx,py,go,rs,java}';
+const RG_SEARCH_GLOB = 'code:*.{ts,tsx,js,jsx,py,go,rs,java,md}';
+
+/**
+ * Run ripgrep without a shell: user-supplied mention text is passed as a
+ * single argv entry, so `$( … )`, backticks or `;` are never interpreted.
+ * Exit code 1 (no match) and a truncated buffer still return what rg printed.
+ */
+async function runRipgrep(args: string[], cwd: string): Promise<string> {
+  // promisify at call time: test suites mock child_process with exec only.
+  const execFileAsync = promisify(execFile);
+  try {
+    const { stdout } = await execFileAsync('rg', args, { cwd, maxBuffer: 1024 * 1024 });
+    return String(stdout);
+  } catch (error: unknown) {
+    const partial = (error as { stdout?: unknown }).stdout;
+    const code = (error as { code?: unknown }).code;
+    if (typeof partial === 'string' && (code === 1 || partial.length > 0)) {
+      return partial;
+    }
+    throw error;
+  }
+}
 
 export interface MentionContext {
   type: "file" | "url" | "image" | "git" | "symbol" | "search" | "web" | "terminal";
@@ -231,7 +257,7 @@ export class ContextMentionParser {
     }
 
     try {
-      const response = await axios.get(url, {
+      const response = await modelHttp.get(url, {
         timeout: 10000,
         maxContentLength: this.maxUrlSize,
         headers: {
@@ -273,16 +299,24 @@ export class ContextMentionParser {
   }
 
   private async resolveImage(imagePath: string, original: string): Promise<MentionContext> {
-    const resolvedPath = path.resolve(imagePath);
-
+    // A manually entered filename may contain literal percent escapes. Prefer
+    // that file; decode only as a fallback for paths inserted by clipboard paste.
+    let resolvedPath = path.resolve(imagePath);
     if (!(await fs.pathExists(resolvedPath))) {
-      throw new Error(`Image not found: ${imagePath}`);
+      try {
+        resolvedPath = path.resolve(decodeURIComponent(imagePath));
+      } catch {
+        // A literal '%' in a missing path is a missing file, not a malformed URI.
+      }
+      if (!(await fs.pathExists(resolvedPath))) {
+        throw new Error(`Image not found: ${imagePath}`);
+      }
     }
 
     // Read image and convert to base64
     const imageBuffer = await fs.readFile(resolvedPath);
     const base64 = imageBuffer.toString("base64");
-    const ext = path.extname(imagePath).toLowerCase().slice(1);
+    const ext = path.extname(resolvedPath).toLowerCase().slice(1);
     const mimeType = this.getMimeType(ext);
 
     return {
@@ -322,7 +356,7 @@ export class ContextMentionParser {
     }
 
     try {
-      const { stdout, stderr } = await execAsync(gitCmd);
+      const { stdout, stderr } = await execAsync(safeGitCommand(gitCmd));
       return {
         type: "git",
         original,
@@ -343,7 +377,7 @@ export class ContextMentionParser {
       // Try Brave Search if API key available, otherwise fallback to DuckDuckGo HTML
       const braveKey = process.env.BRAVE_API_KEY;
       if (braveKey) {
-        const response = await axios.get('https://api.search.brave.com/res/v1/web/search', {
+        const response = await modelHttp.get('https://api.search.brave.com/res/v1/web/search', {
           params: { q: query, count: 5 },
           headers: { 'X-Subscription-Token': braveKey, 'Accept': 'application/json' },
           timeout: 10000,
@@ -361,7 +395,7 @@ export class ContextMentionParser {
       }
 
       // Fallback: use DuckDuckGo instant answer API
-      const response = await axios.get('https://api.duckduckgo.com/', {
+      const response = await modelHttp.get('https://api.duckduckgo.com/', {
         params: { q: query, format: 'json', no_html: 1, skip_disambig: 1 },
         timeout: 10000,
       });
@@ -384,48 +418,17 @@ export class ContextMentionParser {
   }
 
   /**
-   * @git log|diff|blame [args] — run git commands with custom arguments.
+   * @git log|diff|blame [args] — without a shell, with the arguments which
+   * git-mention.ts accepts.
    */
   private async resolveGitExtended(subcommand: string, args: string, original: string): Promise<MentionContext> {
-    // Sanitize: only allow safe git subcommands
-    const allowedSubcommands = ['log', 'diff', 'blame'];
-    if (!allowedSubcommands.includes(subcommand)) {
-      throw new Error(`Unsupported git subcommand: ${subcommand}. Allowed: ${allowedSubcommands.join(', ')}`);
-    }
-
-    // Build the command with safe defaults
-    let gitCmd = `git ${subcommand}`;
-    if (args) {
-      // Basic sanitization: disallow shell metacharacters
-      const sanitizedArgs = args.replace(/[;&|`$(){}]/g, '');
-      gitCmd += ` ${sanitizedArgs}`;
-    } else {
-      // Sensible defaults per subcommand
-      switch (subcommand) {
-        case 'log':
-          gitCmd = 'git log --oneline -20';
-          break;
-        case 'diff':
-          gitCmd = 'git diff';
-          break;
-        case 'blame':
-          // blame needs a file argument
-          throw new Error('@git blame requires a file path argument, e.g. @git blame src/index.ts');
-      }
-    }
-
-    try {
-      const { stdout, stderr } = await execAsync(gitCmd, { maxBuffer: 512 * 1024 });
-      const output = (stdout || stderr || '(empty)').slice(0, 50000); // Limit output
-      return {
-        type: 'git',
-        original,
-        resolved: `${subcommand} ${args}`.trim(),
-        content: `Git ${subcommand}${args ? ' ' + args : ''}:\n\`\`\`\n${output}\n\`\`\``,
-      };
-    } catch (error: unknown) {
-      throw new Error(`Git ${subcommand} failed: ${getErrorMessage(error)}`);
-    }
+    const output = (await readGitMention(subcommand, args, this.projectRoot) || '(empty)').slice(0, 50000); // Limit output
+    return {
+      type: 'git',
+      original,
+      resolved: `${subcommand} ${args}`.trim(),
+      content: `Git ${subcommand}${args ? ' ' + args : ''}:\n\`\`\`\n${output}\n\`\`\``,
+    };
   }
 
   /**
@@ -480,9 +483,18 @@ export class ContextMentionParser {
   private async resolveSymbol(symbol: string, original: string): Promise<MentionContext> {
     // Search for symbol in codebase using ripgrep
     try {
-      const { stdout } = await execAsync(
-        `rg -l "\\b(class|function|interface|type|const|let|var|export)\\s+${symbol}\\b" --type-add 'code:*.{ts,tsx,js,jsx,py,go,rs,java}' --type code`,
-        { maxBuffer: 1024 * 1024 }
+      const stdout = await runRipgrep(
+        [
+          '-l',
+          `\\b(class|function|interface|type|const|let|var|export)\\s+${symbol}\\b`,
+          '--type-add',
+          RG_CODE_GLOB,
+          '--type',
+          'code',
+          '--',
+          '.',
+        ],
+        this.projectRoot
       );
 
       const files = stdout.trim().split("\n").filter(Boolean);
@@ -492,7 +504,7 @@ export class ContextMentionParser {
       if (firstFile === undefined) {
         throw new Error(`Symbol not found: ${symbol}`);
       }
-      const content = await fs.readFile(firstFile, "utf-8");
+      const content = await fs.readFile(path.resolve(this.projectRoot, firstFile), "utf-8");
 
       // Try to extract the symbol definition
       const symbolContent = this.extractSymbolDefinition(content, symbol);
@@ -553,10 +565,11 @@ export class ContextMentionParser {
 
   private async resolveSearch(query: string, original: string): Promise<MentionContext> {
     try {
-      const { stdout } = await execAsync(
-        `rg -n "${query}" --type-add 'code:*.{ts,tsx,js,jsx,py,go,rs,java,md}' --type code -C 2 | head -50`,
-        { maxBuffer: 1024 * 1024 }
+      const raw = await runRipgrep(
+        ['-n', '--type-add', RG_SEARCH_GLOB, '--type', 'code', '-C', '2', '-e', query, '--', '.'],
+        this.projectRoot
       );
+      const stdout = raw.split('\n').slice(0, 50).join('\n');
 
       return {
         type: "search",
@@ -614,7 +627,7 @@ Examples:
   "Refactor @symbol:UserService to use dependency injection"
   "How does this compare to @web React Server Components best practices"
   "Based on @terminal output, what went wrong?"
-  "@git blame src/index.ts — who wrote this code?"
+  "Who wrote this code? @git blame src/index.ts"
 `;
   }
 }

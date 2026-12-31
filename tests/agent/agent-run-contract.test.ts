@@ -18,7 +18,7 @@ describe('agent run contract', () => {
       title: ' Scheduled Fleet dispatch ',
       profile: ' safe ',
       privacyTag: ' public ',
-      cwd: ' D:/CascadeProjects/grok-cli-weekend ',
+      cwd: ' D:/ExampleProjects/grok-cli-weekend ',
       lineage: {
         deliveryChannel: ' cowork-schedule ',
         hermesPlanId: ' hermes-integration-plan ',
@@ -73,7 +73,7 @@ describe('agent run contract', () => {
       title: 'Scheduled Fleet dispatch',
       profile: 'safe',
       privacyTag: 'public',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       lineage: {
         deliveryChannel: 'cowork-schedule',
         hermesPlanId: 'hermes-integration-plan',

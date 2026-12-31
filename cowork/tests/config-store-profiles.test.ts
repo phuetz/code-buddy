@@ -48,10 +48,17 @@ describe('ConfigStore provider profiles', () => {
     mocks.seed = {};
   });
 
-  it('ships GPT-5.6 Sol as the default ChatGPT profile', () => {
+  it('ships GPT-5.6 Sol as the default ChatGPT profile, and keeps a saved model', () => {
     const store = new ConfigStore();
 
     expect(store.getAll().profiles.chatgpt?.model).toBe('gpt-5.6-sol');
+
+    mocks.seed = {
+      provider: 'chatgpt',
+      activeProfileKey: 'chatgpt',
+      profiles: { chatgpt: { apiKey: 'oauth-chatgpt', baseUrl: 'https://chatgpt.com/backend-api/codex', model: 'gpt-5.6-terra' } },
+    };
+    expect(new ConfigStore().getAll().profiles.chatgpt?.model).toBe('gpt-5.6-terra');
   });
 
   it('migrates legacy single-profile fields into active profile', () => {
@@ -355,4 +362,16 @@ describe('ConfigStore provider profiles', () => {
     expect(store.hasAnyUsableCredentials()).toBe(false);
     expect(store.isConfigured()).toBe(false);
   });
+});
+
+it('omits legacy server and codebuddy sections even if normalization later retains them', () => {
+  const legacy = { server: { jwtSecret: 'fixture-server' }, codebuddy: { apiKey: 'fixture-client' } };
+  mocks.seed = legacy;
+  const store = new ConfigStore();
+  expect(store.getAllRedacted()).not.toHaveProperty('server');
+  expect(store.getAllRedacted()).not.toHaveProperty('codebuddy');
+  vi.spyOn(store, 'getAll').mockReturnValue({ ...store.getAll(), ...legacy });
+  const result = store.getAllRedacted();
+  expect(result).not.toHaveProperty('server');
+  expect(result).not.toHaveProperty('codebuddy');
 });

@@ -1,11 +1,15 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const windows = process.platform === 'win32';
 const mocks = vi.hoisted(() => ({ spawn: vi.fn() }));
 vi.mock('child_process', () => ({ spawn: mocks.spawn }));
 vi.mock('../src/main/utils/logger', () => ({ log: vi.fn(), logError: vi.fn() }));
 function child() {
-  return Object.assign(new EventEmitter(), { pid: 43210, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+  return Object.assign(new EventEmitter(), { pid: 43210, stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => {
+    queueMicrotask(() => processChild.emit('close', 0));
+    return true;
+  }) });
 }
 const editor = () => new Response('<title>Workflow Automation Platform - Enterprise-Grade Workflow Builder</title>');
 let service: typeof import('../src/main/workflow-service').WorkflowService;
@@ -58,7 +62,7 @@ describe('WorkflowService readiness and ownership', () => {
     let finished = false; void pending.then(() => { finished = true; });
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.spawn).toHaveBeenCalledTimes(1);
-    expect(mocks.spawn).toHaveBeenCalledWith('npm', ['run', 'dev'], expect.objectContaining({ cwd: '/isolated/workflow', shell: false, detached: true }));
+    expect(mocks.spawn).toHaveBeenCalledWith(windows ? 'npm.cmd' : 'npm', ['run', 'dev'], expect.objectContaining({ cwd: '/isolated/workflow', shell: windows, detached: !windows }));
     expect(finished).toBe(false);
     expect(await service.status()).toMatchObject({ running: false, starting: true });
     fetchMock.mockImplementation(async () => editor());
@@ -82,13 +86,19 @@ describe('WorkflowService readiness and ownership', () => {
     const pending = service.start(); await vi.advanceTimersByTimeAsync(0);
     expect(await service.stop()).toEqual({ success: true });
     expect(await pending).toMatchObject({ success: false });
-    expect(kill).toHaveBeenCalledWith(-43210, 'SIGTERM');
+    if (windows) {
+      expect(processChild.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(kill).not.toHaveBeenCalled();
+    } else {
+      expect(kill).toHaveBeenCalledWith(-43210, 'SIGTERM');
+      expect(processChild.kill).not.toHaveBeenCalled();
+    }
     expect(await service.status()).toMatchObject({ running: false, managed: false });
   });
   it('bounds startup time when the editor never becomes available', async () => {
     const pending = service.start(); await vi.advanceTimersByTimeAsync(30500);
     expect(await pending).toMatchObject({ success: false, error: expect.stringContaining('Timed out') });
-    expect(kill).toHaveBeenCalledTimes(1);
+    expect(windows ? processChild.kill : kill).toHaveBeenCalledTimes(1);
   });
   it('does not let an old close event clear a new owned process', async () => {
     const old = processChild;
@@ -134,7 +144,7 @@ describe('WorkflowService readiness and ownership', () => {
     { 'content-security-policy': "frame-ancestors 'self'" },
   ])('detects restrictive framing policy %j while keeping the editor available', async (headers) => {
     vi.stubEnv('CODEBUDDY_WORKFLOW_URL', 'http://localhost:18080');
-    fetchMock.mockImplementation(async () => new Response('<title>WorkflowBuilder</title>', { headers }));
+    fetchMock.mockImplementation(async () => new Response('<title>WorkflowBuilder</title>', { headers: new Headers(Object.entries(headers).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }));
     expect(await service.status()).toMatchObject({ running: true, embeddable: false, managed: false });
   });
   it('allows embedding when no restrictive framing headers are present', async () => {

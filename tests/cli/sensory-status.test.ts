@@ -1,15 +1,16 @@
 /**
  * `buddy sensory status` — Commander parseAsync + exitOverride, isolated HOME.
  */
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { registerSensoryCommand } from '../../src/commands/cli/sensory-command.js';
 import { writeJsonAtomicSync } from '../../src/utils/atomic-write.js';
 import type { SensoryStatusSnapshot } from '../../src/sensory/sensory-status.js';
 
-const QA = join(process.cwd(), '_qa/grok-v2/sensory-status-cli');
+let QA = '';
 
 function createProgram(write: (msg: string) => void): Command {
   const program = new Command();
@@ -51,8 +52,7 @@ function runsFile(): string {
 }
 
 beforeEach(async () => {
-  await rm(QA, { recursive: true, force: true });
-  await mkdir(QA, { recursive: true });
+  QA = makeTmpDir('sensory-status-cli-');
   process.env.HOME = QA;
   process.env.CODEBUDDY_SENSORY_STATUS_FILE = snapshotFile();
   process.env.CODEBUDDY_SENSORY_RULES_FILE = rulesFile();
@@ -83,7 +83,7 @@ afterEach(async () => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  await rm(QA, { recursive: true, force: true });
+  removeTestDir(QA);
 });
 
 describe('buddy sensory status', () => {

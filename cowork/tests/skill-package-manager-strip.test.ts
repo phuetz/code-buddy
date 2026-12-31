@@ -82,7 +82,7 @@ describe('SkillPackageManagerStrip', () => {
                 integrityOk: true,
                 invocationCount: 2,
                 lastLifecycleReason: 'Reviewed wording.',
-                lastLifecycleReviewer: 'Patrice',
+                lastLifecycleReviewer: 'Auteur',
                 name: 'audit-helper',
                 path: 'D:/workspace/.codebuddy/skills/audit-helper/SKILL.md',
                 rollbackableCount: 1,
@@ -134,7 +134,7 @@ describe('SkillPackageManagerStrip', () => {
     expect(strip?.textContent).toContain('Run real checks and capture evidence.');
     expect(strip?.textContent).toContain('1 rollback');
     expect(strip?.textContent).toContain('2 run(s)');
-    expect(strip?.textContent).toContain('Patrice: Reviewed wording.');
+    expect(strip?.textContent).toContain('Auteur: Reviewed wording.');
     expect(strip?.textContent).toContain('buddy skills list --all --json');
     expect(strip?.textContent).toContain('buddy skills doctor --json');
     expect(strip?.textContent).toContain('buddy skills learning-usage --json');
@@ -199,12 +199,12 @@ describe('SkillPackageManagerStrip', () => {
     root = createRoot(target);
 
     await act(async () => {
-      root?.render(React.createElement(SkillPackageManagerStrip, { cwd: 'D:/CascadeProjects/grok-cli-weekend' }));
+      root?.render(React.createElement(SkillPackageManagerStrip, { cwd: 'D:/ExampleProjects/grok-cli-weekend' }));
       await Promise.resolve();
     });
 
     expect(list).toHaveBeenCalledWith({
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       limit: 6,
     });
     expect(target.textContent).toContain('loaded-helper');
@@ -223,7 +223,7 @@ describe('SkillPackageManagerStrip', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'loaded-helper',
         path: 'D:/workspace/.codebuddy/skills/loaded-helper/SKILL.md',
         rollbackableCount: 0,
@@ -251,7 +251,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -285,7 +285,7 @@ describe('SkillPackageManagerStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-package-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -299,11 +299,11 @@ describe('SkillPackageManagerStrip', () => {
 
     expect(lifecycle).toHaveBeenCalledWith({
       action: 'disable',
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'loaded-helper',
     });
-    expect(target.textContent).toContain('disable loaded-helper by Patrice.');
+    expect(target.textContent).toContain('disable loaded-helper by Auteur.');
   });
 
   it('requires reviewer identity before rolling back an installed skill', async () => {
@@ -315,7 +315,7 @@ describe('SkillPackageManagerStrip', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'rollback-helper',
         path: 'D:/workspace/.codebuddy/skills/rollback-helper/SKILL.md',
         rollbackableCount: 2,
@@ -343,7 +343,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -377,7 +377,7 @@ describe('SkillPackageManagerStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-package-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -390,11 +390,11 @@ describe('SkillPackageManagerStrip', () => {
     });
 
     expect(rollback).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'rollback-helper',
     });
-    expect(target.textContent).toContain('rollback rollback-helper by Patrice.');
+    expect(target.textContent).toContain('rollback rollback-helper by Auteur.');
   });
 
   it('requires reviewer identity before deleting an installed skill', async () => {
@@ -433,7 +433,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -467,7 +467,7 @@ describe('SkillPackageManagerStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-package-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -480,11 +480,11 @@ describe('SkillPackageManagerStrip', () => {
     });
 
     expect(deletePackage).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'obsolete-helper',
     });
-    expect(target.textContent).toContain('delete obsolete-helper by Patrice.');
+    expect(target.textContent).toContain('delete obsolete-helper by Auteur.');
   });
 
   it('requires reviewer identity before updating an installed skill', async () => {
@@ -496,7 +496,7 @@ describe('SkillPackageManagerStrip', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'cached-helper',
         path: 'D:/workspace/.codebuddy/skills/cached-helper/SKILL.md',
         rollbackableCount: 1,
@@ -524,7 +524,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -558,7 +558,7 @@ describe('SkillPackageManagerStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-package-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -571,11 +571,11 @@ describe('SkillPackageManagerStrip', () => {
     });
 
     expect(update).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'cached-helper',
     });
-    expect(target.textContent).toContain('update cached-helper by Patrice.');
+    expect(target.textContent).toContain('update cached-helper by Auteur.');
   });
 
   it('requires reviewer identity before resetting a tampered installed skill', async () => {
@@ -588,7 +588,7 @@ describe('SkillPackageManagerStrip', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'reset-helper',
         path: 'D:/workspace/.codebuddy/skills/reset-helper/SKILL.md',
         rollbackableCount: 1,
@@ -616,7 +616,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -650,7 +650,7 @@ describe('SkillPackageManagerStrip', () => {
 
     const input = target.querySelector('[data-testid="skill-package-reviewer-input"]') as HTMLInputElement;
     await act(async () => {
-      Simulate.change(input, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(input, { target: Object.assign(input, { value: 'Auteur' }) });
       await Promise.resolve();
     });
 
@@ -663,11 +663,11 @@ describe('SkillPackageManagerStrip', () => {
     });
 
     expect(reset).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       name: 'reset-helper',
     });
-    expect(target.textContent).toContain('reset reset-helper by Patrice.');
+    expect(target.textContent).toContain('reset reset-helper by Auteur.');
   });
 
   it('requires reviewer identity and old text before patching an installed skill', async () => {
@@ -680,7 +680,7 @@ describe('SkillPackageManagerStrip', () => {
         exists: true,
         installedAt: 1,
         integrityOk: true,
-        lastLifecycleReviewer: 'Patrice',
+        lastLifecycleReviewer: 'Auteur',
         name: 'patch-helper',
         path: 'D:/workspace/.codebuddy/skills/patch-helper/SKILL.md',
         rollbackableCount: 1,
@@ -708,7 +708,7 @@ describe('SkillPackageManagerStrip', () => {
 
     await act(async () => {
       root?.render(React.createElement(SkillPackageManagerStrip, {
-        cwd: 'D:/CascadeProjects/grok-cli-weekend',
+        cwd: 'D:/ExampleProjects/grok-cli-weekend',
         summary: {
           cacheDir: 'D:/workspace/.codebuddy/skills-cache',
           disabledCount: 0,
@@ -749,15 +749,15 @@ describe('SkillPackageManagerStrip', () => {
     ) as HTMLTextAreaElement;
 
     await act(async () => {
-      Simulate.change(reviewerInput, { target: { value: 'Patrice' } } as unknown as Event);
+      Simulate.change(reviewerInput, { target: Object.assign(reviewerInput, { value: 'Auteur' }) });
       await Promise.resolve();
     });
     patchButton = target.querySelector('[data-testid="skill-package-patch"]') as HTMLButtonElement;
     expect(patchButton.disabled).toBe(true);
 
     await act(async () => {
-      Simulate.change(oldTextInput, { target: { value: 'Original patch wording.' } } as unknown as Event);
-      Simulate.change(newTextInput, { target: { value: 'Reviewed patch wording.' } } as unknown as Event);
+      Simulate.change(oldTextInput, { target: Object.assign(oldTextInput, { value: 'Original patch wording.' }) });
+      Simulate.change(newTextInput, { target: Object.assign(newTextInput, { value: 'Reviewed patch wording.' }) });
       await Promise.resolve();
     });
 
@@ -776,13 +776,13 @@ describe('SkillPackageManagerStrip', () => {
     });
 
     expect(patch).toHaveBeenCalledWith({
-      approvedBy: 'Patrice',
-      cwd: 'D:/CascadeProjects/grok-cli-weekend',
+      approvedBy: 'Auteur',
+      cwd: 'D:/ExampleProjects/grok-cli-weekend',
       expectedReplacements: 1,
       name: 'patch-helper',
       newText: 'Reviewed patch wording.',
       oldText: 'Original patch wording.',
     });
-    expect(target.textContent).toContain('patch patch-helper by Patrice.');
+    expect(target.textContent).toContain('patch patch-helper by Auteur.');
   });
 });

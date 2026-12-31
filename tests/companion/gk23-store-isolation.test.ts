@@ -9,6 +9,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   makeWorkDir,
+  removeGk23Root,
   snapshotEnv,
   restoreEnv,
   isolateStores,
@@ -35,6 +36,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await whenRemindersPersisted();
   restoreEnv(snap);
+  removeGk23Root();
 });
 
 describe('GK23 E1 — REMINDERS_FILE isolates companion stores', () => {

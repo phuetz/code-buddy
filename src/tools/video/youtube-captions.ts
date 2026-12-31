@@ -38,36 +38,65 @@ export interface YoutubeCaptionDeps {
   getSubtitles?: GetSubtitlesFn;
 }
 
+const YOUTUBE_HOSTS = new Set([
+  'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be', 'www.youtu.be',
+  'youtube-nocookie.com', 'www.youtube-nocookie.com',
+]);
+const VIDEO_ID = /^[a-zA-Z0-9_-]{11}$/;
+
+/** Id of one address, judged on its parsed host and never on a part of its text. */
+function videoIdOfAddress(word: string): string | null {
+  // Without a scheme the word must begin with the host: `videos/youtu.be/…` and
+  // `/youtu.be/…` are files. `new URL` would drop leading slashes and turn `\\` into `/`.
+  const hasScheme = /^https?:\/\//i.test(word);
+  if (!hasScheme && (!/^[a-z0-9]/i.test(word) || word.includes('\\'))) return null;
+  const address = hasScheme ? word : `https://${word}`;
+  let url: URL;
+  try { url = new URL(address); } catch { return null; }
+  if (!YOUTUBE_HOSTS.has(url.hostname) || url.username || url.password || url.port) return null;
+  // Nothing may follow the id: `youtu.be/<11 characters>/clip.mp4` is a file.
+  const parts = url.pathname.split('/').filter(Boolean);
+  const [first = '', second = ''] = parts;
+  const [id, length] = url.hostname.endsWith('youtu.be') ? [first, 1]
+    : first === 'watch' ? [url.searchParams.get('v') ?? '', 1]
+      : ['embed', 'shorts', 'live', 'v'].includes(first) ? [second, 2] : ['', 0];
+  if (parts.length !== length) return null;
+  return VIDEO_ID.test(id) ? id : null;
+}
+
 /**
- * Extract the 11-char YouTube video id from the common URL shapes:
- * `youtube.com/watch?v=<id>`, `youtu.be/<id>`, `youtube.com/embed/<id>`,
- * `youtube.com/shorts/<id>`, or a bare id. Returns `null` when nothing matches.
+ * Id of the first YouTube address of a text: an address alone, or inside a pasted
+ * sentence, Markdown included (`[title](address)`, `label:address`).
  */
-export function extractYoutubeVideoId(url: string): string | null {
-  if (typeof url !== 'string') return null;
-  const trimmed = url.trim();
-  if (!trimmed) return null;
-
-  // Bare 11-char id.
-  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
-
-  const patterns = [
-    /[?&]v=([a-zA-Z0-9_-]{11})/, // watch?v=ID
-    /youtu\.be\/([a-zA-Z0-9_-]{11})/, // youtu.be/ID
-    /youtube\.com\/embed\/([a-zA-Z0-9_-]{11})/, // /embed/ID
-    /youtube\.com\/shorts\/([a-zA-Z0-9_-]{11})/, // /shorts/ID
-    /youtube\.com\/v\/([a-zA-Z0-9_-]{11})/, // /v/ID
-  ];
-  for (const pattern of patterns) {
-    const match = trimmed.match(pattern);
-    if (match?.[1]) return match[1];
+function videoIdInText(text: string): string | null {
+  for (const word of text.trim().split(/\s+|\]\(/)) {
+    const id = videoIdOfAddress(word
+      .replace(/^[("'«<[{`*“‘]+|[)"'»>\]},;.!?…`*”’]+$/g, '')
+      .replace(/^[^\s/?=&]*:(?=https?:\/\/)/i, ''));
+    if (id) return id;
   }
   return null;
 }
 
-/** True when the URL points at YouTube (used by the orchestrator to pick the caption leg). */
+/**
+ * Extract the 11-char YouTube video id from the common URL shapes:
+ * `youtube.com/watch?v=<id>`, `youtu.be/<id>`, `/embed/`, `/shorts/`, `/live/`,
+ * `/v/`, or a bare id. Returns `null` when nothing matches.
+ */
+export function extractYoutubeVideoId(url: string): string | null {
+  if (typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  return VIDEO_ID.test(trimmed) ? trimmed : videoIdInText(trimmed);
+}
+
+/** True when the whole text is one YouTube address, usable as it is. */
+export function isYoutubeAddress(text: string): boolean {
+  return !/\s/.test(text) && videoIdOfAddress(text) !== null;
+}
+
+/** True when the text holds a YouTube address. A file may too: see `resolveVideoSource`. */
 export function isYoutubeUrl(url: string): boolean {
-  return extractYoutubeVideoId(url) !== null && /(?:youtube\.com|youtu\.be)/i.test(url);
+  return typeof url === 'string' && videoIdInText(url) !== null;
 }
 
 function toNumber(value: string): number {

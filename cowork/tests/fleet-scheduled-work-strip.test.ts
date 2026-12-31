@@ -32,7 +32,7 @@ const baseTask: ScheduleTask = {
   id: 'task-hermes',
   title: 'Hermes nightly plan',
   prompt: 'Run the Hermes plan',
-  cwd: 'D:/CascadeProjects/grok-cli-weekend',
+  cwd: 'D:/ExampleProjects/grok-cli-weekend',
   runAt: Date.UTC(2026, 4, 18, 22, 0),
   nextRunAt: Date.UTC(2026, 4, 18, 22, 0),
   scheduleConfig: null,

@@ -142,3 +142,17 @@ export type {
 export {
   buildBrowserOperatorHarnessBundle,
 } from './browser-operator-harness.js';
+
+export type {
+  InputAlertStatus,
+  InputEffectAssessment,
+  InputEffectDetector,
+  InputStepOutcome,
+  StateFingerprintResult,
+} from './input-effect-detector.js';
+
+export {
+  computeGameStateFingerprint,
+  createInputEffectDetector,
+  extractGameClock,
+} from './input-effect-detector.js';

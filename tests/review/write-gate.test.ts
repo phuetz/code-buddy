@@ -18,6 +18,7 @@ import { MultiEditTool } from '../../src/tools/multi-edit.js';
 import { reviewGatedWrite } from '../../src/review/write-gate.js';
 import { resetCheckpointManager } from '../../src/checkpoints/checkpoint-manager.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { initializeWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import type { CouncilChatClient } from '../../src/council/types.js';
 
 let workDir: string;
@@ -29,6 +30,9 @@ beforeEach(() => {
   previousCwd = process.cwd();
   previousEnv = process.env.CODEBUDDY_DIFF_REVIEW;
   workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'write-gate-'));
+  // F5: a temporary project is writable; the shared temp directory is not.
+  resetWorkspaceIsolation();
+  initializeWorkspaceIsolation({ directory: workDir });
   ConfirmationService.getInstance().setSessionFlag('fileOperations', true);
 });
 
@@ -37,6 +41,7 @@ afterEach(() => {
   if (previousEnv === undefined) delete process.env.CODEBUDDY_DIFF_REVIEW;
   else process.env.CODEBUDDY_DIFF_REVIEW = previousEnv;
   resetCheckpointManager();
+  resetWorkspaceIsolation();
   fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
@@ -166,6 +171,7 @@ describe('reviewGatedWrite (shared gate)', () => {
 
     expect(outcome.ok).toBe(false);
     expect(outcome.summary).toMatch(/review UNAVAILABLE/);
+    expect(outcome.actionDecision?.outcome).toBe('review_unavailable');
     expect(outcome.summary).toMatch(/CODEBUDDY_DIFF_REVIEW=static/);
     expect(read('a.ts')).toBe('const a = 1;\n');
   });

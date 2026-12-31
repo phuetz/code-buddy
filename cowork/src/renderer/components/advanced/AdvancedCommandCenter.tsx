@@ -5,6 +5,7 @@
  * allowlisted argv construction and starts the child with `shell: false`; this
  * screen deliberately never exposes a generic terminal.
  */
+import { AUTONOMY_LOCAL_MODEL } from '../../../shared/model-data';
 import {
   Activity,
   Bot,
@@ -84,7 +85,7 @@ interface FeatureDefinition {
   badge?: string;
 }
 
-const DEFAULT_MODEL = 'qwen2.5:7b-instruct';
+const DEFAULT_MODEL = AUTONOMY_LOCAL_MODEL;
 const MAX_RENDERED_LOG_LINES = 2_000;
 const MAX_RENDERED_LOG_CHARS = 1_000_000;
 
@@ -167,7 +168,7 @@ const FEATURES: readonly FeatureDefinition[] = [
     id: 'memory',
     label: 'Mémoire',
     description: 'Inspecter et administrer ce que Code Buddy retient.',
-    command: '/memory show · /memory recent',
+    command: '/memory list · /memory recent',
     group: 'Données et qualité',
     icon: Brain,
     panel: 'memory',
@@ -748,7 +749,7 @@ export function AdvancedCommandCenter() {
             }`}
             data-testid="advanced-tab-gpu"
           >
-            GPU GPU node
+            GPU node
           </button>
         </div>
       </header>

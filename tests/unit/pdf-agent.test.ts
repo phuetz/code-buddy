@@ -19,7 +19,7 @@ jest.mock('fs', () => {
 
 // Mock pdf-parse module
 const mockPdfParse = jest.fn();
-jest.mock('pdf-parse', () => ({ __esModule: true, default: mockPdfParse }), { virtual: true });
+jest.mock('pdf-parse', () => ({ __esModule: true, default: mockPdfParse, PDFParse: undefined }), { virtual: true });
 
 describe('PDFAgent', () => {
   let agent: PDFAgent;

@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * No-agent watchdog handlers.
  *
@@ -264,7 +266,7 @@ async function checkRepo(check: CronWatchdogCheck, name: string): Promise<Watchd
 
   let outcome: { exitCode: number | null; stdout: string; timedOut: boolean };
   try {
-    outcome = await spawnCapture('git', ['status', '--porcelain'], { cwd: repoDir, timeoutMs: 30_000 });
+    outcome = await spawnCapture('git', withGitSafety(['status', '--porcelain'], repoDir), { cwd: repoDir, timeoutMs: 30_000 });
   } catch (err) {
     return {
       type: 'repo',
@@ -366,6 +368,8 @@ function spawnCapture(
   options: { cwd?: string; timeoutMs: number },
 ): Promise<{ exitCode: number | null; stdout: string; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
+    const refusal = importedHostRefusal();
+    if (refusal) return reject(new Error(refusal.error));
     const child = spawn(executable, args, {
       cwd: options.cwd,
       shell: false,

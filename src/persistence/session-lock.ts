@@ -6,6 +6,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomBytes } from 'node:crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -18,6 +19,89 @@ export interface LockInfo {
 }
 
 const LOCK_STALE_MS = 60_000; // 1 minute — consider lock stale after this
+const EMPTY_LOCK_GRACE_MS = 1_000;
+/** Sections are short reads and writes of one file: wait a little for another process. */
+const LOCK_WAIT_MS = 3_000;
+const LOCK_RETRY_MS = 25;
+
+function lockContent(): string {
+  const info: LockInfo = { pid: process.pid, timestamp: Date.now(), hostname: os.hostname() };
+  return JSON.stringify(info);
+}
+
+function readLock(lockPath: string): string | null {
+  try {
+    return fs.readFileSync(lockPath, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function parseLock(raw: string): LockInfo | null {
+  try {
+    const info = JSON.parse(raw) as LockInfo | null;
+    return Number.isSafeInteger(info?.pid) && info!.pid > 0 && Number.isFinite(info!.timestamp) ? info : null;
+  } catch {
+    return null;
+  }
+}
+
+function lockAge(lockPath: string): number {
+  try {
+    return Date.now() - fs.statSync(lockPath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Create `target` with its whole content, or return false when it exists. A
+ * hard link makes the finished file appear at once: another process never reads
+ * a lock that is still empty.
+ */
+function publishExclusively(target: string, content: string): boolean {
+  const draft = `${target}.${process.pid}.${randomBytes(6).toString('hex')}`;
+  fs.writeFileSync(draft, content, { flag: 'wx' });
+  try {
+    fs.linkSync(draft, target);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    // File system without hard links.
+    try {
+      fs.writeFileSync(target, content, { flag: 'wx' });
+      return true;
+    } catch (fallbackError) {
+      if ((fallbackError as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw fallbackError;
+    }
+  } finally {
+    fs.unlinkSync(draft);
+  }
+}
+
+/**
+ * Remove a stale lock only if it is still the one that was examined. Two
+ * processes can judge the same old lock stale: without this second lock, the
+ * slower one would delete the new lock of the faster one.
+ */
+function removeUnchanged(lockPath: string, expected: string): boolean {
+  const guard = `${lockPath}.takeover`;
+  if (!publishExclusively(guard, lockContent())) {
+    // Its owner died in the middle of a takeover: free it for the next attempt.
+    if (lockAge(guard) > LOCK_STALE_MS) fs.rmSync(guard, { force: true });
+    return false;
+  }
+  try {
+    if (readLock(lockPath) !== expected) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } finally {
+    fs.rmSync(guard, { force: true });
+  }
+}
 
 /**
  * Check if a process is still alive.
@@ -26,8 +110,9 @@ function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0); // Signal 0 = check existence
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    // EPERM: it exists, under another account.
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
 }
 
@@ -51,66 +136,50 @@ export class SessionLock {
   acquire(): boolean {
     if (this.acquired) return true;
 
-    // Check existing lock
-    if (fs.existsSync(this.lockPath)) {
-      try {
-        const raw = fs.readFileSync(this.lockPath, 'utf-8');
-        const info: LockInfo = JSON.parse(raw);
-
+    try {
+      fs.mkdirSync(path.dirname(this.lockPath), { recursive: true });
+      // Second round: the stale lock seen in the first one was removed.
+      for (let round = 0; round < 2; round++) {
+        if (publishExclusively(this.lockPath, lockContent())) {
+          this.hold();
+          return true;
+        }
+        const raw = readLock(this.lockPath);
+        if (raw === null) continue; // released meanwhile
+        const info = parseLock(raw);
         // Same process already holds it
-        if (info.pid === process.pid) {
+        if (info?.pid === process.pid) {
           this.acquired = true;
           return true;
         }
-
-        // Check if lock is stale (process dead or timeout)
-        const isStale = !isProcessAlive(info.pid) ||
-          (Date.now() - info.timestamp > LOCK_STALE_MS);
-
-        if (!isStale) {
-          logger.debug(`Session lock held by PID ${info.pid}`, { lockPath: this.lockPath });
+        if (!this.isStale(raw, info)) {
+          logger.debug(`Session lock held by PID ${info?.pid ?? 'unknown'}`, { lockPath: this.lockPath });
           return false;
         }
-
-        // Stale lock — clean up
-        logger.debug(`Cleaning stale session lock from PID ${info.pid}`, { lockPath: this.lockPath });
-        fs.unlinkSync(this.lockPath);
-      } catch {
-        // Corrupt lock file — remove it
-        try { fs.unlinkSync(this.lockPath); } catch { /* ignore */ }
+        logger.debug(`Cleaning stale session lock from PID ${info?.pid ?? 'unknown'}`, { lockPath: this.lockPath });
+        if (!removeUnchanged(this.lockPath, raw)) return false;
       }
-    }
-
-    // Write new lock
-    try {
-      const lockDir = path.dirname(this.lockPath);
-      if (!fs.existsSync(lockDir)) {
-        fs.mkdirSync(lockDir, { recursive: true });
-      }
-
-      const info: LockInfo = {
-        pid: process.pid,
-        timestamp: Date.now(),
-        hostname: os.hostname(),
-      };
-
-      // Use wx flag for atomic create — fails if file already exists
-      fs.writeFileSync(this.lockPath, JSON.stringify(info), { flag: 'wx' });
-      this.acquired = true;
-
-      // Cleanup on process exit
-      const cleanup = () => this.release();
-      this.cleanupHandler = cleanup;
-      process.once('exit', cleanup);
-      process.once('SIGINT', cleanup);
-      process.once('SIGTERM', cleanup);
-
-      return true;
     } catch (error) {
-      // Race condition — another process created the file between our check and write
-      logger.debug('Failed to acquire session lock (race)', { error });
-      return false;
+      logger.debug('Failed to acquire session lock', { error });
     }
+    return false;
+  }
+
+  /** The holder is dead or too old, or the content is not a lock. */
+  private isStale(raw: string, info: LockInfo | null): boolean {
+    if (info) return !isProcessAlive(info.pid) || Date.now() - info.timestamp > LOCK_STALE_MS;
+    // An empty file may be a lock being written where hard links do not exist.
+    return raw !== '' || lockAge(this.lockPath) > EMPTY_LOCK_GRACE_MS;
+  }
+
+  private hold(): void {
+    this.acquired = true;
+    // Cleanup on process exit
+    const cleanup = () => this.release();
+    this.cleanupHandler = cleanup;
+    process.once('exit', cleanup);
+    process.once('SIGINT', cleanup);
+    process.once('SIGTERM', cleanup);
   }
 
   /**
@@ -189,8 +258,8 @@ const inProcessTails = new Map<string, Promise<void>>();
 
 /**
  * Execute a function with a session lock held.
- * Sections on one path run one at a time in this process; another process
- * holding the lock makes this throw.
+ * Sections on one path run one at a time in this process; when another process
+ * holds the lock, this waits a few seconds, then throws.
  */
 export async function withSessionLock<T>(
   sessionFilePath: string,
@@ -209,7 +278,13 @@ export async function withSessionLock<T>(
   const section: HeldSection = { key, active: true };
   try {
     const lock = new SessionLock(sessionFilePath);
-    if (!lock.acquire()) {
+    const deadline = Date.now() + LOCK_WAIT_MS;
+    let acquired = lock.acquire();
+    while (!acquired && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+      acquired = lock.acquire();
+    }
+    if (!acquired) {
       const holder = lock.getLockHolder();
       throw new Error(
         `Session file is locked by PID ${holder?.pid ?? 'unknown'}. ` +

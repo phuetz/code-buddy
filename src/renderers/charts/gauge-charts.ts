@@ -4,7 +4,7 @@
  * Generates SVG gauge charts including temperature gauge and general gauge.
  */
 
-import D3Node from 'd3-node';
+import { D3Node } from 'd3-node';
 import type { ChartOptions, GaugeData } from './types.js';
 import { DEFAULT_CHART_OPTIONS } from './types.js';
 

@@ -2,7 +2,7 @@
  * Unit tests for Rate Limit / Quota Display
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   parseRateLimitHeaders,
   formatRateLimitInfo,
@@ -73,6 +73,76 @@ describe('Rate Limit Display', () => {
     expect(info.resetAt).toBeDefined();
     const expectedMs = before + 360000;
     expect(Math.abs(info.resetAt!.getTime() - expectedMs)).toBeLessThan(500);
+  });
+
+  describe('reset values with a fixed clock', () => {
+    const now = Date.UTC(2026, 10, 18, 12);
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(now);
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each([
+      ['250ms', 250],
+      ['20ms', 20],
+      ['1m30.5s', 90_500],
+      ['1.5s', 1500],
+      ['1h2m3s', 3_723_000],
+      ['1.5h2.5m3.5s', 5_553_500],
+      ['2s250ms', 2250],
+      ['0s', 0],
+    ])('parses %s as a reset offset of %d milliseconds', (value, offset) => {
+      const info = parseRateLimitHeaders({ 'x-ratelimit-reset-requests': value });
+      expect(info.resetAt?.getTime()).toBe(now + offset);
+    });
+
+    it.each(['', '  ', 'invalid', '250ms extra', '1m30sXYZ', '-1', '1e300'])(
+      'ignores an invalid reset value %j', (value) => {
+        const info = parseRateLimitHeaders({ 'x-ratelimit-reset-requests': value });
+        expect(info.resetAt).toBeUndefined();
+      },
+    );
+
+    it.each(['2026-11-18T12:05:00.000Z', String(now / 1000 + 300)])(
+      'keeps parsing the absolute reset time %s', (value) => {
+        const info = parseRateLimitHeaders({ 'x-ratelimit-reset-requests': value });
+        expect(info.resetAt?.getTime()).toBe(now + 300_000);
+      },
+    );
+
+    it('displays the token reset when only the token quota is exhausted', () => {
+      const info = parseRateLimitHeaders({
+        'x-ratelimit-remaining-requests': '42',
+        'x-ratelimit-reset-requests': '1s',
+        'x-ratelimit-remaining-tokens': '0',
+        'x-ratelimit-reset-tokens': '6m0s',
+      });
+      expect(info.resetAt?.getTime()).toBe(now + 360_000);
+      expect(formatRateLimitInfo(info)).toContain('Resets in: 6m');
+    });
+
+    it.each([
+      ['only requests are exhausted', '0', '42', '1s', '6m0s', 1000],
+      ['only tokens are exhausted', '42', '0', '6m0s', '1s', 1000],
+      ['both are exhausted and tokens reset later', '0', '0', '1s', '6m0s', 360_000],
+      ['both are exhausted and requests reset later', '0', '0', '6m0s', '1s', 360_000],
+      ['both quotas are available', '42', '42', '1s', '6m0s', 1000],
+      ['the requests reset is invalid and both quotas are available', '42', '42', 'invalid', '6m0s', 360_000],
+      ['only the exhausted quota lacks a usable reset', '42', '0', '1s', 'invalid', undefined],
+    ])('selects the reset time when %s', (_case, requests, tokens, requestReset, tokenReset, offset) => {
+      const info = parseRateLimitHeaders({
+        'x-ratelimit-remaining-requests': requests,
+        'x-ratelimit-reset-requests': requestReset,
+        'x-ratelimit-remaining-tokens': tokens,
+        'x-ratelimit-reset-tokens': tokenReset,
+      });
+      expect(info.resetAt?.getTime()).toBe(offset === undefined ? undefined : now + offset);
+    });
   });
 
   it('should return empty info for headers without rate limit data', () => {

@@ -22,7 +22,6 @@ garde-fou sur le graphe de code vide lors de la génération de documentation.
 
 Attendu : Generation complete de la documentation du projet via DeepWiki V2
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/docs-generate/terminal.txt)
 
 ## Invocation prévue
 

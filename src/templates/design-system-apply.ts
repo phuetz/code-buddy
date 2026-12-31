@@ -24,9 +24,9 @@ export interface ApplyDesignSystemResult {
  *    import AFTER the template's own stylesheet so the brand wins the cascade,
  *  - writes the brand's DESIGN.md at the project root (a reference for the
  *    agent and the future AI-generation mode).
- * Returns a result the caller can log; never throws.
+ * Returns a result the caller can log. A caller-supplied destination gate fails closed.
  */
-export function applyDesignSystem(projectDir: string, designSystemId: string): ApplyDesignSystemResult {
+export function applyDesignSystem(projectDir: string, designSystemId: string, validateDestination?: (absolutePath: string) => void): ApplyDesignSystemResult {
   try {
     const id = designSystemId?.trim();
     if (!id) return { applied: false, files: [] };
@@ -38,6 +38,10 @@ export function applyDesignSystem(projectDir: string, designSystemId: string): A
     const srcDir = path.join(projectDir, 'src');
     const hasSrc = safeIsDir(srcDir);
     const cssDir = hasSrc ? srcDir : projectDir;
+    for (const name of ['design-system.css', 'main.tsx', 'main.ts', 'index.tsx', 'index.ts', 'index.css']) {
+      validateDestination?.(path.join(cssDir, name));
+    }
+    validateDestination?.(path.join(projectDir, 'DESIGN.md'));
 
     const tokens = (system.tokensCss ?? '').trim();
     if (tokens) {
@@ -56,6 +60,7 @@ export function applyDesignSystem(projectDir: string, designSystemId: string): A
 
     return { applied: files.length > 0, files };
   } catch (error) {
+    if (validateDestination) throw error;
     return { applied: false, files: [], warning: error instanceof Error ? error.message : String(error) };
   }
 }

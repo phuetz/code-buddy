@@ -3,6 +3,7 @@
  */
 
 import { getOllamaBaseUrl } from '../utils/ollama-url.js';
+import { getCodexProfileAuthPath } from '../providers/codex-auth-file.js';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -330,7 +331,7 @@ function buildProviderStatuses(env: NodeJS.ProcessEnv, homeDir: string): HermesP
   return PROVIDER_DEFINITIONS.map((definition) => {
     const credentialSources = presentEnvKeys(env, definition.credentialEnv);
     if (definition.provider === 'openai') {
-      const codexAuthPath = path.join(homeDir, '.codebuddy', 'codex-auth.json');
+      const codexAuthPath = getCodexProfileAuthPath(env, homeDir);
       if (hasTokenLikeJsonFile(codexAuthPath)) {
         credentialSources.push(path.basename(codexAuthPath));
       }

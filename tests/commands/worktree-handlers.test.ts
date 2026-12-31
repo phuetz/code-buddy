@@ -1,3 +1,4 @@
+import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
 import * as path from 'path';
@@ -5,6 +6,15 @@ import { handleWorktree } from '../../src/commands/handlers/worktree-handlers';
 
 jest.mock('child_process', () => ({
   execFileSync: jest.fn((command: string, args: string[]) => {
+    if (command === 'git') {
+      expect(args.slice(0, GIT_SAFETY_ARGS.length)).toEqual([...GIT_SAFETY_ARGS]);
+      args = args.slice(GIT_SAFETY_ARGS.length);
+    }
+    // Fusion contestés-suite : withGitSafety découvre les pilotes de filtre
+    // (git config --get-regexp ^filter.) ; le statut 1 signifie « aucun pilote ».
+    if (command === 'git' && args[0] === 'config' && args.includes('--get-regexp')) {
+      throw Object.assign(new Error('no filter driver'), { status: 1 });
+    }
     if (command === 'git') {
       if (args[0] === 'rev-parse') {
         throw new Error('fatal: Needed a single revision');
@@ -100,7 +110,13 @@ describe('Worktree Handlers', () => {
     const appelsGit = (): string[][] =>
       ((execFileSync as unknown as jest.Mock).mock.calls as unknown[][])
         .filter((call) => call[0] === 'git')
-        .map((call) => call[1] as string[]);
+        // La découverte des filtres (lecture de config) n'est pas une commande du handler.
+        .filter((call) => !(call[1] as string[]).includes('--get-regexp'))
+        .map((call) => {
+          const args = call[1] as string[];
+          expect(args.slice(0, GIT_SAFETY_ARGS.length)).toEqual([...GIT_SAFETY_ARGS]);
+          return args.slice(GIT_SAFETY_ARGS.length);
+        });
 
     beforeEach(() => {
       jest.clearAllMocks();

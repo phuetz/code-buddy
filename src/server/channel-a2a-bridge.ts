@@ -1,3 +1,4 @@
+import { guardedModelFetch } from '../providers/model-egress.js';
 /**
  * Channel -> A2A bridge.
  *
@@ -134,7 +135,7 @@ export function startChannelA2ABridge(opts: ChannelA2ABridgeOptions): ChannelA2A
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     let resp: Response;
     try {
-      resp = await fetchFn(tasksUrl, {
+      resp = await guardedModelFetch(fetchFn)(tasksUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

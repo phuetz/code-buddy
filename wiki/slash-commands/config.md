@@ -24,7 +24,6 @@ validation des fichiers de configuration et des variables d'environnement.
 
 Attendu : Rapport de validation des fichiers de configuration et variables d'environnement
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/config/terminal.txt)
 
 ## Invocation prévue
 

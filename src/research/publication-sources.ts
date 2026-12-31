@@ -1,3 +1,4 @@
+import { modelFetch } from '../providers/model-egress.js';
 /**
  * Scientific publication sources for `buddy research ingest` — open, $0, no API key.
  *
@@ -95,7 +96,7 @@ async function fetchText(url: string): Promise<string | null> {
   // arXiv/Europe PMC can be slow; retry transient failures (timeouts/network) before giving up.
   for (let attempt = 1; attempt <= FETCH_RETRIES; attempt++) {
     try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const res = await modelFetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (!res.ok) {
         logger.warn(`[research] ${host} returned HTTP ${res.status}`);
         return null; // HTTP error → don't retry

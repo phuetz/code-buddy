@@ -1,3 +1,5 @@
+import { checkAutomaticNetwork } from '../providers/model-egress.js';
+import { modelFetch } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import { existsSync } from 'fs';
 import { resolve } from 'path';
@@ -34,8 +36,8 @@ export async function fetchOllamaStatus(baseUrl?: string): Promise<OllamaStatus>
 
   try {
     const [versionResponse, tagsResponse] = await Promise.all([
-      fetch(`${apiBase}/version`, { signal: AbortSignal.timeout(5000) }),
-      fetch(`${apiBase}/tags`, { signal: AbortSignal.timeout(5000) }),
+      modelFetch(`${apiBase}/version`, { signal: AbortSignal.timeout(5000) }),
+      modelFetch(`${apiBase}/tags`, { signal: AbortSignal.timeout(5000) }),
     ]);
 
     const versionJson = (await versionResponse.json()) as { version?: unknown };
@@ -116,6 +118,7 @@ export async function runOllamaUpdatePlan(plan: OllamaUpdatePlan): Promise<void>
   }
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
+    checkAutomaticNetwork('Ollama installation');
     const child = spawn(plan.command!, plan.args!, {
       stdio: 'inherit',
       cwd: plan.repoRoot,

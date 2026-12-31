@@ -9,7 +9,7 @@
 import type { TestDef } from './types.js';
 
 // ============================================================================
-// Cat 106: Tool Groups & Policy (groups.ts)
+// Cat 106: Tool Groups & Policy (tool-groups.ts + types.ts + tool-alias-map.ts)
 // ============================================================================
 
 export function cat106ToolGroupsPolicy(): TestDef[] {
@@ -18,11 +18,10 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.1-tool-groups-defined',
       timeout: 5000,
       fn: async () => {
-        const { TOOL_GROUPS } = await import('../../src/security/tool-policy/groups.js');
-        const groups = Object.keys(TOOL_GROUPS);
+        const { ALL_TOOL_GROUPS } = await import('../../src/security/tool-policy/types.js');
         return {
-          pass: groups.length >= 10 && groups.includes('group:all') && groups.includes('group:fs'),
-          metadata: { count: groups.length, groups: groups.slice(0, 10) },
+          pass: ALL_TOOL_GROUPS.length >= 10 && ALL_TOOL_GROUPS.includes('group:fs') && ALL_TOOL_GROUPS.includes('group:safe'),
+          metadata: { count: ALL_TOOL_GROUPS.length, groups: ALL_TOOL_GROUPS.slice(0, 10) },
         };
       },
     },
@@ -30,11 +29,12 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.2-is-tool-group',
       timeout: 5000,
       fn: async () => {
-        const { isToolGroup } = await import('../../src/security/tool-policy/groups.js');
+        const { ALL_TOOL_GROUPS } = await import('../../src/security/tool-policy/types.js');
+        const groupSet = new Set<string>(ALL_TOOL_GROUPS);
         return {
-          pass: isToolGroup('group:fs') === true &&
-                isToolGroup('group:runtime') === true &&
-                isToolGroup('not-a-group') === false,
+          pass: groupSet.has('group:fs') === true &&
+                groupSet.has('group:runtime') === true &&
+                groupSet.has('not-a-group') === false,
         };
       },
     },
@@ -42,11 +42,11 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.3-normalize-tool-name',
       timeout: 5000,
       fn: async () => {
-        const { normalizeToolName } = await import('../../src/security/tool-policy/groups.js');
+        const { toLegacyName } = await import('../../src/tools/registry/tool-aliases.js');
         return {
-          pass: normalizeToolName('Read') === 'read_file' &&
-                normalizeToolName('Bash') === 'bash' &&
-                normalizeToolName('WebFetch') === 'web_fetch',
+          pass: toLegacyName('read_file') === 'view_file' &&
+                toLegacyName('shell_exec') === 'bash' &&
+                toLegacyName('browser_fetch') === 'web_fetch',
         };
       },
     },
@@ -54,10 +54,10 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.4-expand-tool-groups',
       timeout: 5000,
       fn: async () => {
-        const { expandToolGroups } = await import('../../src/security/tool-policy/groups.js');
-        const fsRead = expandToolGroups(['group:fs:read']);
+        const { getToolsInGroup } = await import('../../src/security/tool-policy/tool-groups.js');
+        const fsRead = getToolsInGroup('group:fs:read');
         return {
-          pass: fsRead.length >= 3 && fsRead.includes('read_file'),
+          pass: fsRead.length >= 3 && fsRead.includes('view_file'),
           metadata: { tools: fsRead },
         };
       },
@@ -66,7 +66,7 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.5-get-tools-in-group',
       timeout: 5000,
       fn: async () => {
-        const { getToolsInGroup } = await import('../../src/security/tool-policy/groups.js');
+        const { getToolsInGroup } = await import('../../src/security/tool-policy/tool-groups.js');
         const gitTools = getToolsInGroup('group:git');
         return {
           pass: gitTools.length >= 5 && gitTools.some(t => t.includes('git')),
@@ -78,10 +78,10 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.6-is-tool-in-group',
       timeout: 5000,
       fn: async () => {
-        const { isToolInGroup } = await import('../../src/security/tool-policy/groups.js');
+        const { isToolInGroup } = await import('../../src/security/tool-policy/tool-groups.js');
         return {
           pass: isToolInGroup('bash', 'group:runtime') === true &&
-                isToolInGroup('read_file', 'group:runtime') === false,
+                isToolInGroup('view_file', 'group:runtime') === false,
         };
       },
     },
@@ -89,7 +89,7 @@ export function cat106ToolGroupsPolicy(): TestDef[] {
       name: '106.7-get-tool-groups',
       timeout: 5000,
       fn: async () => {
-        const { getToolGroups } = await import('../../src/security/tool-policy/groups.js');
+        const { getToolGroups } = await import('../../src/security/tool-policy/tool-groups.js');
         const groups = getToolGroups('bash');
         return {
           pass: groups.length >= 1 && groups.some(g => g.includes('runtime')),

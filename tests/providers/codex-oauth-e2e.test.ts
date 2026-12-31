@@ -9,6 +9,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { requestOauthCallback, serializeCodexOauthLoopbackTests } from '../helpers/codex-oauth-loopback.js';
+
+serializeCodexOauthLoopbackTests();
 
 const openMock = vi.hoisted(() => ({
   capturedUrl: null as string | null,
@@ -19,6 +22,10 @@ const openMock = vi.hoisted(() => ({
 }));
 
 vi.mock('open', () => ({ default: openMock.fn }));
+// A simulated graphical terminal; the prerequisite refusal is tested separately.
+vi.mock('../../src/commands/login-prerequisites.js', () => ({
+  canAttemptInteractiveLogin: () => true,
+}));
 
 let tmpHome: string;
 vi.mock('os', async () => {
@@ -28,6 +35,7 @@ vi.mock('os', async () => {
 
 beforeEach(() => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-oauth-e2e-'));
+  vi.stubEnv('CODEBUDDY_HOME', path.join(tmpHome, '.codebuddy'));
   openMock.capturedUrl = null;
   openMock.fn.mockClear();
   vi.resetModules();
@@ -36,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   try { fs.rmSync(tmpHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* ignore */ }
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 async function waitForOpenCalled(timeoutMs = 5000): Promise<string> {
@@ -51,12 +60,11 @@ describe('Codex OAuth — E2E login happy path', () => {
   it('does not persist a delayed token exchange after login is cancelled', async () => {
     const realFetch = globalThis.fetch.bind(globalThis);
     let releaseTokens!: (response: Response) => void;
-    let markExchangeStarted!: () => void;
+    let exchangeStarted = false;
     const delayedTokens = new Promise<Response>((resolve) => { releaseTokens = resolve; });
-    const exchangeStarted = new Promise<void>((resolve) => { markExchangeStarted = resolve; });
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       if (String(input) === 'https://auth.openai.com/oauth/token') {
-        markExchangeStarted();
+        exchangeStarted = true;
         return delayedTokens;
       }
       return realFetch(input, init);
@@ -71,18 +79,25 @@ describe('Codex OAuth — E2E login happy path', () => {
     callback.hostname = '127.0.0.1';
     callback.searchParams.set('code', 'delayed-code');
     callback.searchParams.set('state', authorize.searchParams.get('state')!);
-    const callbackResponse = realFetch(callback, { headers: { Connection: 'close' } });
-    await exchangeStarted;
-    const cancelled = await realFetch(new URL('/cancel', callback), { headers: { Connection: 'close' } });
-    expect(cancelled.status).toBe(200);
-    expect(await outcome).toEqual(expect.objectContaining({ message: 'Login cancelled by another instance' }));
-    releaseTokens(new Response(JSON.stringify({
-      id_token: 'header.e30.sig', access_token: 'late-access', refresh_token: 'late-refresh',
-    }), { status: 200 }));
-    const response = await callbackResponse;
-    expect(response.status).toBe(410);
-    await response.text();
-    expect(fs.readFileSync(getCodexAuthFilePath(), 'utf8')).toBe(original);
+    const cancellation = new URL('/cancel', callback);
+    const secret = `Bearer ${authorize.searchParams.get('state')}`;
+    const callbackResponse = requestOauthCallback(callback);
+    try {
+      await vi.waitFor(() => { expect(exchangeStarted).toBe(true); }, { timeout: 5000 });
+      const cancelled = await requestOauthCallback(cancellation, cancellation.host, '127.0.0.1', secret);
+      expect(cancelled.status).toBe(200);
+      expect(await outcome).toEqual(expect.objectContaining({ message: 'Login cancelled by another instance' }));
+      releaseTokens(new Response(JSON.stringify({
+        id_token: 'header.e30.sig', access_token: 'late-access', refresh_token: 'late-refresh',
+      }), { status: 200 }));
+      expect((await callbackResponse).status).toBe(410);
+      expect(fs.readFileSync(getCodexAuthFilePath(), 'utf8')).toBe(original);
+    } finally {
+      await requestOauthCallback(cancellation, cancellation.host, '127.0.0.1', secret).catch(() => {});
+      releaseTokens(new Response('Test cleanup', { status: 400 }));
+      await callbackResponse.catch(() => {});
+      await outcome;
+    }
   });
 
   it.each([
@@ -98,7 +113,7 @@ describe('Codex OAuth — E2E login happy path', () => {
       const url = typeof input === 'string' ? input : (input as URL | Request).toString();
       if (url === 'https://auth.openai.com/oauth/token') {
         const idTokenPayload = Buffer.from(JSON.stringify({
-          'https://api.openai.com/profile': { email: 'patrice@example.com' },
+          'https://api.openai.com/profile': { email: 'user@example.com' },
           'https://api.openai.com/auth': {
             chatgpt_account_id: 'acct_e2e',
             chatgpt_plan_type: 'plus',
@@ -157,10 +172,10 @@ describe('Codex OAuth — E2E login happy path', () => {
     const cbUrl = new URL(`http://127.0.0.1:${port}/auth/callback`);
     cbUrl.searchParams.set('code', 'auth-code-e2e');
     cbUrl.searchParams.set('state', state);
-    const cb = await realFetch(cbUrl.toString(), { headers: { Connection: 'close' } });
+    const cb = await requestOauthCallback(cbUrl);
     if (storageFails) {
       expect(cb.status).toBe(500);
-      const html = await cb.text();
+      const html = cb.body;
       expect(html).toContain('Could not save ChatGPT credentials');
       expect(html).not.toContain('Authentifié à ChatGPT');
       expect(html).not.toContain('access-tok-e2e');
@@ -171,12 +186,12 @@ describe('Codex OAuth — E2E login happy path', () => {
       return;
     }
     expect(cb.status).toBe(200);
-    const html = await cb.text();
+    const html = cb.body;
     expect(html).toContain('Authentifié à ChatGPT');
 
     // The login promise resolves with parsed claims.
     const auth = await loginPromise;
-    expect(auth.email).toBe('patrice@example.com');
+    expect(auth.email).toBe('user@example.com');
     expect(auth.plan_type).toBe('plus');
     expect(auth.account_id).toBe('acct_e2e');
     expect(auth.access_token).toBe('access-tok-e2e');
@@ -192,7 +207,7 @@ describe('Codex OAuth — E2E login happy path', () => {
 
     // getChatGptAuth() reads back the same data with claims extracted.
     const round = await getChatGptAuth();
-    expect(round?.email).toBe('patrice@example.com');
+    expect(round?.email).toBe('user@example.com');
     expect(round?.access_token).toBe('access-tok-e2e');
 
     // Token endpoint POST captured: grant_type=authorization_code + PKCE.
@@ -204,6 +219,7 @@ describe('Codex OAuth — E2E login happy path', () => {
     expect(body).toContain('grant_type=authorization_code');
     expect(body).toContain('code=auth-code-e2e');
     expect(body).toContain('code_verifier=');
+    expect(new URLSearchParams(body).get('redirect_uri')).toBe(redirectUri);
 
     fetchSpy.mockRestore();
   }, 15000);

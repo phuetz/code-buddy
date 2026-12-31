@@ -70,6 +70,7 @@ vi.mock('../../../src/tools/tool-selector.js', () => ({
 }));
 
 import { ToolSelectionStrategy } from '../../../src/agent/execution/tool-selection-strategy.js';
+import { HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE } from '../../../src/config/headless-local-prompt.js';
 
 describe('ToolSelectionStrategy lite-profile overrides', () => {
   beforeEach(() => {
@@ -77,6 +78,62 @@ describe('ToolSelectionStrategy lite-profile overrides', () => {
     ragMock.getRelevantToolsMock.mockImplementation(async () => makeSelection([]));
     ragMock.getAllCodeBuddyToolsMock.mockReset();
     ragMock.getAllCodeBuddyToolsMock.mockResolvedValue([]);
+  });
+
+  it.each([
+    'Crée preuve.txt contenant ok puis committe preuve.txt',
+    'Commit the requested file',
+    'Fais un commit des modifications',
+    'git status puis git add -- preuve.txt',
+  ])('exposes native git for a commit request even on a small tool budget: %s', async query => {
+    ragMock.getRelevantToolsMock.mockImplementation(async (_query, options) =>
+      makeSelection(options.alwaysInclude ?? []));
+    const strategy = new ToolSelectionStrategy({ enableCaching: false });
+    const result = await strategy.selectToolsForQuery(query, {
+      maxTools: 5, alwaysInclude: ['view_file', 'create_file', 'bash', 'tool_search'],
+    });
+    expect(result.tools.map(tool => tool.function.name)).toContain('git');
+    const restricted = await strategy.selectToolsForQuery(query, {
+      allowedToolNames: ['view_file'],
+    });
+    expect(restricted.tools.map(tool => tool.function.name)).toEqual(['view_file']);
+  });
+
+  it('regression Haiku: native sessions use bounded query selection and retain file tools', async () => {
+    const strategy = new ToolSelectionStrategy();
+    const options = { stableSession: {}, modelName: 'claude-haiku-5-5', maxTools: 8 };
+    ragMock.getAllCodeBuddyToolsMock.mockResolvedValue(
+      Array.from({ length: 227 }, (_, index) => makeTool(`catalogue_${index}`)),
+    );
+    ragMock.getRelevantToolsMock.mockResolvedValue(makeSelection(['tool_search', 'view_file']));
+    const result = await strategy.selectToolsForQuery('3 boîtes de 4 vis et 2 boîtes de 6', options);
+    expect(ragMock.getRelevantToolsMock).toHaveBeenCalled();
+    expect(result.tools.length).toBeLessThanOrEqual(8);
+    strategy.clearCache();
+    const file = await strategy.selectToolsForQuery('Lis stock.csv avec view_file', options);
+    expect(file.tools.map(t => t.function.name)).toContain('view_file');
+  });
+
+  it('native selection is stable within a turn and changes for the next query', async () => {
+    const strategy = new ToolSelectionStrategy();
+    const options = { stableSession: {}, modelName: 'claude-sonnet-5-5' };
+    ragMock.getRelevantToolsMock.mockResolvedValue(makeSelection(['view_file', 'tool_search']));
+    const first = await strategy.selectToolsForQuery('lis README', options);
+    strategy.cacheTools(first.tools, options.modelName);
+    ragMock.getRelevantToolsMock.mockResolvedValue(makeSelection(['search', 'late_mcp']));
+    expect((await strategy.selectToolsForQuery('lis README', options)).tools).toEqual(first.tools);
+    strategy.clearCache();
+    const next = await strategy.selectToolsForQuery('cherche autre chose', options);
+    expect(next.tools.map(t => t.function.name)).toEqual(['late_mcp', 'search']);
+  });
+
+  it('a hard allowlist restricts native query selection', async () => {
+    const strategy = new ToolSelectionStrategy();
+    ragMock.getRelevantToolsMock.mockResolvedValue(makeSelection(['bash', 'view_file']));
+    const result = await strategy.selectToolsForQuery('lecture seule', {
+      stableSession: {}, modelName: 'claude-sonnet-5-5', allowedToolNames: ['view_file'],
+    });
+    expect(result.tools.map(t => t.function.name)).toEqual(['view_file']);
   });
 
   it.each([
@@ -101,18 +158,26 @@ describe('ToolSelectionStrategy lite-profile overrides', () => {
     );
   });
 
-  it('passes the caller-supplied maxTools=5 to RAG when promptProfile=lite', async () => {
+  it('passes the caller-supplied maxTools=5 and compact coding core to RAG when promptProfile=lite', async () => {
     const strategy = new ToolSelectionStrategy({ enableCaching: false });
     await strategy.selectToolsForQuery('hello world', {
       maxTools: 5,
-      alwaysInclude: ['view_file', 'bash', 'search'],
+      alwaysInclude: [...HEADLESS_LOCAL_COMPACT_ALWAYS_INCLUDE],
     });
 
     expect(ragMock.getRelevantToolsMock).toHaveBeenCalledTimes(1);
     const callArgs = ragMock.getRelevantToolsMock.mock.calls[0]!;
     expect(callArgs[1]).toMatchObject({
       maxTools: 5,
-      alwaysInclude: ['view_file', 'bash', 'search', 'restore_context'],
+      alwaysInclude: [
+        'view_file',
+        'bash',
+        'search',
+        'tool_search',
+        'create_file',
+        'str_replace_editor',
+        'restore_context',
+      ],
     });
   });
 

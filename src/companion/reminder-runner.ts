@@ -1,3 +1,4 @@
+import { renderOutput } from '../conversation/output-presentation.js';
 /**
  * Reminder runner — the cadence that fires due reminders, announces them (voice + Telegram),
  * opens the bounded ack window, gently re-nags, and escalates a missed dose to Telegram.
@@ -132,7 +133,8 @@ async function announceChannels(
  * controlled clock + injected delivery. Never-throws.
  */
 export async function runReminderTick(now: Date, deps: ReminderRunnerDeps = {}): Promise<void> {
-  const say = deps.say ?? defaultSay;
+  const deliverVoice = deps.say ?? defaultSay;
+  const say = (text: string) => deliverVoice(renderOutput(text, 'spoken', { now }));
   const notify = deps.notify ?? defaultNotify;
   const window = deps.windowMs ?? ackWindowMs();
   const gap = renagMs(deps);

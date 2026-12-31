@@ -5,6 +5,7 @@
  * Actions: list, pair, remove, snap, screenshot, record, location, run
  */
 
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 import type { ToolResult } from '../types/index.js';
 
 // ============================================================================
@@ -31,6 +32,8 @@ export interface DeviceToolInput {
 
 export class DeviceTool {
   async execute(input: DeviceToolInput): Promise<ToolResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return refusal;
     try {
       const { DeviceNodeManager } = await import('../nodes/device-node.js');
       const manager = DeviceNodeManager.getInstance();

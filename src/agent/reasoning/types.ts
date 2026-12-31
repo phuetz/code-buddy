@@ -70,6 +70,8 @@ export interface ExecutionResult {
   output?: string;
   error?: string;
   exitCode?: number;
+  /** True when the code was never run (execution disabled or no executor): neutral, neither success nor failure. */
+  skipped?: boolean;
 }
 
 /**

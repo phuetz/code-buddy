@@ -14,7 +14,7 @@ export function resolveInside(root: string, rel: string): string | null {
   if (!root || root.includes('\0') || rel.includes('\0')) return null;
   const resolved = path.resolve(root, rel);
   const relative = path.relative(path.resolve(root), resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
   return resolved;
 }
 

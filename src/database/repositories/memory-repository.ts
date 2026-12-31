@@ -215,6 +215,11 @@ export class MemoryRepository {
   /**
    * Delete memory
    */
+  /** Delete every memory row. */
+  deleteAll(): number {
+    return this.db.prepare('DELETE FROM memories').run().changes;
+  }
+
   delete(id: string): boolean {
     const stmt = this.db.prepare('DELETE FROM memories WHERE id = ?');
     const result = stmt.run(id);

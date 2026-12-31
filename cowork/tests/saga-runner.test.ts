@@ -10,8 +10,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 // Hoist shared test state so the vi.mock factory can reference it.
-const state = vi.hoisted(() => {
-  type SagaStep = {
+type SagaStep = {
     peerId: string;
     model: string;
     provider?: string;
@@ -54,6 +53,9 @@ const state = vi.hoisted(() => {
     result?: string;
     error?: string;
   };
+
+const state = vi.hoisted(() => {
+
   type Saga = {
     id: string;
     goal: string;
@@ -283,9 +285,7 @@ function makeFleetBridgeMock(
       return handler(params as Record<string, unknown>);
     }),
     listPeers: vi.fn(() => opts.peers ?? []),
-  } as unknown as Parameters<typeof SagaRunner>[0] extends never
-    ? never
-    : ConstructorParameters<typeof SagaRunner>[0];
+  } as unknown as ConstructorParameters<typeof SagaRunner>[0];
 }
 
 function waitFor(predicate: () => boolean, timeoutMs = 2_000): Promise<void> {

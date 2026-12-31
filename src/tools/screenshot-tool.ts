@@ -1,5 +1,6 @@
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
+import { resolveSessionPath, sessionOutputPath, resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 import { spawn, execSync, exec } from 'child_process';
 import { promisify } from 'util';
 import { ToolResult, getErrorMessage } from '../types/index.js';
@@ -55,7 +56,9 @@ export function setScreenshotSensor(sensor: ScreenshotSensor | null): void {
  * Works on Linux (with scrot/gnome-screenshot), macOS (screencapture), and Windows (PowerShell)
  */
 export class ScreenshotTool {
-  private readonly defaultOutputDir = path.join(process.cwd(), '.codebuddy', 'screenshots');
+  private get defaultOutputDir(): string {
+    return resolveWorkspaceOutputPath('.codebuddy', 'screenshots');
+  }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -66,7 +69,11 @@ export class ScreenshotTool {
       const format = options.format || 'png';
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
       const filename = `screenshot_${timestamp}.${format}`;
-      const outputPath = options.outputPath || path.join(this.defaultOutputDir, filename);
+      const outputPath = options.outputPath ? sessionOutputPath(options.outputPath) : path.join(this.defaultOutputDir, filename);
+      const checked = validateWorkspacePath(path.resolve(outputPath), 'screenshot', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Screenshot refused: ${checked.error ?? 'invalid output path'}` };
+      }
       await this.vfs.ensureDir(path.dirname(outputPath));
 
       const platform = process.platform;
@@ -592,7 +599,7 @@ Write-Output 'ok'
    */
   async toBase64(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'screenshot');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {

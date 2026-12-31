@@ -12,11 +12,11 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { resolveBashExecutable } from '../../src/tools/interactive-bash.js';
+import { bashExecutable } from '../setup/platform-fixtures.js';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT = fileURLToPath(new URL('../../scripts/balayage-installation.sh', import.meta.url)).replaceAll('\\', '/');
-const BASH = resolveBashExecutable();
+const BASH = bashExecutable();
 
 let dir: string;
 

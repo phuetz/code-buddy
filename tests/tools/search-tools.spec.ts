@@ -6,6 +6,7 @@ import { UnifiedSearchTool, FindSymbolsTool, FindReferencesTool, FindDefinitionT
 import { FileSearchTool } from '../../src/tools/file-search-tool.js';
 import { DiffFilesTool } from '../../src/tools/diff-files-tool.js';
 import { WorkspaceSearchTool } from '../../src/tools/workspace-tools.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 
 describe('Search Tools Real Output Test', () => {
   let tmpDir: string;
@@ -69,7 +70,7 @@ This is a test file for text search.
 It contains some special_words_to_find.
 Line three is here.
 `;
-    await fs.writeFile(path.join(projectDir, 'text.txt'), code4);
+    await fs.writeFile(path.join(projectDir, 'text.md'), code4);
 
     const code5 = `
 // Random text file modified
@@ -78,10 +79,10 @@ It contains some special_words_to_find.
 Line 3 is modified.
 Line 4 is added.
 `;
-    await fs.writeFile(path.join(projectDir, 'text-modified.txt'), code5);
+    await fs.writeFile(path.join(projectDir, 'text-modified.md'), code5);
 
-    // Create a .git directory to mock a git repository/workspace
-    await fs.mkdir(path.join(projectDir, '.git'));
+    // Keep parent repository ignore rules out of this independent project.
+    initializeGitFixture(projectDir);
 
     process.chdir(projectDir);
   });
@@ -101,9 +102,9 @@ Line 4 is added.
     const tool = new UnifiedSearchTool();
     const result = await tool.execute({ query: 'special_words_to_find', search_type: 'text' }, { cwd: projectDir });
     expect(result.success).toBe(true);
-    // Explicitly check exact hits including line numbers and filename
-    expect(String(result.output)).toContain('text.txt (1 matches)');
-    expect(String(result.output)).toContain('text-modified.txt (1 matches)');
+    // Exact hits: file:line: excerpt
+    expect(String(result.output)).toMatch(/text\.md:\d+: .*special_words_to_find/);
+    expect(String(result.output)).toMatch(/text-modified\.md:\d+: /);
     console.log('[search]', result.output);
   });
 
@@ -143,7 +144,7 @@ Line 4 is added.
     const result = await tool.execute({ patterns: ['special_words_to_find', 'alice'], operator: 'OR' }, { cwd: projectDir });
     expect(result.success).toBe(true);
     // Exact file and line hits
-    expect(String(result.output)).toContain('text.txt (1 matches)');
+    expect(String(result.output)).toContain('text.md (1 matches)');
     expect(String(result.output)).toContain('app.ts (1 matches)');
   });
 
@@ -155,13 +156,13 @@ Line 4 is added.
     expect(String(result.output)).toContain('match(es)');
     const matches = (result.data as any).matches as any[];
     const lines = matches.map(m => path.basename(m.file) + ':' + m.line);
-    expect(lines).toContain('text.txt:4');
-    expect(lines).toContain('text-modified.txt:4');
+    expect(lines).toContain('text.md:4');
+    expect(lines).toContain('text-modified.md:4');
   });
 
   it('DiffFilesTool works', async () => {
     const tool = new DiffFilesTool();
-    const result = await tool.execute({ root: projectDir, left: 'text.txt', right: 'text-modified.txt' });
+    const result = await tool.execute({ root: projectDir, left: 'text.md', right: 'text-modified.md' });
     expect(result.success).toBe(true);
     // Assert actual diff lines
     expect(String(result.output)).toContain('-Line three is here.');

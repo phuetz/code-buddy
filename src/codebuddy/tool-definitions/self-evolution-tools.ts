@@ -12,7 +12,7 @@ export const SELF_EVOLUTION_TOOL: CodeBuddyTool = {
       properties: {
         since: {
           type: 'string',
-          description: 'Optional inclusive start date in YYYY-MM-DD format.',
+          description: 'Optional inclusive start date in YYYY-MM-DD format. Excludes undated notes.',
           maxLength: 10,
         },
         subject: {

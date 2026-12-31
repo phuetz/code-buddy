@@ -201,17 +201,18 @@ describe('handleSwitch — /switch command', () => {
     expect(mockProvider.setSwitchedModel).toHaveBeenCalledWith(null);
   });
 
-  it('should resolve prefix matches', async () => {
+  // A name the user types is never replaced by a listed one that starts the same way.
+  it('should not replace a name by the only listed model it starts', async () => {
     const result = await handleSwitch(['gem']);
-    expect(result.handled).toBe(true);
-    expect(result.entry?.content).toContain('Model switched to: gemini-2.5');
+    expect(mockProvider.setSwitchedModel).toHaveBeenCalledWith('gem');
+    expect(result.entry?.content).toContain('Model switched to: gem\n');
   });
 
-  it('should report ambiguous prefix matches', async () => {
-    // 'g' matches grok-code-fast, gpt-5, gemini-2.5
+  it('should not refuse a name that starts several listed models', async () => {
     const result = await handleSwitch(['g']);
-    expect(result.handled).toBe(true);
-    expect(result.entry?.content).toContain('Ambiguous');
+    expect(result.failed).toBeUndefined();
+    expect(mockProvider.setSwitchedModel).toHaveBeenCalledWith('g');
+    expect(result.entry?.content).not.toContain('Ambiguous');
   });
 
   it('should allow unknown models with a warning', async () => {

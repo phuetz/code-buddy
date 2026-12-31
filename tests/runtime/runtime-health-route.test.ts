@@ -7,6 +7,7 @@ vi.mock('../../src/database/database-manager.js', () => ({
 }));
 vi.mock('../../src/runtime/runtime-status.js', () => ({
   getServerRuntimeStatus: () => ({
+    package: { name: '@phuetz/code-buddy', version: '8.1.0', layout: 'installed-package' },
     execution: { version: '8.1.0', revision: 'a'.repeat(40), verified: true },
     lastEffectiveCall: { provider: 'openrouter', model: 'served-model', observedAt: '2026-09-26T00:00:00.000Z' },
     services: [{ name: 'server (this process)', state: 'active', version: '8.1.0' }],

@@ -10,9 +10,10 @@ import { ensureFrontmatter, LiveSkillMutator, type SkillMutatorPort } from '../.
 import { StaticSkillProposer } from '../../../src/agent/self-improvement/skill-proposer.js';
 import type { SkillBenchmarkScenario, SkillProposal, SkillSpec } from '../../../src/agent/self-improvement/skill-types.js';
 import { resetSkillRegistry } from '../../../src/skills/registry.js';
-import { removeTestDir } from '../../helpers/tmp.js';
+import { makeTmpDir, removeTestDir } from '../../helpers/tmp.js';
 
-const QA_HOME = path.join(process.cwd(), '_qa', 'home');
+// Racine unique par test (beforeEach), supprimée en afterEach : plus de parent fixe dans _qa/.
+let QA_HOME = '';
 const PASS_BEHAVIOR = {
   accepted: true,
   wins: 1,
@@ -66,7 +67,7 @@ describe('skill apply journal + idempotent archive', () => {
   let workDir: string;
 
   beforeEach(() => {
-    fs.mkdirSync(QA_HOME, { recursive: true });
+    QA_HOME = makeTmpDir('skill-apply-home-');
     previousHome = process.env.HOME;
     workDir = fs.mkdtempSync(path.join(QA_HOME, 'skill-apply-'));
     process.env.HOME = workDir;
@@ -77,7 +78,7 @@ describe('skill apply journal + idempotent archive', () => {
     if (previousHome === undefined) delete process.env.HOME;
     else process.env.HOME = previousHome;
     resetSkillRegistry();
-    fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    removeTestDir(QA_HOME);
   });
 
   function fixture(label: string) {
@@ -533,6 +534,14 @@ describe('skill apply journal + idempotent archive', () => {
 });
 
 describe('SkillApplyJournal occupancy', () => {
+  beforeEach(() => {
+    QA_HOME = makeTmpDir('skill-journal-home-');
+  });
+
+  afterEach(() => {
+    removeTestDir(QA_HOME);
+  });
+
   it('fails closed on an unreadable journal path and preserves the occupying bytes', () => {
     fs.mkdirSync(QA_HOME, { recursive: true });
     const dir = fs.mkdtempSync(path.join(QA_HOME, 'journal-occ-'));

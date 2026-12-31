@@ -7,6 +7,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 import { execFileSync } from 'child_process';
+import { withoutParentGit } from '../helpers/git-fixture.js';
 
 import {
   changedFilesBetween,
@@ -64,7 +65,7 @@ describe('changedFilesBetween', () => {
 describe('gitStatusSnapshot + structuralCheck (real fs/git)', () => {
   it('returns null outside a git repo (fail-open)', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sg-nogit-'));
-    expect(await gitStatusSnapshot(dir)).toBeNull();
+    expect(await withoutParentGit(dir, () => gitStatusSnapshot(dir))).toBeNull();
   });
 
   it('detects a defective file created between two snapshots', async () => {

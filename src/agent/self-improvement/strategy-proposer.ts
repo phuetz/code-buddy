@@ -69,7 +69,39 @@ const OPERATORS: Record<string, Operator> = {
   },
 };
 
-function addDirective(current: readonly string[], directive: string): string[] {
+/** Read-only view of one operator, for the framed proposers (`strategy-framed.ts`). */
+export interface StrategyOperatorView {
+  /** Failure key the operator answers. */
+  key: string;
+  name: string;
+  rationale: string;
+  applies(parent: StrategySpec): boolean;
+  mutate(parent: StrategySpec): Partial<Pick<StrategySpec, 'limits' | 'verification' | 'directives' | 'reasoning'>>;
+}
+
+/** The operator that answers `failureKey`, or null. Same table the heuristic proposer uses. */
+export function strategyOperatorFor(failureKey: string): StrategyOperatorView | null {
+  const op = Object.prototype.hasOwnProperty.call(OPERATORS, failureKey) ? OPERATORS[failureKey] : undefined;
+  return op ? { key: failureKey, ...op } : null;
+}
+
+/**
+ * EVERY failure key the facts show, with its runs — most frequent first (ties keep
+ * first-seen order). `dominantFailure` keeps only the head of this list.
+ */
+export function failureCounts(experiences: Experience[]): Array<{ key: string; count: number; ids: string[] }> {
+  const counts = new Map<string, string[]>();
+  for (const exp of experiences) {
+    const f = parseRunFacts(exp).failure;
+    if (!f || !(f in OPERATORS)) continue;
+    counts.set(f, [...(counts.get(f) ?? []), exp.id]);
+  }
+  return [...counts]
+    .map(([key, ids]) => ({ key, count: ids.length, ids }))
+    .sort((a, b) => b.count - a.count);
+}
+
+export function addDirective(current: readonly string[], directive: string): string[] {
   if (current.includes(directive)) return [...current];
   return [...current, directive].slice(-STRATEGY_LIMITS.maxDirectives);
 }

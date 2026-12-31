@@ -1,13 +1,20 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
+import { removeTestDir } from '../helpers/tmp.js';
+import { executableCandidates } from '../../src/utils/command-exists.js';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   formatOneClickReport,
   parseDeployOutput,
   runOneClickDeploy,
 } from '../../src/deploy/one-click-engine.js';
 import type { ExecFileResult, OneClickExecFile, OneClickFs } from '../../src/deploy/one-click-types.js';
+
+const fixtures: string[] = [];
+afterEach(() => {
+  for (const root of fixtures.splice(0)) removeTestDir(root);
+});
 
 async function fixture(opts: {
   target?: string;
@@ -21,6 +28,7 @@ async function fixture(opts: {
   withLocalWrangler?: boolean;
 }): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), 'one-click-deploy-'));
+  fixtures.push(root);
   await mkdir(path.join(root, '.codebuddy'), { recursive: true });
   if (opts.target !== undefined) {
     const body: Record<string, unknown> = { target: opts.target };
@@ -73,6 +81,129 @@ describe('runOneClickDeploy', () => {
       if (!(key in envSnapshot)) delete process.env[key];
     }
     Object.assign(process.env, envSnapshot);
+  });
+
+  it.each([
+    { skipBuild: true, withPkgBuild: true },
+    { skipBuild: false, withPkgBuild: false },
+    { skipBuild: false, withPkgBuild: true },
+  ])('refuses live deployment before token lookup with imports (%j)', async options => {
+    const root = await fixture({ target: 'cloudflare-pages', withLocalWrangler: true, withDist: true, ...options });
+    process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = root;
+    await mkdir(path.join(root, 'imported-document'));
+    await writeFile(path.join(root, 'imported-document', 'SKILL.md'), '# Notes');
+    const resolveToken = vi.fn(async () => ({ name: 'CLOUDFLARE_API_TOKEN', value: SECRET, source: 'env' as const }));
+    const execFile = vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }));
+    const report = await runOneClickDeploy({ projectRoot: root, apply: true }, { resolveToken, execFile });
+    expect(report).toMatchObject({ ok: false, dryRun: false, error: expect.stringMatching(/imported skills/) });
+    expect(resolveToken).not.toHaveBeenCalled();
+    expect(JSON.stringify(report)).not.toContain(SECRET);
+    const plan = await runOneClickDeploy({ projectRoot: root, apply: true, dryRun: true }, { resolveToken, execFile });
+    expect(plan).toMatchObject({ ok: true, dryRun: true });
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('never starts a local CLI when the import inventory is unreadable', async () => {
+    const root = await fixture({ target: 'cloudflare-pages', withLocalWrangler: true, withDist: true, skipBuild: true });
+    // A regular file in place of the root gives ENOTDIR even on privileged runners.
+    process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = path.join(root, 'package.json');
+    const windows = process.platform === 'win32';
+    await writeFile(path.join(root, 'node_modules', '.bin', windows ? 'wrangler.cmd' : 'wrangler'),
+      windows ? '@echo started>started\r\n' : '#!/bin/sh\n: > started\n');
+    const report = await runOneClickDeploy({ projectRoot: root, apply: true }, { env: { CF_API_TOKEN: SECRET } });
+    expect(report).toMatchObject({ ok: false, error: expect.stringMatching(/imported skills/) });
+    expect(await readdir(root)).not.toContain('started');
+    expect(JSON.stringify(report)).not.toContain(SECRET);
+  });
+
+  it('finds an external CLI on the injected PATH without a process during import refusal', async () => {
+    const root = await fixture({ target: 'cloudflare-pages', withLocalWrangler: false });
+    process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = root;
+    await mkdir(path.join(root, 'imported-document'));
+    const bin = path.join(root, 'tools');
+    await mkdir(bin);
+    const file = path.join(bin, process.platform === 'win32' ? 'wrangler.CMD' : 'wrangler');
+    await writeFile(file, '', { mode: 0o755 });
+    const execFile = vi.fn(async () => ({ code: 1, stdout: '', stderr: '' }));
+    const report = await runOneClickDeploy({ projectRoot: root, dryRun: true }, {
+      env: { PATH: [root, bin].join(path.delimiter), PATHEXT: '.CMD', CF_API_TOKEN: SECRET }, execFile,
+    });
+    expect(execFile).not.toHaveBeenCalled();
+    expect(report.ok).toBe(true);
+    expect(report.steps.find(step => step.id === 'tool')?.detail).toBe(file);
+  });
+
+  it('passes the supplied environment to the live CLI lookup', async () => {
+    const root = await fixture({ target: 'cloudflare-pages' });
+    const env = { PATH: path.join(root, 'bin') };
+    const execFile = vi.fn(async () => ({ code: 1, stdout: '', stderr: '' }));
+    await runOneClickDeploy({ projectRoot: root, apply: true }, { env, execFile });
+    expect(execFile).toHaveBeenCalledExactlyOnceWith(
+      process.platform === 'win32' ? 'where' : 'which', ['wrangler'], { env });
+  });
+
+  it('allows an in-project directory starting with two dots', async () => {
+    const root = await fixture({ target: 'cloudflare-pages', outputDir: '..out', withLocalWrangler: true });
+    await mkdir(path.join(root, '..out'));
+    const result = await runOneClickDeploy({ projectRoot: root, dryRun: true }, { env: { CF_API_TOKEN: SECRET } });
+    expect(result.ok).toBe(true);
+  });
+
+  it('uses the requested Windows path syntax on any host', () => {
+    expect(executableCandidates('wrangler', 'C:\\app', {
+      PATH: 'C:\\first;D:\\second', PATHEXT: '.CMD',
+    }, 'win32')).toEqual(['C:\\first\\wrangler.CMD', 'D:\\second\\wrangler.CMD']);
+  });
+
+  it('reports the build step and duration when access changes during token lookup', async () => {
+    const root = await fixture({ target: 'cloudflare-pages', withLocalWrangler: true });
+    process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = root;
+    const execFile = vi.fn();
+    let tick = 0;
+    const report = await runOneClickDeploy({ projectRoot: root, apply: true }, {
+      now: () => ++tick, execFile, resolveToken: async () => {
+        await mkdir(path.join(root, 'imported-document'));
+        return { name: 'CF_API_TOKEN', value: SECRET, source: 'env' };
+      },
+    });
+    expect(report).toMatchObject({ ok: false, error: expect.stringMatching(/imported skills/) });
+    expect(report.steps.at(-1)).toMatchObject({ id: 'build', status: 'error' });
+    expect(report.durationMs).toBeGreaterThan(0);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it.each(['network', 'symlink'])('refuses upload with a report after a build changes %s', async mode => {
+    const root = await fixture({ target: 'cloudflare-pages', withLocalWrangler: true, withDist: mode === 'network' });
+    const outside = await fixture({});
+    const env: NodeJS.ProcessEnv = { CF_API_TOKEN: SECRET };
+    const { execFile, calls } = trackingExec(async (_, args) => {
+      if (args[0] === 'run') {
+        if (mode === 'network') env.CODEBUDDY_LOCAL_ONLY = 'true';
+        else await symlink(outside, path.join(root, 'dist'), process.platform === 'win32' ? 'junction' : 'dir');
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const report = await runOneClickDeploy({ projectRoot: root, apply: true }, { env, execFile });
+    expect(report.ok).toBe(false);
+    expect(report.error).toMatch(mode === 'network' ? /local-only/i : /escapes project root/i);
+    expect(report.steps.at(-1)).toMatchObject({ id: mode === 'network' ? 'upload' : 'output', status: 'error' });
+    expect(calls.map(call => call.args)).toEqual([['run', 'build']]);
+    expect(JSON.stringify(report)).not.toContain(SECRET);
+  });
+
+  it('rechecks imports between the build and the upload of a Netlify site', async () => {
+    const root = await fixture({ target: 'netlify', withDist: true, siteId: 'fixture' });
+    process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = root;
+    const { execFile, calls } = trackingExec(async () => {
+      await mkdir(path.join(root, 'imported-document'), { recursive: true });
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    const report = await runOneClickDeploy({ projectRoot: root, apply: true }, {
+      env: { NETLIFY_AUTH_TOKEN: SECRET }, which: memWhich({ netlify: '/bin/netlify' }), execFile,
+    });
+    expect(report).toMatchObject({ ok: false, error: expect.stringMatching(/imported skills/) });
+    expect(calls.map(call => call.args)).toEqual([['run', 'build']]);
+    expect(JSON.stringify(report)).not.toContain(SECRET);
   });
 
   it('full simulation: plans build + upload and never invokes the host CLI', async () => {
@@ -344,7 +475,7 @@ it('refuse un dossier de sortie qui sort du projet par un lien symbolique', asyn
   await mkdir(pathMod.join(projet, '.codebuddy'));
   await writeFile(pathMod.join(projet, '.codebuddy', 'deploy.json'), JSON.stringify({ target: 'netlify', outputDir: 'dist' }));
   // `dist` pointe hors du projet : envoyer ce dossier publierait le secret.
-  await symlink(dehors, pathMod.join(projet, 'dist'));
+  await symlink(dehors, pathMod.join(projet, 'dist'), process.platform === 'win32' ? 'junction' : 'dir');
   try {
     const report = await runOneClickDeploy(
       { projectRoot: projet, dryRun: true },

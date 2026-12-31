@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { checkRequestAddress } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import os from 'os';
@@ -83,6 +85,7 @@ export class WebScrapeTool {
   async execute(input: WebScrapeInput): Promise<ToolResult> {
     try {
       const normalized = normalizeInput(input, this.runtime.env ?? process.env);
+      checkRequestAddress(normalized.url);
       const check = await (this.runtime.checkUrl ?? assertSafeUrl)(normalized.url);
       if (!check.safe) {
         return {
@@ -227,6 +230,7 @@ function spawnWithTimeout(
   spawnProcess: typeof spawn,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    assertHostLaunch();
     const child = spawnProcess(command, args, {
       cwd,
       env,

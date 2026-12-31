@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "featureId": "cli-auth-profile",
+  "kind": "field",
+  "result": "passed",
+  "date": "2026-12-08T02:22:20.113554+00:00",
+  "revision": "e67126dfbf2c3f8355330dd76b34ae94416229dd",
+  "artifact": "LIVRABLES/traces/07-attestation-entree.txt",
+  "sourceDigest": "bf74fc58e211b92232dec78c707481fd2573e4c29b37b7778d3c5c272edc1f21",
+  "summary": "Prévol : le scénario n’a pas pu être exécuté. « aucun profil ».",
+  "lane": "cli-headless",
+  "prerequisites": "Linux x64, Node 24, données synthétiques",
+  "artifactSha256": "7797c0fc37421d5cb9d8159916f8fa3e3380bf001a6f84d71b0996e8bc7bff8b",
+  "observed": [
+    "aucun profil"
+  ]
+}

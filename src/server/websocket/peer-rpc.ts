@@ -21,7 +21,9 @@
  *   on the OTHER end. Server processes synchronously and responds.
  */
 
+import { randomBytes } from 'node:crypto';
 import os from 'os';
+import { peerCallContext } from '../../fleet/peer-call-context.js';
 import {
   FLEET_DISPATCH_PROFILES,
   isFleetDispatchProfile,
@@ -29,6 +31,13 @@ import {
 } from '../../fleet/dispatch-profile.js';
 import type { PeerChatProviderId } from '../../fleet/peer-chat-client-factory.js';
 import { isFleetSaturated } from '../../fleet/fleet-load.js';
+
+/** Prefix of a server-assigned peer.dispatch run id. Client ids are ignored. */
+export const DISPATCH_RUN_ID_PREFIX = 'disp_';
+
+export function createDispatchRunId(): string {
+  return `${DISPATCH_RUN_ID_PREFIX}${randomBytes(16).toString('hex')}`;
+}
 import { logger } from '../../utils/logger.js';
 import {
   _clearPeerMethodsForTests,
@@ -208,8 +217,7 @@ function registerBuiltInMethods(): void {
   // method is a thin async wrapper so the caller doesn't block waiting
   // for the LLM response.
   registerPeerMethod('peer.dispatch', async (params, ctx) => {
-    const { id, prompt, model, provider, traceId, parentRunId, dispatchProfile } = (params ?? {}) as {
-      id?: string;
+    const { prompt, model, provider, traceId, parentRunId, dispatchProfile } = (params ?? {}) as {
       prompt?: string;
       model?: string;
       provider?: unknown;
@@ -230,10 +238,7 @@ function registerBuiltInMethods(): void {
       (error as Error & { code: 'SATURATED' }).code = 'SATURATED';
       throw error;
     }
-    const dispatchId =
-      typeof id === 'string' && id.length > 0
-        ? id
-        : `disp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const dispatchId = createDispatchRunId();
     const resolvedDispatchProfile = normalizeDispatchProfile(dispatchProfile);
     const resolvedTraceId = typeof traceId === 'string' && traceId.length > 0
       ? traceId
@@ -260,6 +265,7 @@ function registerBuiltInMethods(): void {
       dispatchProfile: resolvedDispatchProfile,
       traceId: resolvedTraceId,
       parentRunId,
+      ownerConnectionId: ctx.connectionId,
     });
     const state = getDispatchState(dispatchId);
     return {
@@ -279,14 +285,14 @@ function registerBuiltInMethods(): void {
   // The remote peer streams via the existing fleet WS event channel,
   // but a poll-based fallback keeps things simple when the dispatcher
   // hasn't subscribed to those events yet.
-  registerPeerMethod('peer.dispatchStatus', async (params) => {
+  registerPeerMethod('peer.dispatchStatus', async (params, ctx) => {
     const runId = (params ?? {}).runId;
     if (typeof runId !== 'string' || runId.length === 0) {
       throw new Error('peer.dispatchStatus: missing string runId');
     }
     const { getDispatchState } = await import('../../fleet/peer-chat-bridge.js');
     const state = getDispatchState(runId);
-    if (!state) {
+    if (!state || state.ownerConnectionId !== ctx.connectionId) {
       return { found: false };
     }
     return {
@@ -323,10 +329,8 @@ registerBuiltInMethods();
  * frame. Never throws — all error paths produce a structured error
  * response. The caller (handler.ts) just sends what we return.
  *
- * Phase (d).14 — the `ctx.traceId/depth` passed by handler.ts is
- * ignored here; this dispatcher derives them from the FRAME (so the
- * chain is end-to-end propagated). The ctx that lands in the user
- * handler carries the resolved values.
+ * The trusted parent context sets the minimum depth. A frame may only raise
+ * it, never reset it. Each dispatched handler consumes one server-side hop.
  */
 export async function dispatchPeerRequest(
   frame: PeerRequestFrame,
@@ -348,12 +352,13 @@ export async function dispatchPeerRequest(
     };
   }
 
-  // Phase (d).14 — resolve trace + depth from the frame, defaulting to
-  // a fresh top-level chain. Reject if depth is past the cap.
-  const traceId = frame.traceId && typeof frame.traceId === 'string' ? frame.traceId : newTraceId();
-  const depth = typeof frame.depth === 'number' && Number.isFinite(frame.depth) && frame.depth >= 0
-    ? Math.floor(frame.depth)
-    : 0;
+  const traceId = (typeof frame.traceId === 'string' && frame.traceId) || ctx.traceId || newTraceId();
+  if (!Number.isSafeInteger(ctx.depth) || ctx.depth < 0 || (frame.depth !== undefined && (
+    !Number.isSafeInteger(frame.depth) || frame.depth < ctx.depth
+  ))) {
+    return { id: frame.id, ok: false, error: { code: 'INVALID_DEPTH', message: 'peer depth must not reset the parent context' } };
+  }
+  const depth = Math.max(ctx.depth + 1, frame.depth ?? 0);
   const maxDepth = getMaxDepth();
   if (depth > maxDepth) {
     return {
@@ -384,7 +389,7 @@ export async function dispatchPeerRequest(
   };
   if (ctx.emitChunk) callCtx.emitChunk = ctx.emitChunk;
   try {
-    const payload = await handler(frame.params ?? {}, callCtx);
+    const payload = await peerCallContext.run(callCtx, () => handler(frame.params ?? {}, callCtx));
     return { id: frame.id, ok: true, payload };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

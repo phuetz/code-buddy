@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'child_process';
+import { execFile, spawn, spawnSync } from 'child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
@@ -11,6 +11,20 @@ const LOWMEM_UNIT = resolve('tests/gpu-worker/longcat-lowmem-unit.py');
 const SETUP = resolve('scripts/gpu-runners/setup-longcat-env.sh');
 const GPU_NODE_START = resolve('scripts/gpu-runners/start-gpuNode-worker.ps1');
 const created: string[] = [];
+
+function findPython(): string | null {
+  for (const candidate of ['python3', 'python']) {
+    const probe = spawnSync(candidate, ['-c', 'pass'], {
+      stdio: 'ignore',
+      timeout: 5_000,
+      windowsHide: true,
+    });
+    if (!probe.error && probe.status === 0) return candidate;
+  }
+  return null;
+}
+
+const PYTHON = findPython();
 
 async function git(...args: string[]): Promise<string> {
   return (await execFileAsync('git', args)).stdout.trim();
@@ -38,7 +52,7 @@ async function verifySource(root: string, head: string): Promise<void> {
     'module.UPSTREAM_COMMIT = sys.argv[3]',
     'module.verify_upstream(pathlib.Path(sys.argv[2]))',
   ].join('\n');
-  await execFileAsync('python3', ['-c', code, RUNNER, root, head]);
+  await execFileAsync(PYTHON!, ['-c', code, RUNNER, root, head]);
 }
 
 afterEach(async () => {
@@ -46,8 +60,9 @@ afterEach(async () => {
 });
 
 describe('LongCat GPU runner hardening', () => {
-  it('runs dependency-free checkpoint and layerwise INT8 unit tests', async () => {
-    const { stderr } = await execFileAsync('python3', [LOWMEM_UNIT]);
+  // Only executable runner contracts require a working Python interpreter.
+  it.skipIf(!PYTHON)('runs dependency-free checkpoint and layerwise INT8 unit tests', async () => {
+    const { stderr } = await execFileAsync(PYTHON!, [LOWMEM_UNIT]);
     expect(stderr).toContain('OK');
   });
 
@@ -71,7 +86,7 @@ describe('LongCat GPU runner hardening', () => {
     expect(launcher).toContain('[int]$BindWaitSeconds = 120');
   });
 
-  it('accepts exactly the pinned clean source tree', async () => {
+  it.skipIf(!PYTHON)('accepts exactly the pinned clean source tree', async () => {
     const fixture = await sourceFixture();
     await expect(verifySource(fixture.root, fixture.head)).resolves.toBeUndefined();
     await expect(verifySource(fixture.root, '0'.repeat(40))).rejects.toMatchObject({
@@ -79,7 +94,7 @@ describe('LongCat GPU runner hardening', () => {
     });
   });
 
-  it('rejects tracked and untracked changes below longcat_video', async () => {
+  it.skipIf(!PYTHON)('rejects tracked and untracked changes below longcat_video', async () => {
     const fixture = await sourceFixture();
     await writeFile(join(fixture.root, 'longcat_video', 'untracked.py'), 'unsafe = True\n');
     await expect(verifySource(fixture.root, fixture.head)).rejects.toMatchObject({
@@ -93,7 +108,7 @@ describe('LongCat GPU runner hardening', () => {
   });
 
   // POSIX process groups + SIGTERM forwarding; Windows has neither.
-  it.skipIf(process.platform === 'win32')('forwards SIGTERM to the complete inference process group', async () => {
+  it.skipIf(!PYTHON || process.platform === 'win32')('forwards SIGTERM to the complete inference process group', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codebuddy-longcat-signal-'));
     created.push(root);
     const childPidPath = join(root, 'child.pid');
@@ -109,7 +124,7 @@ describe('LongCat GPU runner hardening', () => {
       '    print(error, flush=True)',
       '    raise SystemExit(23)',
     ].join('\n');
-    const process = spawn('python3', ['-c', code, RUNNER, childPidPath], {
+    const process = spawn(PYTHON!, ['-c', code, RUNNER, childPidPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdout = '';
@@ -140,7 +155,7 @@ describe('LongCat GPU runner hardening', () => {
   });
 
   // The thermal stop also uses os.killpg/SIGKILL, unavailable on Windows.
-  it.skipIf(process.platform === 'win32')('fails closed and kills inference after two over-temperature samples', async () => {
+  it.skipIf(!PYTHON || process.platform === 'win32')('fails closed and kills inference after two over-temperature samples', async () => {
     const code = [
       'import importlib.util, pathlib, sys, time',
       'spec = importlib.util.spec_from_file_location("longcat_runner", pathlib.Path(sys.argv[1]))',
@@ -154,7 +169,7 @@ describe('LongCat GPU runner hardening', () => {
       '    print(error, flush=True)',
       '    raise SystemExit(24)',
     ].join('\n');
-    await expect(execFileAsync('python3', ['-c', code, RUNNER], { timeout: 3_000 })).rejects.toMatchObject({
+    await expect(execFileAsync(PYTHON!, ['-c', code, RUNNER], { timeout: 3_000 })).rejects.toMatchObject({
       code: 24,
       stdout: expect.stringContaining('thermal guard stopped inference at 89 C'),
     });

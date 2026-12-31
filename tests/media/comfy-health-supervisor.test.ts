@@ -24,7 +24,7 @@ function healthyFetch(options: {
 } = {}): typeof fetch {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url);
-    expect(init?.redirect).toBe('error');
+    expect(init?.redirect).toBe('manual');
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     if (url.pathname === '/queue') {
       const running = (options.runningIds ?? []).map((id, index) => [index, id, { secretPrompt: 'never-returned' }]);
@@ -129,16 +129,16 @@ describe('ComfyHealthSupervisor', () => {
     expect(report.probes.every((probe) => probe.error === 'Timed out after 10ms')).toBe(true);
   });
 
-  it('marks a partially responsive server degraded rather than poisoned', async () => {
-    const report = await diagnoseComfyHealth({ fetch: healthyFetch({ systemStatus: 500 }) });
+  it.each([500, 307])('marks a partially responsive server degraded on HTTP %i', async status => {
+    const report = await diagnoseComfyHealth({ fetch: healthyFetch({ systemStatus: status }) });
 
     expect(report.state).toBe('degraded');
     expect(report.poisonDetected).toBe(false);
     expect(report.probes.find((probe) => probe.endpoint === 'system_stats')).toMatchObject({
       ok: false,
-      statusCode: 500,
+      statusCode: status,
       errorCode: 'http_error',
-      error: 'HTTP 500',
+      error: `HTTP ${status}`,
     });
   });
 

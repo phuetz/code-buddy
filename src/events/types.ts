@@ -166,7 +166,9 @@ export interface UndoCompleteEvent extends BaseEvent {
   type: 'undo:complete';
   success: boolean;
   checkpoint: { id: string; name: string };
+  safetyCheckpointId?: string;
   restoredFiles: string[];
+  conflicts?: Array<{ path: string; relativePath: string; reason: string }>;
   errors: Array<{ path: string; error: string }>;
 }
 
@@ -174,7 +176,9 @@ export interface RedoCompleteEvent extends BaseEvent {
   type: 'redo:complete';
   success: boolean;
   checkpoint: { id: string; name: string };
+  safetyCheckpointId?: string;
   restoredFiles: string[];
+  conflicts?: Array<{ path: string; relativePath: string; reason: string }>;
   errors: Array<{ path: string; error: string }>;
 }
 
@@ -182,7 +186,9 @@ export interface RestoreCompleteEvent extends BaseEvent {
   type: 'restore:complete';
   success: boolean;
   checkpoint: { id: string; name: string };
+  safetyCheckpointId?: string;
   restoredFiles: string[];
+  conflicts?: Array<{ path: string; relativePath: string; reason: string }>;
   errors: Array<{ path: string; error: string }>;
 }
 

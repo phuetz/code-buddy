@@ -1,3 +1,4 @@
+import { requireKeyForAddress } from '../providers/address-key.js';
 /**
  * Error-watch reaction — notices an error already visible in an existing screen
  * percept and offers one quiet, local-voice-only invitation to help.
@@ -10,6 +11,7 @@
  * @module sensory/error-watch-reaction
  */
 
+import { fallbackData } from '../config/model-fallbacks.js';
 import { createHash } from 'crypto';
 import type { Conductor } from '../companion/orchestrator.js';
 import { getCompanionConductor } from '../companion/orchestrator.js';
@@ -240,8 +242,9 @@ async function defaultVisionAnalyze(
     ]);
     const image = await loadImageFromFile(imagePath);
     const content = buildMultimodalContent(prompt, [image]);
-    const model = process.env.CODEBUDDY_VISION_MODEL || 'moondream';
-    const client = new CodeBuddyClient(process.env.OLLAMA_API_KEY || 'ollama', model, baseURL);
+    const model = process.env.CODEBUDDY_VISION_MODEL || fallbackData.roleModels.vision;
+    const client = new CodeBuddyClient(requireKeyForAddress(baseURL, 'vision', 'CODEBUDDY_VISION_API_KEY',
+        { explicit: process.env.CODEBUDDY_VISION_API_KEY }), model, baseURL, { enableFallbacks: false });
     const response = await client.chat([{ role: 'user', content } as never], []);
     const description = (response?.choices?.[0]?.message?.content ?? '').trim();
     return { success: Boolean(description), description };

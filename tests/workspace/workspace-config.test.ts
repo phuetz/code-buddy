@@ -1,3 +1,5 @@
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+trustProjectFixtures();
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +21,32 @@ afterEach(() => {
 });
 
 describe('workspace configuration', () => {
+  it('uses the user config path for writes outside a git repository', () => {
+    const root = makeTempRoot();
+    roots.push(root);
+    const plainDirectory = path.join(root, 'plain');
+    const home = path.join(root, 'home');
+    fs.mkdirSync(plainDirectory);
+
+    expect(resolveWorkspaceConfigPath({
+      cwd: plainDirectory,
+      homeDir: home,
+      forWrite: true,
+    })).toBe(path.join(home, '.codebuddy', 'workspace.json'));
+  });
+
+  it('keeps the existing project file out of the write path without trust', () => {
+    delete process.env.CODEBUDDY_TRUST_PROJECT;
+    const root = makeTempRoot();
+    roots.push(root);
+    const cwd = makeGitRepo(root, 'untrusted');
+    const homeDir = path.join(root, 'home');
+    const projectConfig = path.join(cwd, '.codebuddy', 'workspace.json');
+    writeWorkspaceConfig(projectConfig, []);
+    expect(resolveWorkspaceConfigPath({ cwd, homeDir, forWrite: true }))
+      .toBe(path.join(homeDir, '.codebuddy', 'workspace.json'));
+  });
+
   it('prefers the current project config over the user config', () => {
     const root = makeTempRoot();
     roots.push(root);

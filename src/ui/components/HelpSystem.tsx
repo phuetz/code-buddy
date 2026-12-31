@@ -537,7 +537,7 @@ export const DEFAULT_HELP_CONFIG: HelpConfig = {
           args: [
             { name: "name", description: "Model name to switch to", required: false },
           ],
-          examples: ["/model", "/model grok-2", "/model grok-2-vision"],
+          examples: ["/model", "/model <name>"],
         },
       ],
     },

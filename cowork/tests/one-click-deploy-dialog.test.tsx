@@ -2,6 +2,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../src/renderer/i18n/config';
 import { OneClickDeployDialog } from '../src/renderer/components/one-click-deploy/OneClickDeployDialog';
 import type { OneClickReport } from '../../src/deploy/one-click-types.js';
 
@@ -60,7 +61,11 @@ describe('OneClickDeployDialog', () => {
     );
     render(<OneClickDeployDialog isOpen projectRoot="/site" onClose={() => {}} run={run} />);
     await waitFor(() => expect(screen.getByTestId('one-click-deploy-error')).toBeTruthy());
-    expect(screen.getByTestId('one-click-deploy-error').textContent).toMatch(/will not download/);
+    // E7 : le corps porte une phrase de l'interface ; le texte d'origine du moteur vit dans le
+    // bloc « Détails techniques » (voir studio-langue-e7.test.tsx pour le rendu en français).
+    expect(screen.getByTestId('one-click-deploy-error').textContent).toMatch(/wrangler.*not installed/);
+    expect(screen.getByTestId('one-click-deploy-error').textContent).not.toMatch(/npm i -D wrangler/);
+    expect(screen.getByTestId('one-click-deploy-technical-details').textContent).toMatch(/will not download/);
     expect((screen.getByTestId('one-click-deploy-apply') as HTMLButtonElement).disabled).toBe(true);
   });
 });

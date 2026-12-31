@@ -51,6 +51,12 @@ beforeEach(async () => {
   resetRuntimeModelContextCache();
 
   server = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url?.endsWith('/api/tags')) {
+      const ollama = req.url === '/ollama/api/tags';
+      res.writeHead(ollama ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(ollama ? { models: [] } : {}));
+      return;
+    }
     const raw = await readBody(req);
     seen.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) as Record<string, unknown> : {} });
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -67,8 +73,7 @@ beforeEach(async () => {
     }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  // The path segment is what makes this loopback server look like Ollama to the
-  // provider — the real port (11434) is owned by the local daemon.
+  // Only the prefixed runtime serves an Ollama catalogue on this shared origin.
   baseURL = `http://127.0.0.1:${(server.address() as AddressInfo).port}/ollama/v1`;
 });
 

@@ -293,9 +293,14 @@ export function buildExecApprovalRequest(options: BuildExecApprovalOptions): Exe
   };
 }
 
+const APPROVING_DECISIONS = ['approved', 'accept', 'allow'];
+
 /**
  * Parse decision from an MCP elicitation response.
- * Follows fail-closed semantics: any malformed, declined, cancelled, or unrecognized result is rejected.
+ *
+ * `action: 'accept'` only says that the form was submitted: the answer is in the
+ * form. Every answer present must approve, and there must be at least one.
+ * Anything declined, contradictory or unrecognized is rejected.
  */
 export function parseElicitationDecision(result: unknown): { approved: boolean; reason?: string } {
   if (!result || typeof result !== 'object') {
@@ -305,73 +310,44 @@ export function parseElicitationDecision(result: unknown): { approved: boolean; 
   const record = result as Record<string, unknown>;
 
   // Standard MCP ElicitResult { action: "accept" | "decline" | "cancel", content?: ... }
-  if (typeof record.action === 'string') {
-    if (record.action === 'accept') {
-      return { approved: true };
+  if (record.action !== undefined) {
+    if (record.action === 'decline') return { approved: false, reason: 'Declined by client' };
+    if (record.action === 'cancel') return { approved: false, reason: 'Cancelled by client' };
+    if (record.action !== 'accept') return { approved: false, reason: 'Unknown decision format' };
+  }
+
+  const content = record.content !== null && typeof record.content === 'object'
+    ? record.content as Record<string, unknown>
+    : undefined;
+  const answers: Array<{ approved: boolean; reason?: string }> = [];
+  for (const source of [record, content]) {
+    if (!source) continue;
+    // { decision: "approved" } or Codex-style { decision: { type: "approved" } }
+    if (source.decision !== undefined) {
+      const decision = source.decision;
+      const detail = decision !== null && typeof decision === 'object'
+        ? decision as Record<string, unknown>
+        : undefined;
+      const value = detail ? detail.type : decision;
+      const why = detail?.reason ?? source.reason;
+      answers.push({
+        approved: typeof value === 'string' && APPROVING_DECISIONS.includes(value.toLowerCase()),
+        ...(typeof why === 'string' ? { reason: why } : {}),
+      });
     }
-    if (record.action === 'decline') {
-      return { approved: false, reason: 'Declined by client' };
-    }
-    if (record.action === 'cancel') {
-      return { approved: false, reason: 'Cancelled by client' };
+    // ConfirmationResult { confirmed: boolean, feedback?: string }
+    if (source.confirmed !== undefined) {
+      answers.push({
+        approved: source.confirmed === true,
+        ...(typeof source.feedback === 'string' ? { reason: source.feedback } : {}),
+      });
     }
   }
 
-  // Codex-style { decision: "approved" | "denied" } or { decision: { type: "approved" } }
-  if (record.decision !== undefined) {
-    if (typeof record.decision === 'string') {
-      if (['approved', 'accept', 'allow'].includes(record.decision.toLowerCase())) {
-        return { approved: true };
-      }
-      return {
-        approved: false,
-        reason: (typeof record.reason === 'string' ? record.reason : undefined) || 'Denied by client',
-      };
-    }
-    if (typeof record.decision === 'object' && record.decision !== null) {
-      const decObj = record.decision as Record<string, unknown>;
-      if (typeof decObj.type === 'string' && ['approved', 'accept', 'allow'].includes(decObj.type.toLowerCase())) {
-        return { approved: true };
-      }
-      return {
-        approved: false,
-        reason: (typeof decObj.reason === 'string' ? decObj.reason : undefined) || 'Denied by client',
-      };
-    }
-  }
-
-  // ConfirmationResult { confirmed: boolean, feedback?: string }
-  if (typeof record.confirmed === 'boolean') {
-    if (record.confirmed) {
-      return { approved: true };
-    }
-    return {
-      approved: false,
-      reason: (typeof record.feedback === 'string' ? record.feedback : undefined) || 'Denied by client',
-    };
-  }
-
-  // Content record inside result
-  if (typeof record.content === 'object' && record.content !== null) {
-    const content = record.content as Record<string, unknown>;
-    if (typeof content.decision === 'string') {
-      if (['accept', 'approved', 'allow'].includes(content.decision.toLowerCase())) {
-        return { approved: true };
-      }
-      return {
-        approved: false,
-        reason: (typeof content.reason === 'string' ? content.reason : undefined) || 'Declined by client',
-      };
-    }
-    if (typeof content.confirmed === 'boolean') {
-      return {
-        approved: content.confirmed,
-        reason: content.confirmed ? undefined : (typeof content.feedback === 'string' ? content.feedback : 'Denied by client'),
-      };
-    }
-  }
-
-  return { approved: false, reason: 'Unknown decision format' };
+  const refused = answers.find((answer) => !answer.approved);
+  if (refused) return { approved: false, reason: refused.reason || 'Denied by client' };
+  if (answers.length === 0) return { approved: false, reason: 'Unknown decision format' };
+  return { approved: true };
 }
 
 /**

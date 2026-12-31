@@ -90,13 +90,19 @@ describe('extractBuildErrors', () => {
 
 describe('buildPreviewFixPrompt', () => {
   it('embeds each problem in a fenced block and states the no-shell / full-file contract', () => {
-    const prompt = buildPreviewFixPrompt(
-      collectPreviewHealth({ buildExitCode: 0, consoleErrors: ['Uncaught ReferenceError: x is not defined'], ...RENDERED }),
-    );
+    const report = collectPreviewHealth({ buildExitCode: 0, consoleErrors: ['Uncaught ReferenceError: x is not defined'], ...RENDERED });
+    // Reprise 7 : la consigne suit la langue de l'interface (le diagnostic reste tel quel).
+    const prompt = buildPreviewFixPrompt(report, 'fr');
     expect(prompt).toContain("Erreur d'exécution");
     expect(prompt).toContain('```\nUncaught ReferenceError: x is not defined\n```');
     expect(prompt).toMatch(/réécris-le en ENTIER/);
     expect(prompt).toMatch(/AUCUNE commande shell/);
+    const en = buildPreviewFixPrompt(report, 'en');
+    expect(en).toContain('Runtime error in the preview');
+    expect(en).toContain('```\nUncaught ReferenceError: x is not defined\n```');
+    expect(en).toMatch(/rewrite it ENTIRELY/);
+    expect(en).toMatch(/do NOT run any shell command/);
+    expect(en).not.toMatch(/[àâçéèêëîïôûùœ«»]/);
   });
 });
 

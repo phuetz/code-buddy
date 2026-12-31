@@ -44,23 +44,13 @@ describe('Mission G1 — Trou 2 : compaction qui perd un tool_call sans son rés
     // Budget : permet à l'assistant (court) de rentrer, mais pas au tool_result (très lourd).
     const result = compressor.compress(messages, 95);
 
-    const survivingCalls = result.messages.filter(
-      m => m.role === 'assistant' && 'tool_calls' in m && Array.isArray(m.tool_calls) && m.tool_calls.length > 0,
-    );
-
-    expect(survivingCalls.length).toBeGreaterThan(0);
-    for (const assistantMsg of survivingCalls) {
-      const calls = (assistantMsg as { tool_calls: Array<{ id: string }> }).tool_calls;
-      for (const call of calls) {
-        const hasResult = result.messages.some(
-          m => m.role === 'tool' && (m as { tool_call_id?: string }).tool_call_id === call.id,
-        );
-        expect(
-          hasResult,
-          `Compaction preserved tool_call "${call.id}" but dropped its corresponding tool_result, creating an invalid LLM transcript`,
-        ).toBe(true);
-      }
-    }
+    // A small budget must evict the entire historical group, including
+    // small siblings. With room, require the actual results byte for byte.
+    expect(result.messages.at(-1)).toEqual(messages.at(-1));
+    expect(result.messages.filter(m => m.role === 'assistant' || m.role === 'tool')).toEqual([
+      { role: 'assistant', content: expect.stringMatching(/^\[Conversation Summary\]\n\d+ earlier messages/) },
+    ]);
+    expect(compressor.compress(messages, 10000).messages).toEqual(messages);
   });
 
   it('EnhancedContextCompressor avec multi-tool ne doit pas conserver un tool_call partiel sans son résultat', () => {
@@ -111,15 +101,12 @@ describe('Mission G1 — Trou 2 : compaction qui perd un tool_call sans son rés
 
     const result = compressor.compress(messages, 95);
 
-    // Si call_beta_2 est présent dans l'assistant conservé, son résultat tool doit obligatoirement être présent
-    const assistant = result.messages.find(
-      m => m.role === 'assistant' && 'tool_calls' in m && Array.isArray(m.tool_calls),
-    );
-    expect(assistant, 'Assistant message with tool_calls should be preserved').toBeDefined();
-
-    const betaResult = result.messages.find(
-      m => m.role === 'tool' && (m as { tool_call_id?: string }).tool_call_id === 'call_beta_2',
-    );
-    expect(betaResult, 'Tool result for call_beta_2 must not be dropped while assistant tool_call is kept').toBeDefined();
+    // A small budget must evict the entire historical group, including
+    // small siblings. With room, require the actual results byte for byte.
+    expect(result.messages.at(-1)).toEqual(messages.at(-1));
+    expect(result.messages.filter(m => m.role === 'assistant' || m.role === 'tool')).toEqual([
+      { role: 'assistant', content: expect.stringMatching(/^\[Conversation Summary\]\n\d+ earlier messages/) },
+    ]);
+    expect(compressor.compress(messages, 10000).messages).toEqual(messages);
   });
 });

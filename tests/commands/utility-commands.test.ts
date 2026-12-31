@@ -6,17 +6,12 @@ import { registerUtilityCommands } from '../../src/commands/cli/utility-commands
 const doctorMocks = vi.hoisted(() => ({
   runDoctorChecks: vi.fn(async () => []),
   runFixes: vi.fn(async () => []),
-  summarizeDoctorChecks: vi.fn(
-    (checks: Array<{ status: 'ok' | 'warn' | 'error'; optional?: boolean }>) => ({
-      passed: checks.filter(check => check.status === 'ok').length,
-      warnings: checks.filter(check => check.status === 'warn' && !check.optional).length,
-      errors: checks.filter(check => check.status === 'error').length,
-      optionalNotInstalled: checks.filter(check => check.status === 'warn' && check.optional).length,
-    })
-  ),
 }));
 
-vi.mock('../../src/doctor/index.js', () => doctorMocks);
+vi.mock('../../src/doctor/index.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/doctor/index.js')>(),
+  ...doctorMocks,
+}));
 
 const ollamaMocks = vi.hoisted(() => ({
   fetchOllamaStatus: vi.fn(async () => ({
@@ -39,7 +34,60 @@ const ollamaMocks = vi.hoisted(() => ({
 
 vi.mock('../../src/commands/ollama.js', () => ollamaMocks);
 
+const securityAuditMocks = vi.hoisted(() => ({
+  audit: vi.fn(),
+  fix: vi.fn(),
+  formatResult: vi.fn(() => 'formatted audit'),
+}));
+
+vi.mock('../../src/security/security-audit.js', () => ({
+  SecurityAuditor: class {
+    audit = securityAuditMocks.audit;
+    fix = securityAuditMocks.fix;
+    static formatResult = securityAuditMocks.formatResult;
+  },
+}));
+
+function captureDoctorLog(callback: (...args: unknown[]) => void) {
+  return vi.spyOn(process.stdout, 'write').mockImplementation(chunk => {
+    callback(String(chunk).replace(/\n$/, ''));
+    return true;
+  });
+}
+
 describe('utility CLI commands', () => {
+  it('includes fix errors in security-audit JSON and exits non-zero', async () => {
+    const auditResult = {
+      timestamp: new Date('2026-01-01T00:00:00Z'),
+      duration: 1,
+      findings: [],
+      summary: { critical: 0, high: 0, medium: 0, low: 0, info: 0, total: 0 },
+      passed: true,
+      deepScan: false,
+    };
+    securityAuditMocks.audit.mockResolvedValueOnce({ ...auditResult, passed: false }).mockResolvedValueOnce(auditResult);
+    securityAuditMocks.fix.mockResolvedValueOnce({ fixed: 0, errors: ['permission denied'] });
+    const program = new Command();
+    program.exitOverride();
+    registerUtilityCommands(program);
+    const output: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((value?: unknown) => {
+      output.push(String(value));
+    });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await program.parseAsync(['node', 'test', 'security-audit', '--fix', '--json']);
+      expect(JSON.parse(output.join('\n'))).toMatchObject({
+        passed: true,
+        fix: { fixed: 0, errors: ['permission denied'] },
+      });
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    } finally {
+      logSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('runs doctor checks against the global --directory target', async () => {
     const program = new Command();
     const cwd = process.cwd();
@@ -50,7 +98,7 @@ describe('utility CLI commands', () => {
     program.option('-d, --directory <dir>', 'set working directory', cwd);
     registerUtilityCommands(program);
 
-    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+    const logSpy = captureDoctorLog((...args: unknown[]) => {
       logs.push(args);
     });
 
@@ -64,7 +112,7 @@ describe('utility CLI commands', () => {
     expect(doctorMocks.runDoctorChecks).toHaveBeenCalledWith(targetDir, { offline: false });
   });
 
-  it('keeps the historical text output when no new flag is passed (P3 golden)', async () => {
+  it('reports work readiness and keeps optional checks informational', async () => {
     doctorMocks.runDoctorChecks.mockResolvedValueOnce([
       { name: 'AI provider ready', status: 'ok', message: 'ChatGPT subscription — signed in' },
       { name: 'Node.js version', status: 'ok', message: 'v24 OK' },
@@ -78,7 +126,7 @@ describe('utility CLI commands', () => {
     program.exitOverride();
     registerUtilityCommands(program);
     const lines: string[] = [];
-    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.join(' ')); });
+    const logSpy = captureDoctorLog((...args: unknown[]) => { lines.push(args.join(' ')); });
     try {
       process.exitCode = 0;
       await program.parseAsync(['node', 'test', 'doctor']);
@@ -89,9 +137,11 @@ describe('utility CLI commands', () => {
         '',
         '  ⚠️ Stale lock files: 1 stale lock [fixable]',
         '  ❌ Git: git not found',
-        '  ⚠️ TTS providers: none installed',
-        '\n  Summary: 2 passed, 1 warnings, 1 errors',
-        '  1 optional tool(s) not installed (not a problem)',
+        // Banc v2 : 7 lignes ⚠️ pour « 3 warnings ». Un outil facultatif
+        // absent n'est pas un avertissement : il ne porte plus son icône.
+        '  ○ TTS providers: none installed',
+        '\n  Summary: Not ready to work (exit 1) — 2 passed, 1 warnings, 1 errors',
+        '  1 optional item(s) unavailable (not required for basic chat)',
         '  1 issue(s) can be auto-fixed with --fix',
         '',
       ]);
@@ -117,7 +167,7 @@ describe('utility CLI commands', () => {
     program.exitOverride();
     registerUtilityCommands(program);
     const out: string[] = [];
-    const logSpy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { out.push(args.join(' ')); });
+    const logSpy = captureDoctorLog((...args: unknown[]) => { out.push(args.join(' ')); });
     try {
       process.exitCode = 0;
       await program.parseAsync(['node', 'test', 'doctor', '--json', '--offline']);
@@ -148,7 +198,7 @@ describe('utility CLI commands', () => {
     const program = new Command();
     program.exitOverride();
     registerUtilityCommands(program);
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const logSpy = captureDoctorLog(() => {});
 
     try {
       process.exitCode = 0;

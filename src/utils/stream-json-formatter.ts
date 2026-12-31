@@ -25,6 +25,7 @@ export interface ToolUseEvent {
   type: 'tool_use';
   tool: string;
   input: Record<string, unknown>;
+  tool_call_id?: string;
 }
 
 export interface ToolResultEvent {
@@ -32,6 +33,7 @@ export interface ToolResultEvent {
   tool: string;
   output: string;
   success: boolean;
+  tool_call_id?: string;
 }
 
 export interface ThinkingEvent {
@@ -92,15 +94,15 @@ export class StreamJsonFormatter {
   /**
    * Create a tool_use event.
    */
-  toolUse(tool: string, input: Record<string, unknown>): string {
-    return this.formatEvent({ type: 'tool_use', tool, input });
+  toolUse(tool: string, input: Record<string, unknown>, toolCallId?: string): string {
+    return this.formatEvent({ type: 'tool_use', tool, input, ...(toolCallId ? { tool_call_id: toolCallId } : {}) });
   }
 
   /**
    * Create a tool_result event.
    */
-  toolResult(tool: string, output: string, success: boolean): string {
-    return this.formatEvent({ type: 'tool_result', tool, output, success });
+  toolResult(tool: string, output: string, success: boolean, toolCallId?: string): string {
+    return this.formatEvent({ type: 'tool_result', tool, output, success, ...(toolCallId ? { tool_call_id: toolCallId } : {}) });
   }
 
   /**

@@ -24,7 +24,6 @@ consultation de l'état et des statistiques du cache de réponses (vide).
 
 Attendu : Affichage de l'etat et des statistiques du cache de reponses
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/cache/terminal.txt)
 
 ## Invocation prévue
 

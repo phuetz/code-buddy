@@ -3,7 +3,7 @@
 Campagne du 2026-07-15/16 : 10 innovations conçues pour surpasser Claude Code, Cursor,
 OpenAI Codex CLI, Gemini CLI et Devin, développées en parallèle par Codex (gpt-5.6-sol)
 dans 10 worktrees isolés, vérifiées indépendamment (typecheck 0 erreur + 209 tests),
-puis mergées séquentiellement. Vision et audit : [`docs/audits/2026-07-15-code-buddy-2-vision.md`](../audits/2026-07-15-code-buddy-2-vision.md).
+puis mergées séquentiellement.
 Specs d'origine : [`docs/specs/cb2/`](../specs/cb2/).
 
 **Tout est opt-in** : sans les env vars ci-dessous, le comportement est strictement inchangé.

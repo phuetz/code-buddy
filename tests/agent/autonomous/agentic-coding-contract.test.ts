@@ -9,7 +9,7 @@ import {
 } from '../../../src/agent/autonomous/agentic-coding-contract.js';
 
 const baseTask = () => ({
-  repo: path.resolve('D:/CascadeProjects/grok-cli-weekend'),
+  repo: path.resolve('D:/ExampleProjects/grok-cli-weekend'),
   task: 'Add a focused low-risk documentation improvement.',
   allowedPaths: ['docs/example.md'],
   verification: ['git diff --check -- docs/example.md'],
@@ -155,7 +155,7 @@ describe('agentic coding task contract', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
       decidedAt: '2026-05-20T01:30:00.000Z',
     });
@@ -167,7 +167,7 @@ describe('agentic coding task contract', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'approved',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Preview reviewed in Cowork.',
       decidedAt: '2026-05-20T01:30:00.000Z',
     });
@@ -178,7 +178,7 @@ describe('agentic coding task contract', () => {
       kind: 'agentic-coding-approval-decision',
       schemaVersion: 1,
       decision: 'maybe',
-      reviewer: 'patrice',
+      reviewer: 'Auteur',
       reason: 'Not a valid decision.',
     });
 

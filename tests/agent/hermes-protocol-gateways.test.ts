@@ -35,8 +35,8 @@ describe('Hermes protocol gateway readiness', () => {
     expect(rendered).toContain('    - POST /api/a2a/tasks/:id/cancel');
     expect(rendered).toContain('    - POST /api/acp/tasks/:id/resume');
     expect(rendered).toContain('    - stdio: buddy acp');
-    expect(rendered).toContain('Evidence: 6 file/test reference(s)');
-    expect(rendered).toContain('Notes: The stdio ACP transport supports initialize, session/new, in-process session/list, session/load replay, session/prompt, session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
+    expect(rendered).toContain('Evidence: 10 file/test reference(s)');
+    expect(rendered).toContain('Notes: The stdio ACP transport supports initialize (version negotiation), session/new, session/list, session/load (replay + restored engine context), session/set_mode, session/prompt (text, resource_link, embedded resource), session/cancel, and capability-gated agent-to-client JSON-RPC request/response correlation.');
   });
 
   it('runs a real MCP stdio and loopback A2A/ACP HTTP smoke', async () => {

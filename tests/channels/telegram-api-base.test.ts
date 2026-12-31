@@ -4,6 +4,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { TelegramChannel } from '../../src/channels/telegram/index.js';
 import { sendTelegramAlert, sendTelegramVoice } from '../../src/sensory/alert.js';
 import { resolveTelegramApiBase } from '../../src/utils/telegram-api-base.js';
@@ -24,6 +25,7 @@ describe('TELEGRAM_API_BASE', () => {
   const previousAlertToken = process.env.CODEBUDDY_SENSORY_ALERT_TOKEN;
   const previousAlertChat = process.env.CODEBUDDY_SENSORY_ALERT_CHAT;
   let originalFetch: typeof fetch;
+  let artifactDir: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
@@ -34,6 +36,8 @@ describe('TELEGRAM_API_BASE', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    removeTestDir(artifactDir);
+    artifactDir = undefined;
     if (previousBase === undefined) delete process.env.TELEGRAM_API_BASE;
     else process.env.TELEGRAM_API_BASE = previousBase;
     if (previousAlertToken === undefined) delete process.env.CODEBUDDY_SENSORY_ALERT_TOKEN;
@@ -124,8 +128,8 @@ describe('TELEGRAM_API_BASE', () => {
       synthesize: async () => {
         const fs = await import('node:fs/promises');
         const path = await import('node:path');
-        const file = path.join(process.cwd(), '_qa', 'gk10', 'artifacts', 'voice-note.ogg');
-        await fs.mkdir(path.dirname(file), { recursive: true });
+        artifactDir = makeTmpDir('gk10-artifacts-');
+        const file = path.join(artifactDir, 'voice-note.ogg');
         await fs.writeFile(file, ogg);
         return file;
       },

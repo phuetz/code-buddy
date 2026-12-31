@@ -17,7 +17,7 @@ const fail = (error: string) => ({ success: false as const, error });
 describe('tool loop guardrails', () => {
   it('keeps the historical 5-then-3 sequence when nothing is configured', () => {
     expect(DEFAULT_TOOL_LOOP_GUARDRAILS.warnAfter).toEqual({
-      exact_failure: 0,
+      exact_failure: 2,
       same_tool_failure: 0,
       idempotent_no_progress: 5,
     });
@@ -30,8 +30,10 @@ describe('tool loop guardrails', () => {
     expect(actions).toEqual(['none', 'none', 'none', 'none', 'warn', 'none', 'none', 'stop']);
   });
 
-  it('does not treat a different error text as a loop until exact_failure is enabled', () => {
-    const historical = new ToolLoopGuard({ isRepeatSafe: () => false });
+  it('allows an explicit exact_failure opt-out and custom thresholds', () => {
+    const historical = new ToolLoopGuard({ isRepeatSafe: () => false, guardrails: {
+      warnAfter: { exact_failure: 0 }, hardStopAfter: { exact_failure: 0 },
+    } });
     for (let i = 0; i < 6; i++) {
       expect(historical.observe({
         name: 'view_file',
@@ -159,7 +161,7 @@ describe('tool loop guardrails', () => {
       hard_stop_after: { exact_failure: '4', idempotent_no_progress: 2 },
     });
     expect(resolved.warnAfter).toEqual(DEFAULT_TOOL_LOOP_GUARDRAILS.warnAfter);
-    expect(resolved.hardStopAfter.exact_failure).toBe(0);
+    expect(resolved.hardStopAfter.exact_failure).toBe(3);
     expect(resolved.hardStopAfter.idempotent_no_progress).toBeGreaterThan(resolved.warnAfter.idempotent_no_progress);
   });
 
@@ -264,4 +266,105 @@ idempotent_no_progress = 7
     expect(ran.status, ran.stderr ?? '').toBe(0);
     expect(ran.stdout ?? '').toContain('GUARD_RESULT {"applied":false}');
   }, 20_000);
+});
+
+describe('the same command after the code has changed', () => {
+  const run = (error: string) => ({ name: 'bash', argumentsJson: '{"command":"npm test"}', result: fail(error) });
+  const edit = (n: number, success = true) => ({
+    name: 'str_replace_editor', argumentsJson: JSON.stringify({ command: 'str_replace', path: 'a.ts', old_str: `${n}`, new_str: 'x' }),
+    result: success ? { success: true, output: `edit ${n}` } : fail(`edit ${n}`),
+  });
+
+  it('fix, run again, fix, run again: the normal work goes on', () => {
+    const guard = new ToolLoopGuard();
+    for (let i = 0; i < 12; i++) {
+      expect(guard.observe(run(`failure number ${i}`)).action, `run ${i}`).toBe('none');
+      expect(guard.observe(edit(i)).action, `edit ${i}`).toBe('none');
+    }
+  });
+
+  it('a change made by a shell command counts too', () => {
+    const guard = new ToolLoopGuard();
+    for (let i = 0; i < 5; i++) {
+      expect(guard.observe(run(`failure number ${i}`)).action).toBe('none');
+      expect(guard.observe({ name: 'bash', argumentsJson: JSON.stringify({ command: `sed -i s/${i}/x/ a.ts` }), result: { success: true, output: `${i}` } }).action).toBe('none');
+    }
+  });
+
+  it.each([
+    ['nothing in between', () => []],
+    ['a failed edit', (i: number) => [edit(i, false)]],
+    ['a read', (i: number) => [{ name: 'view_file', argumentsJson: `{"path":"${i}.ts"}`, result: { success: true, output: `${i}` } }]],
+    ['a view of the editor', (i: number) => [{ name: 'str_replace_editor', argumentsJson: `{"command":"view","path":"${i}.ts"}`, result: { success: true, output: `${i}` } }]],
+  ] as const)('still stops at the third failure with %s', (_name, between) => {
+    const guard = new ToolLoopGuard();
+    const actions = [0, 1, 2].map((i) => {
+      const { action } = guard.observe(run(`failure ${i}`));
+      for (const step of between(i)) guard.observe(step);
+      return action;
+    });
+    expect(actions).toEqual(['none', 'warn', 'stop']);
+  });
+
+  it('stops when the edits change nothing to the error', () => {
+    const guard = new ToolLoopGuard();
+    const actions: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      actions.push(guard.observe(run('always the same')).action);
+      guard.observe(edit(i));
+    }
+    // Warned first, at the usual threshold, then stopped.
+    expect(actions).toEqual(['none', 'none', 'none', 'none', 'warn', 'none', 'none', 'stop']);
+  });
+
+  it.each([
+    ['Vitest', (i: number) => `FAIL a.test.ts\nexpected 1 to be 2\n   Start at  09:41:${10 + i}\n   Duration  1.${i}3s (transform ${20 + i}ms)`],
+    ['node --test', (i: number) => `not ok 1 - add\n  duration_ms: ${40 + i}.${i}25\n  error: 'expected 1'\n# duration_ms ${50 + i}.5`],
+    ['pytest', (i: number) => `E  assert 1 == 2\n1 failed in 0.${i}4s`],
+    ['a log', (i: number) => `2026-12-22T09:41:${10 + i}.${100 + i}Z error: expected 1`],
+  ])('a clock or a duration in the output does not make another error (%s)', (_name, text) => {
+    const guard = new ToolLoopGuard();
+    const actions = Array.from({ length: 8 }, (_unused, i) => {
+      const { action } = guard.observe(run(text(i)));
+      guard.observe(edit(i));
+      return action;
+    });
+    expect(actions).toEqual(['none', 'none', 'none', 'none', 'warn', 'none', 'none', 'stop']);
+  });
+
+  it('warns again in a new series, after the command has succeeded', () => {
+    const guard = new ToolLoopGuard();
+    const series = (length: number) => Array.from({ length }, (_unused, i) => {
+      const { action } = guard.observe(run('always the same'));
+      guard.observe(edit(i));
+      return action;
+    });
+    expect(series(5).at(-1)).toBe('warn');
+    guard.observe({ ...run(''), result: { success: true, output: 'ok' } });
+    expect(series(8)).toEqual(['none', 'none', 'none', 'none', 'warn', 'none', 'none', 'stop']);
+  });
+
+  it('two errors that take turns are bounded too, and a new one is progress', () => {
+    const turns = new ToolLoopGuard();
+    const actions = Array.from({ length: 15 }, (_unused, i) => {
+      const { action } = turns.observe(run(i % 2 ? 'error B' : 'error A'));
+      turns.observe(edit(i));
+      return action;
+    });
+    expect(actions.indexOf('warn')).toBe(8);
+    expect(actions.indexOf('stop')).toBe(14);
+    const progress = new ToolLoopGuard();
+    for (let i = 0; i < 12; i++) {
+      expect(progress.observe(run(`${12 - i} tests failed in 1.${i}s`)).action).toBe('none');
+      progress.observe(edit(i));
+    }
+  });
+
+  it('warns again, then stops, when the retries resume without any change', () => {
+    const guard = new ToolLoopGuard();
+    expect([0, 1].map((i) => guard.observe(run(`a${i}`)).action)).toEqual(['none', 'warn']);
+    guard.observe(edit(1));
+    expect(guard.hasWarned).toBe(true);
+    expect([0, 1, 2].map((i) => guard.observe(run(`b${i}`)).action)).toEqual(['none', 'warn', 'stop']);
+  });
 });

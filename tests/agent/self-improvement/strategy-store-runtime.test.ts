@@ -6,6 +6,9 @@ import { randomUUID } from 'crypto';
 import { StrategyStore } from '../../../src/agent/self-improvement/strategy-store.js';
 import { resolveStrategyOverlay, renderDirectives } from '../../../src/agent/self-improvement/strategy-runtime.js';
 import { BASELINE_STRATEGY, type StrategySpec } from '../../../src/agent/self-improvement/strategy-types.js';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
+
+trustProjectFixtures();
 
 let work: string;
 let store: StrategyStore;

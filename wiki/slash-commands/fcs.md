@@ -24,7 +24,6 @@ Exécuter un fichier FileCommander Script.
 
 Attendu : Liste des scripts FCS disponibles
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/fcs/terminal.txt)
 
 ## Invocation prévue
 

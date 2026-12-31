@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
+import { guardStdioStart } from '../../mcp/guard-stdio-start.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { logger } from '../../utils/logger.js';
@@ -31,6 +33,8 @@ class McpManager {
         return;
     }
 
+    // A temporary refusal must not mark the singleton initialized.
+    if (importedHostRefusal()) return;
     try {
       const transport = new StdioClientTransport({
         command: mcpCommand,
@@ -44,7 +48,7 @@ class McpManager {
         capabilities: {}
       });
 
-      await this.client.connect(transport);
+      await this.client.connect(guardStdioStart(transport));
       const toolsList = await this.client.listTools();
       
       this.tools = toolsList.tools.map((tool: any) => new McpToolAdapter(this.client!, tool));

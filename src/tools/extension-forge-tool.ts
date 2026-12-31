@@ -7,6 +7,7 @@
  * self-improvement engines; it never edits Code Buddy's own `src/` tree.
  */
 
+import { StaleSkillReadError } from '../skills/registry-errors.js';
 import * as path from 'path';
 import type {
   ITool,
@@ -249,8 +250,19 @@ export class ExtensionForgeTool implements ITool {
     try {
       mutator.create(spec);
       const skillPath = path.join(skillsRoot, authoredName, 'SKILL.md');
-      await getSkillRegistry().registerSkillFile(skillPath, 'workspace');
-      if (!getSkillRegistry().get(authoredName)) {
+      const registry = getSkillRegistry();
+      try {
+        const registered = await registry.registerSkillFile(skillPath, 'workspace');
+        if (registry.get(authoredName) !== registered) {
+          throw new Error('skill registry refused the authored skill');
+        }
+      } catch (error) {
+        if (!(error instanceof StaleSkillReadError)) throw error;
+        // A newer pass owns publication. Never retry a stale read over its verdict.
+        await registry.waitForCurrentLoad();
+      }
+      const active = registry.get(authoredName);
+      if (active?.tier !== 'workspace' || path.resolve(active.sourcePath) !== path.resolve(skillPath)) {
         throw new Error('skill registry refused the authored skill');
       }
       return {

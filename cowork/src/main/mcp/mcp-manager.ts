@@ -1,3 +1,7 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
+import { guardStdioStart } from '../../../../src/mcp/guard-stdio-start.js';
+import { bindVisionEnvironment } from './vision-access.js';
+import { checkRequestAddress, isLocalOnly } from '../../../../src/providers/model-egress';
 /**
  * @module main/mcp/mcp-manager
  *
@@ -200,6 +204,7 @@ export class MCPManager {
 
         // Use login shell to get full environment including PATH
         // execFile avoids shell injection — args passed as array, not interpolated string
+        assertHostLaunch();
         const { stdout } = await execFileAsync(shell, ['-l', '-c', 'env'], {
           timeout: 5000,
           env: { HOME: homeDir },
@@ -268,6 +273,7 @@ export class MCPManager {
         'powershell.exe'
       );
       try {
+        assertHostLaunch();
         const { stdout } = await execFileAsync(
           psExe,
           [
@@ -538,7 +544,7 @@ export class MCPManager {
    */
   private createOAuthProvider(serverId: string, store: McpConfigStore): CoworkMcpOAuthProvider {
     return new CoworkMcpOAuthProvider({
-      openExternal: (url) => shell.openExternal(url),
+      openExternal: (url) => { checkRequestAddress(url); return shell.openExternal(url); },
       loadState: () => store.getOAuthState(serverId),
       saveState: (state) => store.setOAuthState(serverId, state),
     });
@@ -576,6 +582,7 @@ export class MCPManager {
    * connectionStatus is always set to 'connected' or 'failed'.
    */
   private async connectServerInternal(config: MCPServerConfig): Promise<void> {
+    if (config.type !== 'stdio' && config.url) checkRequestAddress(config.url);
     let transport: StdioClientTransport | SSEClientTransport | StreamableHTTPClientTransport;
     let commandForLogging = '';
     let argsForLogging: string[] = [];
@@ -587,6 +594,7 @@ export class MCPManager {
     let oauthProvider: CoworkMcpOAuthProvider | undefined;
 
     if (config.type === 'stdio') {
+      assertHostLaunch();
       if (!config.command) {
         throw new Error(`STDIO server ${config.name} requires a command`);
       }
@@ -687,6 +695,11 @@ export class MCPManager {
 
       // Get environment variables
       const env = await this.getEnhancedEnv(config.env || {});
+      if (isLocalOnly()) {
+        env.CODEBUDDY_LOCAL_ONLY = 'true';
+        if (isBuiltinServer) env.npm_config_offline = 'true';
+      }
+      if (isBuiltinServer) bindVisionEnvironment(env, this.cachedBaseEnv ?? {}, config.env ?? {});
       log('[MCPManager] Server auth env summary', {
         server: config.name,
         OPENAI_API_KEY: env.OPENAI_API_KEY?.trim() ? 'set' : 'unset',
@@ -737,6 +750,7 @@ export class MCPManager {
 
           const quotedCmd = command.includes(' ') ? `"${command}"` : command;
           log(`[MCPManager] Testing npx execution: ${quotedCmd} --version`);
+          assertHostLaunch();
           const testResult = await execAsync(`${quotedCmd} --version`, {
             timeout: 5000,
             env: env,
@@ -762,6 +776,7 @@ export class MCPManager {
       }
 
       // Create STDIO transport - it will spawn the process internally
+      assertHostLaunch();
       transport = new StdioClientTransport({
         command,
         args,
@@ -769,6 +784,7 @@ export class MCPManager {
         cwd: config.cwd || undefined,
       });
 
+      guardStdioStart(transport);
       log(`[MCPManager] STDIO transport created successfully`);
     } else if (config.type === 'sse') {
       if (!config.url) {
@@ -1203,6 +1219,7 @@ export class MCPManager {
     log(`[MCPManager] Chrome args: ${JSON.stringify(chromeArgs)}`);
 
     try {
+      assertHostLaunch();
       const chromeProcess = spawn(chromePath, chromeArgs, {
         detached: true,
         stdio: 'ignore',

@@ -2,6 +2,7 @@ import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
 import { spawn, execSync, spawnSync } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
+import { resolveSessionPath, sessionOutputPath, resolveWorkspaceOutputPath, validateWorkspacePath } from '../workspace/workspace-isolation.js';
 
 /**
  * Escape a string for safe use in shell commands
@@ -26,7 +27,9 @@ export interface ClipboardContent {
  * Works on Linux (xclip/xsel), macOS (pbcopy/pbpaste), and Windows (PowerShell)
  */
 export class ClipboardTool {
-  private readonly imageOutputDir = path.join(process.cwd(), '.codebuddy', 'clipboard');
+  private get imageOutputDir(): string {
+    return resolveWorkspaceOutputPath('.codebuddy', 'clipboard');
+  }
   private vfs = UnifiedVfsRouter.Instance;
 
   /**
@@ -85,28 +88,20 @@ export class ClipboardTool {
 
       if (platform === 'darwin') {
         const proc = spawn('pbcopy');
-        proc.stdin.write(text);
-        proc.stdin.end();
-        await this.waitForProcess(proc);
+        await this.waitForProcess(proc, text);
       } else if (platform === 'linux') {
         try {
           const proc = spawn('xclip', ['-selection', 'clipboard']);
-          proc.stdin.write(text);
-          proc.stdin.end();
-          await this.waitForProcess(proc);
+          await this.waitForProcess(proc, text);
         } catch {
           const proc = spawn('xsel', ['--clipboard', '--input']);
-          proc.stdin.write(text);
-          proc.stdin.end();
-          await this.waitForProcess(proc);
+          await this.waitForProcess(proc, text);
         }
       } else if (platform === 'win32') {
         // SECURITY: Use stdin to pass text instead of embedding in command string
         // This prevents PowerShell injection attacks from malicious text content
         const proc = spawn('powershell', ['-command', '$input | Set-Clipboard']);
-        proc.stdin.write(text);
-        proc.stdin.end();
-        await this.waitForProcess(proc);
+        await this.waitForProcess(proc, text);
       } else {
         return {
           success: false,
@@ -131,11 +126,14 @@ export class ClipboardTool {
    */
   async readImage(outputPath?: string): Promise<ToolResult> {
     try {
-      await this.vfs.ensureDir(this.imageOutputDir);
-
       const platform = process.platform;
       const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const imagePath = outputPath || path.join(this.imageOutputDir, `clipboard_${timestamp}.png`);
+      const imagePath = path.resolve(outputPath ? sessionOutputPath(outputPath) : path.join(this.imageOutputDir, `clipboard_${timestamp}.png`));
+      const checked = validateWorkspacePath(imagePath, 'clipboard', 'write');
+      if (!checked.valid) {
+        return { success: false, error: `Clipboard output refused: ${checked.error ?? 'invalid output path'}` };
+      }
+      await this.vfs.ensureDir(path.dirname(imagePath));
 
       if (platform === 'darwin') {
         // macOS: Use osascript to check for image and pngpaste to save
@@ -210,7 +208,7 @@ end try`;
    */
   async writeImage(imagePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), imagePath);
+      const resolvedPath = resolveSessionPath(imagePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -309,7 +307,7 @@ end try`;
    */
   async copyFilePath(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -332,7 +330,7 @@ end try`;
    */
   async copyFileContent(filePath: string): Promise<ToolResult> {
     try {
-      const resolvedPath = path.resolve(process.cwd(), filePath);
+      const resolvedPath = resolveSessionPath(filePath, 'clipboard');
 
       if (!await this.vfs.exists(resolvedPath)) {
         return {
@@ -450,7 +448,7 @@ end try`;
   /**
    * Helper to wait for a spawned process
    */
-  private waitForProcess(proc: ReturnType<typeof spawn>): Promise<void> {
+  private waitForProcess(proc: ReturnType<typeof spawn>, text: string): Promise<void> {
     return new Promise((resolve, reject) => {
       proc.on('close', (code) => {
         if (code === 0) {
@@ -460,6 +458,8 @@ end try`;
         }
       });
       proc.on('error', reject);
+      proc.stdin?.on?.('error', reject);
+      proc.stdin?.end(text);
     });
   }
 

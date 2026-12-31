@@ -24,7 +24,13 @@ vi.mock('../../src/ui/components/FileAutocomplete.js', () => ({ extractFileRefer
 vi.mock('../../src/utils/model-config.js', () => ({ loadModelConfig: () => [{ model: 'first-model' }, { model: 'second-model' }] }));
 afterEach(() => vi.clearAllMocks());
 
-function mount() {
+vi.mock('../../src/config/model-choices.js', async original => ({
+  ...await original<typeof import('../../src/config/model-choices.js')>(),
+  knownModelChoices: () => [],
+  refreshModelChoices: async () => ({ models: [] }),
+}));
+
+function mount(arrowAtLayout = false) {
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
   const stdout = Object.assign(new PassThrough(), { columns: 80, rows: 24 });
   stdout.resume();
@@ -35,6 +41,9 @@ function mount() {
     const [isStreaming, setIsStreaming] = useState(false);
     editor = useInputHandler({ agent: {} as CodeBuddyAgent, chatHistory, setChatHistory, isProcessing, setIsProcessing,
       isStreaming, setIsStreaming, setTokenCount() {}, setProcessingTime() {}, processingStartTime: useRef(0) });
+    React.useLayoutEffect(() => {
+      if (arrowAtLayout && editor.showModelSelection) stdin.write('\x1b[B');
+    }, [editor.showModelSelection]);
     return <><Text>{editor.input}</Text><ModelSelection models={editor.availableModels} selectedIndex={editor.selectedModelIndex} isVisible={editor.showModelSelection} currentModel="first-model" /></>;
   }
   const app = render(<App />, { stdin: stdin as unknown as NodeJS.ReadStream,
@@ -170,5 +179,17 @@ it('Right completes a file reference without submitting a message', async () => 
     app.stdin.write('\x1b[C');
     await vi.waitFor(() => expect(app.editor().input).toBe('@src/file.ts '));
     expect(ClientCommandDispatcher.dispatch).not.toHaveBeenCalled();
+  } finally { app.close(); }
+});
+
+it('takes the first arrow during the layout that opens the menu', async () => {
+  const app = mount(true);
+  try {
+    await vi.waitFor(() => expect(app.editor()).toBeDefined());
+    app.stdin.write('/model');
+    await vi.waitFor(() => expect(app.editor().input).toBe('/model'));
+    app.stdin.write('\r');
+    await vi.waitFor(() => expect(app.editor().showModelSelection).toBe(true));
+    await vi.waitFor(() => expect(app.editor().selectedModelIndex).toBe(1));
   } finally { app.close(); }
 });

@@ -26,6 +26,7 @@ import * as path from 'path';
 import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { writeFileAtomic } from '../utils/atomic-write.js';
+import { instructionFileRefusal, projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
 
 // ============================================================================
 // Types
@@ -108,10 +109,12 @@ export class KnowledgeManager {
   private entries: KnowledgeEntry[] = [];
   private loaded = false;
 
+  constructor(private readonly projectRoot: string = process.cwd()) {}
+
   private get searchDirs(): Array<{ dir: string; source: KnowledgeEntry['source'] }> {
     return [
       { dir: path.join(homedir(), '.codebuddy', 'knowledge'), source: 'global' },
-      { dir: path.join(process.cwd(), '.codebuddy', 'knowledge'), source: 'project' },
+      { dir: path.join(this.projectRoot, '.codebuddy', 'knowledge'), source: 'project' },
     ];
   }
 
@@ -141,7 +144,7 @@ export class KnowledgeManager {
     }
 
     // Single-file local override
-    const localKnowledge = path.join(process.cwd(), 'Knowledge.md');
+    const localKnowledge = path.join(this.projectRoot, 'Knowledge.md');
     if (existsSync(localKnowledge)) {
       await this.loadFile(localKnowledge, 'local');
     }
@@ -158,6 +161,10 @@ export class KnowledgeManager {
 
   private async loadFile(filePath: string, source: KnowledgeEntry['source']): Promise<void> {
     try {
+      const allowed = source === 'global'
+        ? instructionFileRefusal(filePath, this.projectRoot, true) === null
+        : projectInstructionFileAllowed(filePath, this.projectRoot);
+      if (!allowed) return;
       const raw = await fs.readFile(filePath, 'utf-8');
       const { meta, body } = parseFrontmatter(raw);
       const filename = path.basename(filePath, '.md');
@@ -181,7 +188,7 @@ export class KnowledgeManager {
    * Only loads overview, architecture, and key-concepts pages (highest value).
    */
   private async loadGeneratedDocs(): Promise<void> {
-    const docsDir = path.join(process.cwd(), '.codebuddy', 'docs');
+    const docsDir = path.join(this.projectRoot, '.codebuddy', 'docs');
     if (!existsSync(docsDir)) return;
 
     const priorityPages: Record<string, { priority: number; tags: string[] }> = {
@@ -202,6 +209,7 @@ export class KnowledgeManager {
         if (!matchedKey) continue;
 
         const filePath = path.join(docsDir, file);
+        if (!projectInstructionFileAllowed(filePath, this.projectRoot)) continue;
         const raw = await fs.readFile(filePath, 'utf-8');
         // Strip <details> blocks and footers to keep it compact
         const content = raw

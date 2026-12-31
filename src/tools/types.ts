@@ -1,4 +1,4 @@
-import { CodeBuddyTool } from "../codebuddy/client.js";
+import type { CodeBuddyTool } from "../codebuddy/client.js";
 
 /**
  * Categorization of tools for semantic grouping and selection.
@@ -45,6 +45,8 @@ export interface ToolMetadata {
   category: ToolCategory;
   /** List of keywords for TF-IDF search and semantic matching */
   keywords: string[];
+  /** Local retrieval only, never added to model-facing schemas. */
+  when?: { fr: string; en: string };
   /** Selection priority (higher = more likely to be selected) */
   priority: number;
   /** Human-readable description */

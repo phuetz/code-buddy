@@ -63,11 +63,13 @@ describe('i18n System', () => {
     expect(t('common.yes')).toBe('Oui');
   });
 
-  it('should auto-detect locale from LANG env', () => {
+  it('ignores LANG and LC_ALL without an explicit locale', () => {
     delete process.env.CODEBUDDY_LOCALE;
     process.env.LANG = 'fr_FR.UTF-8';
+    process.env.LC_ALL = 'fr_FR.UTF-8';
     resetI18n();
-    expect(getLocale()).toBe('fr');
+    expect(getLocale()).toBe('en');
+    expect(t('common.yes')).toBe('Yes');
   });
 
   it('should return en for unsupported locale in env', () => {
@@ -92,5 +94,18 @@ describe('i18n System', () => {
     expect(isLocaleSupported('fr')).toBe(true);
     expect(isLocaleSupported('ko')).toBe(false);
     expect(isLocaleSupported('pt')).toBe(false);
+  });
+});
+
+
+describe('CLI locale selection', () => {
+  it('uses English regardless of the operating system locale until explicitly selected', async () => {
+    const { initializeCliLocale, getLocale, t } = await import('../../src/i18n/index.js');
+    initializeCliLocale({ LANG: 'fr_FR.UTF-8', LC_ALL: 'fr_FR.UTF-8' });
+    expect(getLocale()).toBe('en');
+    expect(t('confirmation.feedback_option')).toContain('/deny <reason>');
+    initializeCliLocale({ CODEBUDDY_LOCALE: 'fr' });
+    expect(t('confirmation.feedback_option')).toContain('/deny <motif>');
+    initializeCliLocale({});
   });
 });

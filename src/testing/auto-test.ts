@@ -1,3 +1,4 @@
+import { runProjectTool } from '../security/project-tool.js';
 /**
  * Auto-Test Integration Module
  *
@@ -14,7 +15,6 @@
  * - RSpec (Ruby)
  */
 
-import { spawn, SpawnOptions } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { EventEmitter } from "events";
@@ -63,8 +63,11 @@ export interface CoverageResult {
  */
 export interface TestFrameworkConfig {
   name: string;
+  /** "npx" with a package of the project, or a program of PATH. */
   command: string;
   args: string[];
+  /** Before the test files. */
+  fileArgs?: string[];
   watchArgs?: string[];
   filePattern: RegExp;
   configFiles: string[];
@@ -106,6 +109,8 @@ export const BUILTIN_FRAMEWORKS: Record<string, TestFrameworkConfig> = {
     name: "Jest",
     command: "npx",
     args: ["jest", "--json", "--passWithNoTests"],
+    // Otherwise Jest reads each path as a regular expression.
+    fileArgs: ["--runTestsByPath"],
     watchArgs: ["--watch"],
     filePattern: /\.(test|spec)\.(js|jsx|ts|tsx)$/,
     configFiles: ["jest.config.js", "jest.config.ts", "jest.config.json"],
@@ -451,7 +456,7 @@ export class AutoTestManager extends EventEmitter {
   /**
    * Run tests
    */
-  private async runTests(args: string[]): Promise<TestResult> {
+  private async runTests(files: string[]): Promise<TestResult> {
     const framework = this.detectedFramework;
     if (!framework) {
       return {
@@ -467,68 +472,40 @@ export class AutoTestManager extends EventEmitter {
     }
 
     const startTime = Date.now();
-    const fullArgs = [...framework.args, ...args];
-
-    return new Promise((resolve) => {
-      const options: SpawnOptions = {
-        cwd: this.workingDirectory,
-        timeout: this.config.timeout,
-        shell: true,
+    const tool = [framework.command, ...framework.args, ...(files.length ? framework.fileArgs ?? [] : [])];
+    const { stdout, stderr, error } = await runProjectTool(
+      this.workingDirectory, tool, files, { timeout: this.config.timeout });
+    if (error) {
+      return this.lastResults = {
+        success: false,
+        passed: 0,
+        failed: 1,
+        skipped: 0,
+        total: 1,
+        duration: Date.now() - startTime,
+        tests: [{
+          name: "Test Runner Error",
+          suite: "",
+          status: "failed",
+          duration: 0,
+          error,
+        }],
+        framework: framework.name,
       };
+    }
 
-      let stdout = "";
-      let stderr = "";
-
-      const proc = spawn(framework.command, fullArgs, options);
-
-      proc.stdout?.on("data", (data) => {
-        stdout += data.toString();
-      });
-
-      proc.stderr?.on("data", (data) => {
-        stderr += data.toString();
-      });
-
-      proc.on("error", (error) => {
-        resolve({
-          success: false,
-          passed: 0,
-          failed: 1,
-          skipped: 0,
-          total: 1,
-          duration: Date.now() - startTime,
-          tests: [{
-            name: "Test Runner Error",
-            suite: "",
-            status: "failed",
-            duration: 0,
-            error: error.message,
-          }],
-          framework: framework.name,
-        });
-      });
-
-      proc.on("close", (_code) => {
-        const output = stdout || stderr;
-        const parsed = framework.parseOutput(output);
-        const duration = Date.now() - startTime;
-
-        const result: TestResult = {
-          success: parsed.success ?? false,
-          passed: parsed.passed ?? 0,
-          failed: parsed.failed ?? 0,
-          skipped: parsed.skipped ?? 0,
-          total: parsed.total ?? 0,
-          duration,
-          tests: parsed.tests ?? [],
-          coverage: parsed.coverage,
-          framework: framework.name,
-        };
-
-        this.lastResults = result;
-        resolve(result);
-      });
-    });
+    const parsed = framework.parseOutput(stdout || stderr);
+    return this.lastResults = {
+      success: parsed.success ?? false,
+      passed: parsed.passed ?? 0,
+      failed: parsed.failed ?? 0,
+      skipped: parsed.skipped ?? 0,
+      total: parsed.total ?? 0,
+      duration: Date.now() - startTime,
+      tests: parsed.tests ?? [],
+      coverage: parsed.coverage,
+      framework: framework.name,
+    };
   }
 
   /**

@@ -10,8 +10,8 @@ const coreMocks = vi.hoisted(() => {
   const chat = vi.fn();
   const ctor = vi.fn();
   class FakeCodeBuddyClient {
-    constructor(apiKey: string, model?: string, baseURL?: string) {
-      ctor(apiKey, model, baseURL);
+    constructor(apiKey: string, model?: string, baseURL?: string, options?: unknown) {
+      ctor(apiKey, model, baseURL, options);
     }
     chat(...args: unknown[]) {
       return chat(...args);
@@ -36,6 +36,11 @@ import { runConfigApiTest } from '../src/main/config/config-test-routing';
 
 function createConfig(): AppConfig {
   return {
+    onboardingCompleted: true,
+    theme: 'light',
+    thinkingLevel: 'off',
+    contextOptimizationMode: 'auto',
+    memoryStrategy: 'auto',
     provider: 'openai',
     apiKey: 'sk-test',
     baseUrl: 'https://api.openai.com/v1',
@@ -229,7 +234,7 @@ describe('runConfigApiTest — chatgpt OAuth routing', () => {
 
     expect(result.ok).toBe(true);
     expect(mocks.probeWithClaudeSdk).not.toHaveBeenCalled();
-    expect(coreMocks.ctor).toHaveBeenCalledWith('oauth-chatgpt', 'gpt-5.5', undefined);
+    expect(coreMocks.ctor).toHaveBeenCalledWith('oauth-chatgpt', 'gpt-5.5', undefined, { explicitModel: true, enableFallbacks: false });
   });
 
   it('maps an empty Codex body to a server_error (the historical false negative, now explicit)', async () => {

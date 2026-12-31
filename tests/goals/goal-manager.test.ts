@@ -11,6 +11,10 @@ import {
   DEFAULT_JUDGE_TIMEOUT_MS,
   DEFAULT_MAX_TURNS,
 } from '../../src/goals/goal-state.js';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les réglages d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 function fakeJudge(...results: GoalJudgeResult[]): GoalJudgeFn {
   const queue = [...results];

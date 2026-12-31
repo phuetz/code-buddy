@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 import type { LookupOptions } from 'node:dns';
 import { Agent, type Dispatcher } from 'undici';
 import { logger } from '../utils/logger.js';
@@ -94,6 +95,7 @@ export async function safeFetchFollow(
   let currentHeaders = new Headers(init.headers);
 
   for (let redirectCount = 0; ; redirectCount += 1) {
+    checkRequestAddress(currentUrl);
     const check = await assertRedirectTargetIsSafe(currentUrl);
     const [pinnedAddress] = check.addresses ?? [];
 
@@ -125,8 +127,14 @@ export async function safeFetchFollow(
     const nextUrl = new URL(location, currentUrl);
     const currentOrigin = new URL(currentUrl).origin;
     if (nextUrl.origin !== currentOrigin) {
+      // Like undici's own redirect handling: credentials never cross origins.
       currentHeaders = new Headers(currentHeaders);
       currentHeaders.delete('authorization');
+      currentHeaders.delete('cookie');
+      currentHeaders.delete('proxy-authorization');
+      for (const key of ['x-api-key', 'x-goog-api-key', 'xi-api-key', 'x-subscription-token']) {
+        currentHeaders.delete(key);
+      }
     }
 
     if (shouldRewriteToGet(response.status, currentMethod)) {

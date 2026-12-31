@@ -5,7 +5,7 @@
  * reste visible, et elle n'est pas appliquée.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 
 import { runConfigSet, runConfigUnset } from './config-cli.js';
 import {
@@ -19,6 +19,7 @@ import {
   type PolicyRepair,
 } from './domain-policy.js';
 import { parseTOML, resolveUserConfigFile } from './toml-config.js';
+import { logger } from '../utils/logger.js';
 
 export interface PolicyCycleReport {
   ok: boolean;
@@ -43,8 +44,8 @@ export function readPolicyFile(filePath: string): {
   findings: PolicyFinding[];
   error?: string;
 } {
-  if (!existsSync(filePath)) return { source: null, policy: null, findings: [] };
   try {
+    if (!lstatSync(filePath, { throwIfNoEntry: false })) return { source: null, policy: null, findings: [] };
     const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'));
     if (!isRecord(parsed)) {
       return {
@@ -63,6 +64,7 @@ export function readPolicyFile(filePath: string): {
     return { source: filePath, policy: loaded.policy, findings: loaded.findings };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    logger.warn(`Politique illisible : ${filePath}`, { error: message });
     return {
       source: filePath,
       policy: null,
@@ -78,9 +80,8 @@ export function readPolicyFile(filePath: string): {
 }
 
 export function loadPolicy(systemPath: string, userPath: string): ReturnType<typeof readPolicyFile> {
-  if (existsSync(systemPath)) return readPolicyFile(systemPath);
-  if (existsSync(userPath)) return readPolicyFile(userPath);
-  return { source: null, policy: null, findings: [] };
+  const system = readPolicyFile(systemPath);
+  return system.source === null ? readPolicyFile(userPath) : system;
 }
 
 export function assessPolicy(input: {

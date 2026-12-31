@@ -165,7 +165,13 @@ export function mapProviderError(rawMessage: string, provider?: string): string 
     return `${prefix} — Hint: request timed out. Retry in a few seconds or run /switch to a different provider.`;
   }
   if (lower.includes('econnrefused') || lower.includes('enotfound') || lower.includes('network') || lower.includes('fetch failed')) {
-    return `${prefix} — Hint: network error reaching the provider. Check your connection, proxy, or base URL (buddy config get ${provider ?? 'base_url'}).`;
+    // A model family is not necessarily a registered environment variable.
+    const hostKeys = new Map([
+      ['ollama', 'OLLAMA_HOST'], ['lmstudio', 'LMSTUDIO_HOST'],
+      ['openai', 'OPENAI_BASE_URL'], ['grok', 'GROK_BASE_URL'], ['xai', 'GROK_BASE_URL'],
+    ]);
+    const key = hostKeys.get(provider?.toLowerCase() ?? '') ?? 'CODEBUDDY_BASE_URL';
+    return `${prefix} — Hint: network error reaching the provider. Check your connection, proxy, or base URL (buddy config get ${key}).`;
   }
 
   // Server errors

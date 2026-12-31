@@ -11,7 +11,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { createHash } from 'node:crypto';
-import { parseBashCommand } from '../security/bash-parser.js';
+import { programName } from '../security/normalized-command-paths.js';
+import { analyzeShellCommand, projectRoots, refusalWords, refusedByRule } from '../security/command-analysis.js';
+import { systemProgram } from '../security/command-forms.js';
+import { isPathInside } from '../security/path-comparison.js';
 
 // ============================================================================
 // Types
@@ -25,18 +28,7 @@ const UNSAFE_BARE_PREFIXES = new Set([
   'sudo', 'su', 'doas', 'env', 'git',
 ]);
 
-/**
- * Prefix rule — Codex-inspired token-array prefix matching.
- *
- * Unlike glob/regex `PolicyRule` which matches a command string, a PrefixRule
- * matches the exact token array prefix of the parsed command.  This is safer
- * than regex because it avoids bypass via quoting/encoding tricks.
- *
- * Example: `prefix: ['git', 'push']` will match `git push origin main` but
- * NOT `echo git push` because the first token is `echo`.
- *
- * When multiple prefix rules match, the longest prefix wins (most specific).
- */
+// Allow and ask use exact prefixes. Denials match the same words in any order.
 export interface PrefixRule {
   id: string;
   /** Exact token-array prefix that must match argv[0..prefix.length-1] */
@@ -110,6 +102,8 @@ export interface ShellPolicyEvaluation extends PolicyEvaluation {
   parsedSegments: string[][];
   segmentEvaluations: PolicyEvaluation[];
   complex: boolean;
+  /** The prompt concerns parsing alone. Keep isolation after local review. */
+  reviewOnly?: boolean;
   approvalKey: string;
 }
 
@@ -534,69 +528,25 @@ export class ExecPolicy extends EventEmitter {
    * Evaluate command against policy
    */
   evaluate(command: string, args: string[] = [], workDir: string = process.cwd()): PolicyEvaluation {
-    const fullCommand = [command, ...args].join(' ');
-
-    // Check for dangerous patterns first
-    if (this.config.detectDangerous) {
-      const dangerous = this.detectDangerous(fullCommand);
-      if (dangerous) {
-        const evaluation: PolicyEvaluation = {
-          command,
-          args,
-          workDir,
-          matchedRule: null,
-          action: 'deny',
-          reason: `Dangerous pattern detected: ${dangerous.description} (${dangerous.severity})`,
-          constraints: {},
-          timestamp: Date.now(),
-        };
-        this.recordAudit(evaluation);
-        return evaluation;
-      }
-    }
-
-    // Keep every matching rule and let the most restrictive decision win.
-    // Priority only breaks ties between rules with the same decision. This is
-    // safer than first-match wins: a broad allow can no longer hide a precise
-    // deny/prompt rule loaded later.
-    const matchingRules = this.rules.filter(
-      (rule) => rule.enabled && this.matchesRule(command, args, workDir, rule),
-    );
-    if (matchingRules.length > 0) {
-      matchingRules.sort((a, b) => {
-        const actionDelta = this.actionRank(b.action) - this.actionRank(a.action);
-        return actionDelta !== 0 ? actionDelta : b.priority - a.priority;
-      });
-      const rule = matchingRules[0];
-      if (rule) {
-        const evaluation: PolicyEvaluation = {
-          command,
-          args,
-          workDir,
-          matchedRule: rule,
-          action: rule.action,
-          reason: `Matched rule: ${rule.name}`,
-          constraints: rule.constraints || {},
-          timestamp: Date.now(),
-        };
-        this.recordAudit(evaluation);
-        return evaluation;
-      }
-    }
-
-    // No rule matched, use default action
-    const evaluation: PolicyEvaluation = {
-      command,
-      args,
-      workDir,
-      matchedRule: null,
-      action: this.config.defaultAction,
-      reason: 'No matching rule, using default action',
-      constraints: {},
-      timestamp: Date.now(),
-    };
+    const dangerous = this.config.detectDangerous && this.detectDangerous([command, ...args].join(' '));
+    const rule = !dangerous && this.rules.filter(r => r.enabled && this.matchesRule(command, args, workDir, r))
+      .sort((a, b) => this.actionRank(b.action) - this.actionRank(a.action) || b.priority - a.priority)[0];
+    const evaluation = dangerous
+      ? this.makeEvaluation(command, args, workDir, 'deny', `Dangerous pattern detected: ${dangerous.description} (${dangerous.severity})`)
+      : rule ? { ...this.makeEvaluation(command, args, workDir, rule.action, `Matched rule: ${rule.name}`),
+        matchedRule: rule, constraints: rule.constraints ?? {} }
+      : this.makeEvaluation(command, args, workDir, this.config.defaultAction, 'No matching rule, using default action');
     this.recordAudit(evaluation);
     return evaluation;
+  }
+
+  /** True when this bundled rule is the only one that asks: no operator rule says so too. */
+  isOnlyAskingRule(id: string, { command, args, workDir }: PolicyEvaluation): boolean {
+    if (this.checkPrefix([command, ...args], workDir)) return false;
+    const asking = this.rules.filter(
+      (rule) => rule.enabled && rule.action === 'ask' && this.matchesRule(command, args, workDir, rule),
+    );
+    return asking.length > 0 && asking.every((rule) => rule.id === id);
   }
 
   /**
@@ -614,11 +564,13 @@ export class ExecPolicy extends EventEmitter {
    * This is evaluated BEFORE regex/glob rules to give prefix rules higher
    * specificity. Call this from evaluate() or use checkPrefix() standalone.
    */
-  checkPrefix(argv: string[]): PrefixRule | null {
+  checkPrefix(argv: string[], workDir = process.cwd()): PrefixRule | null {
+    const command = { commands: [{ name: programName(argv[0] ?? ''), args: argv.slice(1), cwd: workDir, lexicalCwd: workDir }],
+      fallback: [], uncertainDirs: new Set<string>(), spelled: new Map<string, string[]>(), roots: projectRoots(workDir) };
     const matches = this.prefixRules.filter((rule) =>
       rule.enabled &&
-      argv.length >= rule.prefix.length &&
-      rule.prefix.every((token, index) => token === argv[index]),
+      (rule.prefix.every((token, index) => token === argv[index]) ||
+        (rule.action === 'deny' && refusedByRule(rule.prefix, command, true))),
     );
     matches.sort((a, b) => {
       const actionDelta = this.actionRank(b.action) - this.actionRank(a.action);
@@ -679,7 +631,7 @@ export class ExecPolicy extends EventEmitter {
     const args = argv.slice(1);
 
     // 1. Prefix rules (token-array, most specific)
-    const prefixMatch = this.checkPrefix(argv);
+    const prefixMatch = this.checkPrefix(argv, workDir);
     if (prefixMatch) {
       const evaluation: PolicyEvaluation = {
         command,
@@ -699,25 +651,32 @@ export class ExecPolicy extends EventEmitter {
     return this.evaluate(command, args, workDir);
   }
 
-  /**
-   * Evaluate a complete shell expression, not just its first binary.
-   *
-   * Every AST segment is checked independently. Unknown commands and shell
-   * constructs with write redirections/substitutions are confined to the OS
-   * sandbox; explicit prompts and denials remain stronger.
-   */
-  evaluateShellCommand(shellCommand: string, workDir: string = process.cwd()): ShellPolicyEvaluation {
-    const parsed = parseBashCommand(shellCommand);
+  evaluateShellCommand(shellCommand: string, workDir = process.cwd(), shell?: string,
+    parsed = analyzeShellCommand(shellCommand, workDir, shell ?? 'sh')): ShellPolicyEvaluation {
     const parsedSegments: string[][] = [];
     const segmentEvaluations: PolicyEvaluation[] = [];
 
-    for (const segment of parsed.commands) {
-      const normalizedCommand = this.normalizeCommandName(segment.command);
-      const argv = [normalizedCommand, ...segment.args];
+    type Words = Pick<typeof parsed.commands[number], 'name' | 'args' | 'operands' | 'verbIndex'>;
+    const denial = ({ name, args, operands, verbIndex }: Words, dirs: Iterable<string>) => {
+      const forms = verbIndex ? [args, args.slice(verbIndex), operands] : [args, operands];
+      for (const cwd of dirs) {
+        const rule = this.rules.find(r => r.enabled && r.action === 'deny' && forms.some(words => this.matchesRule(name, words, cwd, r)));
+        if (rule) return { ...this.makeEvaluation(name, args, cwd, 'deny', 'Denied by rule: ' + rule.name), matchedRule: rule };
+      }
+      return undefined;
+    };
+    for (const cmd of parsed.commands) {
+      const { command, name, args, cwd, lexicalCwd } = cmd;
+      const argv = [systemProgram(command) ? name : command, ...args];
       parsedSegments.push(argv);
-      segmentEvaluations.push(this.evaluateArgv(argv, workDir));
+      segmentEvaluations.push(denial(cmd, new Set([cwd, lexicalCwd])) ?? this.evaluateArgv(argv, cwd));
     }
-
+    for (const words of refusalWords(parsed)) {
+      const deny = denial(words, parsed.uncertainDirs);
+      if (deny) { segmentEvaluations.push(deny); break; }
+    }
+    const refusal = this.prefixRules.find(r => r.enabled && r.action === 'deny' && refusedByRule(r.prefix, parsed, true));
+    if (refusal) segmentEvaluations.push(this.makeEvaluation('', [], workDir, 'deny', 'Denied by rule: ' + refusal.prefix.join(' ')));
     if (segmentEvaluations.length === 0) {
       const fallback = this.makeEvaluation(
         '',
@@ -731,12 +690,13 @@ export class ExecPolicy extends EventEmitter {
         parsedSegments,
         segmentEvaluations,
         complex: true,
+        reviewOnly: true,
         approvalKey: this.buildApprovalKey(shellCommand, workDir, parsedSegments),
       };
     }
 
-    const complex = parsed.warnings.length > 0 || this.hasComplexShellSyntax(shellCommand);
-    const hasWriteRedirection = this.hasUnquotedWriteRedirection(shellCommand);
+    const complex = parsed.warnings.length > 0 || !!parsed.complex;
+    const hasWriteRedirection = parsed.writes ?? parsed.hasRedirection;
 
     const ordered = [...segmentEvaluations].sort(
       (a, b) => this.actionRank(b.action) - this.actionRank(a.action),
@@ -745,7 +705,10 @@ export class ExecPolicy extends EventEmitter {
     let action = strongest?.action ?? 'ask';
     let reason = strongest?.reason ?? 'No policy decision';
 
-    if ((complex || hasWriteRedirection) && this.actionRank(action) < this.actionRank('sandbox')) {
+    if (parsed.warnings.length && this.actionRank(action) < this.actionRank('ask')) {
+      action = 'ask';
+      reason = 'Unknown shell form requires review';
+    } else if ((complex || hasWriteRedirection) && this.actionRank(action) < this.actionRank('sandbox')) {
       action = 'sandbox';
       reason = complex
         ? 'Complex shell syntax requires workspace sandboxing'
@@ -764,6 +727,7 @@ export class ExecPolicy extends EventEmitter {
       parsedSegments,
       segmentEvaluations,
       complex,
+      ...(parsed.warnings.length && action === 'ask' && strongest?.action !== 'ask' && { reviewOnly: true }),
       approvalKey: this.buildApprovalKey(shellCommand, workDir, parsedSegments),
     };
     this.recordAudit(result);
@@ -985,83 +949,6 @@ export class ExecPolicy extends EventEmitter {
     };
   }
 
-  /**
-   * Match well-known system binary paths by basename, but never reinterpret an
-   * arbitrary executable such as `/tmp/git` as the trusted `git` command.
-   */
-  private normalizeCommandName(command: string): string {
-    if (!command.includes('/') && !command.includes('\\')) return command;
-    const normalized = command.replace(/\\/g, '/');
-    const trustedPrefixes = ['/bin/', '/usr/bin/', '/usr/local/bin/', '/sbin/', '/usr/sbin/'];
-    if (trustedPrefixes.some((prefix) => normalized.startsWith(prefix))) {
-      return path.posix.basename(normalized);
-    }
-    return normalized;
-  }
-
-  /** Detect substitutions/control structures that must never inherit a broad allow. */
-  private hasComplexShellSyntax(command: string): boolean {
-    let quote: 'none' | 'single' | 'double' = 'none';
-    let escaped = false;
-    for (let i = 0; i < command.length; i += 1) {
-      const char = command[i];
-      const next = command[i + 1];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (char === "'" && quote !== 'double') {
-        quote = quote === 'single' ? 'none' : 'single';
-        continue;
-      }
-      if (char === '"' && quote !== 'single') {
-        quote = quote === 'double' ? 'none' : 'double';
-        continue;
-      }
-      if (quote === 'single') continue;
-      if (char === '`') return true;
-      if (char === '$' && next === '(') return true;
-      if ((char === '<' || char === '>') && next === '(') return true;
-      if (char === '<' && next === '<') return true;
-      if (char === '\n' || char === '\r') return true;
-    }
-    return quote !== 'none';
-  }
-
-  /** Detect unquoted `>`, `>>` and `&>` while ignoring descriptor duplication (`2>&1`). */
-  private hasUnquotedWriteRedirection(command: string): boolean {
-    let quote: 'none' | 'single' | 'double' = 'none';
-    let escaped = false;
-    for (let i = 0; i < command.length; i += 1) {
-      const char = command[i];
-      const next = command[i + 1];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (char === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (char === "'" && quote !== 'double') {
-        quote = quote === 'single' ? 'none' : 'single';
-        continue;
-      }
-      if (char === '"' && quote !== 'single') {
-        quote = quote === 'double' ? 'none' : 'double';
-        continue;
-      }
-      if (quote !== 'none') continue;
-      if (char === '&' && next === '>') return true;
-      if (char === '>' && next !== '&' && next !== '(') return true;
-    }
-    return false;
-  }
-
   private buildApprovalKey(command: string, workDir: string, segments: string[][]): string {
     const canonicalCwd = path.resolve(workDir);
     const digest = createHash('sha256')
@@ -1071,59 +958,17 @@ export class ExecPolicy extends EventEmitter {
   }
 
   private matchesRule(command: string, args: string[], workDir: string, rule: PolicyRule): boolean {
-    // Match command pattern
-    let commandMatches = false;
-
-    if (rule.isRegex) {
-      const regex = new RegExp(rule.pattern);
-      commandMatches = regex.test(command);
-    } else {
-      // Glob-style matching
-      commandMatches = this.matchGlob(command, rule.pattern);
-    }
-
-    if (!commandMatches) return false;
-
-    // Check constraints
-    if (rule.constraints) {
-      // Check allowed args
-      if (rule.constraints.allowedArgs) {
-        const argsStr = args.join(' ');
-        const allowed = rule.constraints.allowedArgs.some(pattern => {
-          const regex = new RegExp(pattern);
-          return regex.test(argsStr);
-        });
-        if (!allowed && args.length > 0) return false;
-      }
-
-      // Check denied args
-      if (rule.constraints.deniedArgs) {
-        const argsStr = args.join(' ');
-        const denied = rule.constraints.deniedArgs.some(pattern => {
-          const regex = new RegExp(pattern);
-          return regex.test(argsStr);
-        });
-        if (denied) return false;
-      }
-
-      // Check allowed directories
-      if (rule.constraints.allowedDirs) {
-        const inAllowed = rule.constraints.allowedDirs.some(dir =>
-          workDir.startsWith(dir)
-        );
-        if (!inAllowed) return false;
-      }
-
-      // Check denied directories
-      if (rule.constraints.deniedDirs) {
-        const inDenied = rule.constraints.deniedDirs.some(dir =>
-          workDir.startsWith(dir)
-        );
-        if (inDenied) return false;
-      }
-    }
-
-    return true;
+    const matches = rule.isRegex ? new RegExp(rule.pattern).test(command)
+      : this.matchGlob(command, rule.pattern) || (rule.action === 'deny' && this.matchGlob(programName(command), programName(rule.pattern)));
+    if (!matches || !rule.constraints) return matches;
+    const { allowedArgs, deniedArgs, allowedDirs, deniedDirs } = rule.constraints;
+    const text = args.join(' ');
+    const test = (pattern: string) => new RegExp(pattern).test(text);
+    if (allowedArgs && (rule.action === 'deny' || args.length) && !allowedArgs.some(test)) return false;
+    if (deniedArgs?.some(test)) return false;
+    const inside = (dir: string) => isPathInside(workDir, dir.replace(/(?<=[^:])[/\\]+$/, ''));
+    if (allowedDirs && !allowedDirs.some(inside)) return false;
+    return !deniedDirs?.some(inside);
   }
 
   private matchGlob(str: string, pattern: string): boolean {

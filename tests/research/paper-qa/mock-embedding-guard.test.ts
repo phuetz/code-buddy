@@ -23,10 +23,10 @@
 import os from 'node:os';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-// The provider dynamically imports @xenova/transformers on first use; mock it
+// The provider dynamically imports @huggingface/transformers on first use; mock it
 // so "local model" behavior is fully controlled (no ONNX model, no network).
 const pipelineMock = vi.hoisted(() => vi.fn());
-vi.mock('@xenova/transformers', () => ({ pipeline: pipelineMock }));
+vi.mock('@huggingface/transformers', () => ({ pipeline: pipelineMock }));
 
 import { EmbeddingProvider } from '../../../src/embeddings/embedding-provider.js';
 import { PassageIndex } from '../../../src/research/paper-qa/passage-index.js';

@@ -13,6 +13,8 @@ import * as fs from 'fs';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  realpathSync: jest.fn((value: string) => value),
+  lstatSync: jest.fn(() => ({ isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false, nlink: 1 })),
   readFileSync: jest.fn(),
   writeFileSync: jest.fn(),
   rmSync: jest.fn(),
@@ -22,18 +24,17 @@ jest.mock('fs', () => {
 
 // Mock better-sqlite3 module
 const mockDb = {
+  pragma: jest.fn(),
   exec: jest.fn(),
   prepare: jest.fn(),
   close: jest.fn(),
   transaction: jest.fn(),
 };
-const mockSqlite = jest.fn(() => mockDb);
+const mockSqlite = jest.fn(function() { return mockDb; });
 jest.mock('better-sqlite3', () => ({ __esModule: true, default: mockSqlite }), { virtual: true });
-
-// Mock alasql module
-const mockAlasql = jest.fn() as jest.Mock & { tables: Record<string, unknown> };
-mockAlasql.tables = {};
-jest.mock('alasql', () => ({ __esModule: true, default: mockAlasql }), { virtual: true });
+// This suite covers native SQLite and the last-resort parser; portable SQLite
+// is exercised with its real engine in sql-agent-portable.test.ts.
+vi.mock('sql.js', () => { throw new Error('portable binding unavailable'); });
 
 describe('SQLAgent', () => {
   let agent: SQLAgent;
@@ -54,8 +55,10 @@ describe('SQLAgent', () => {
     });
 
     // Reset mock db
+    mockSqlite.mockImplementation(function() { return mockDb; });
     mockDb.exec.mockReturnValue(undefined);
     mockDb.prepare.mockReturnValue({
+      reader: true,
       run: jest.fn(function() { return { changes: 1 }; }),
       all: jest.fn(() => [
         { name: 'John', age: '30', city: 'NYC' },
@@ -64,11 +67,7 @@ describe('SQLAgent', () => {
     });
     mockDb.transaction.mockImplementation((fn: (rows: unknown[]) => void) => fn);
 
-    // Reset alasql
-    mockAlasql.mockReturnValue([
-      { name: 'John', age: 30, city: 'NYC' },
-      { name: 'Jane', age: 25, city: 'LA' },
-    ]);
+
   });
 
   describe('Constructor and Configuration', () => {
@@ -122,16 +121,19 @@ describe('SQLAgent', () => {
       }));
     });
 
-    it('should fall back to alasql when better-sqlite3 unavailable', async () => {
+    it('should retain the restricted fallback when neither SQLite engine can load', async () => {
       mockSqlite.mockImplementation(function() {
         throw new Error('Module not found');
       });
 
       const freshAgent = new SQLAgent();
-
+      const initialized = jest.spyOn(freshAgent, 'emit');
       await freshAgent.initialize();
-
       expect(freshAgent.isReady()).toBe(true);
+      expect(initialized).toHaveBeenCalledWith('initialized', expect.objectContaining({ engine: 'basic' }));
+      const result = await freshAgent.execute({ action: 'query', params: { query: 'SELECT 2 + 3 AS total' } });
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/fallback|SELECT/i);
     });
   });
 
@@ -195,7 +197,7 @@ describe('SQLAgent', () => {
         // Use a basic query that the fallback parser can handle
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -210,7 +212,7 @@ describe('SQLAgent', () => {
       it('should return error when no query specified', async () => {
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -222,7 +224,7 @@ describe('SQLAgent', () => {
       it('should handle query on JSON file', async () => {
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.json'],
+          inputFiles: ['./data.json'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -236,7 +238,7 @@ describe('SQLAgent', () => {
       it('should handle query on JSONL file', async () => {
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.jsonl'],
+          inputFiles: ['./data.jsonl'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -270,7 +272,7 @@ describe('SQLAgent', () => {
       it('should list tables from input files', async () => {
         const task: AgentTask = {
           action: 'tables',
-          inputFiles: ['/test/data.csv', '/test/users.json'],
+          inputFiles: ['./data.csv', './users.json'],
         };
 
         const result = await agent.execute(task);
@@ -295,7 +297,7 @@ describe('SQLAgent', () => {
       it('should return schema for table', async () => {
         const task: AgentTask = {
           action: 'schema',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -319,7 +321,7 @@ describe('SQLAgent', () => {
       it('should return error when table not found', async () => {
         const task: AgentTask = {
           action: 'schema',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: { table: 'nonexistent' },
         };
 
@@ -334,7 +336,7 @@ describe('SQLAgent', () => {
       it('should import data from files', async () => {
         const task: AgentTask = {
           action: 'import',
-          inputFiles: ['/test/data.csv', '/test/users.json'],
+          inputFiles: ['./data.csv', './users.json'],
         };
 
         const result = await agent.execute(task);
@@ -359,8 +361,8 @@ describe('SQLAgent', () => {
       it('should handle export query to CSV', async () => {
         const task: AgentTask = {
           action: 'export',
-          inputFiles: ['/test/data.csv'],
-          outputFile: '/test/output.csv',
+          inputFiles: ['./data.csv'],
+          outputFile: './output.csv',
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -374,8 +376,8 @@ describe('SQLAgent', () => {
       it('should handle export query to JSON', async () => {
         const task: AgentTask = {
           action: 'export',
-          inputFiles: ['/test/data.csv'],
-          outputFile: '/test/output.json',
+          inputFiles: ['./data.csv'],
+          outputFile: './output.json',
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -388,8 +390,8 @@ describe('SQLAgent', () => {
       it('should return error when no query specified', async () => {
         const task: AgentTask = {
           action: 'export',
-          inputFiles: ['/test/data.csv'],
-          outputFile: '/test/output.csv',
+          inputFiles: ['./data.csv'],
+          outputFile: './output.csv',
         };
 
         const result = await agent.execute(task);
@@ -401,7 +403,7 @@ describe('SQLAgent', () => {
       it('should return error when no output file specified', async () => {
         const task: AgentTask = {
           action: 'export',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -458,7 +460,7 @@ describe('SQLAgent', () => {
       it('should return error for unknown action', async () => {
         const task: AgentTask = {
           action: 'unknown',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -474,7 +476,7 @@ describe('SQLAgent', () => {
 
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/nonexistent/file.csv'],
+          inputFiles: ['./nonexistent/file.csv'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -487,7 +489,7 @@ describe('SQLAgent', () => {
       it('should handle unsupported file type', async () => {
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.pdf'],
+          inputFiles: ['./data.pdf'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -502,7 +504,7 @@ describe('SQLAgent', () => {
 
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.json'],
+          inputFiles: ['./data.json'],
           params: { query: 'SELECT * FROM data' },
         };
 
@@ -519,7 +521,7 @@ describe('SQLAgent', () => {
 
         const task: AgentTask = {
           action: 'query',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: { query: 'INVALID SQL QUERY' },
         };
 
@@ -553,7 +555,7 @@ describe('SQLAgent', () => {
 
       const task: AgentTask = {
         action: 'schema',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);
@@ -567,7 +569,7 @@ describe('SQLAgent', () => {
 
       const task: AgentTask = {
         action: 'schema',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);
@@ -580,7 +582,7 @@ describe('SQLAgent', () => {
 
       const task: AgentTask = {
         action: 'schema',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);
@@ -597,7 +599,7 @@ describe('SQLAgent', () => {
     it('should infer column types from data', async () => {
       const task: AgentTask = {
         action: 'schema',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);

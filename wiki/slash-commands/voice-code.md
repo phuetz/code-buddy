@@ -24,7 +24,6 @@ Configurer la conversion de la voix en commandes ou en code.
 
 Attendu : Statut du pipeline voice-to-code
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/voice-code/terminal.txt)
 
 ## Invocation prévue
 

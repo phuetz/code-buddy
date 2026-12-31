@@ -1,3 +1,4 @@
+import { modelFetch, guardedModelFetch } from '../../../../src/providers/model-egress';
 import type { ApiTestInput, ApiTestResult, ProviderModelInfo } from '../../renderer/types';
 import * as crypto from 'crypto';
 import { isLoopbackBaseUrl } from '../../shared/network/loopback';
@@ -139,7 +140,7 @@ export async function fetchOllamaModelIndex(input: {
   }
 
   const request = (async (): Promise<OllamaModelIndexResult> => {
-    const response = await fetch(`${baseUrl}/models`, {
+    const response = await modelFetch(`${baseUrl}/models`, {
       method: 'GET',
       headers: buildHeaders(input.apiKey),
       signal: AbortSignal.timeout(resolveModelsTimeoutMs(baseUrl)),
@@ -191,7 +192,7 @@ export async function fetchOllamaVersion(input: {
   try {
     const normalizedBase = normalizeOllamaBaseUrl(input.baseUrl);
     const nativeBase = ollamaNativeBaseUrl(normalizedBase ?? 'http://localhost:11434/v1');
-    const response = await (input.fetchImpl ?? fetch)(`${nativeBase}/api/version`, {
+    const response = await guardedModelFetch(input.fetchImpl)(`${nativeBase}/api/version`, {
       signal: AbortSignal.timeout(3000),
     });
     if (!response.ok) return null;
@@ -210,7 +211,7 @@ export async function testOllamaConnection(input: ApiTestInput): Promise<ApiTest
       if (!model) {
         return { ok: false, errorType: 'unknown', details: 'missing_model' };
       }
-      const response = await fetch(`${buildBaseUrl(input.baseUrl)}/chat/completions`, {
+      const response = await modelFetch(`${buildBaseUrl(input.baseUrl)}/chat/completions`, {
         method: 'POST',
         headers: buildHeaders(input.apiKey),
         body: JSON.stringify({
@@ -268,7 +269,7 @@ export async function fetchOllamaModelInfo(input: {
   }
 
   try {
-    const response = await fetch(`${nativeBase}/api/show`, {
+    const response = await modelFetch(`${nativeBase}/api/show`, {
       method: 'POST',
       headers: buildHeaders(input.apiKey),
       body: JSON.stringify({ name: input.model }),

@@ -1,3 +1,4 @@
+import { checkRequestAddress } from '../providers/model-egress.js';
 /**
  * OAuth provider bridge for HTTP MCP transports.
  *
@@ -202,6 +203,7 @@ export class MCPStoredOAuthProvider implements OAuthClientProvider {
     const signal = this.flowAbort.signal;
     const url = authorizationUrl.toString();
     this.pending = (async () => {
+      checkRequestAddress(url);
       const state = this.stateValue ?? this.state();
       const opts = { signal };
       let code: string;

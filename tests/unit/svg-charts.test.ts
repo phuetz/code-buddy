@@ -109,7 +109,7 @@ const {
   };
 });
 
-vi.mock('d3-node', () => ({ default: mockD3Node }));
+vi.mock('d3-node', () => ({ D3Node: mockD3Node }));
 
 vi.mock('@resvg/resvg-js', () => ({
   Resvg: mockResvg,

@@ -2,6 +2,7 @@
  * Tests for Workspace Isolation Module
  */
 
+import { vi } from 'vitest';
 import * as path from 'path';
 import * as os from 'os';
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,8 @@ import {
   initializeWorkspaceIsolation,
   validateWorkspacePath,
   isPathInWorkspace,
+  sessionWritePath,
+  sessionDirectory,
 } from '../../src/workspace/workspace-isolation';
 import { repoScratchRoot } from '../helpers/tmp.js';
 
@@ -32,6 +35,68 @@ describe('WorkspaceIsolation', () => {
   });
 
   describe('Path Validation', () => {
+    it('resolves relative paths from the active session directory', () => {
+      const parent = mkdtempSync(path.join(os.tmpdir(), 'codebuddy-relative-workspace-'));
+      const workspace = path.join(parent, 'workspace');
+      const sessionDirectory = path.join(workspace, 'packages', 'api');
+      mkdirSync(sessionDirectory, { recursive: true });
+      const scoped = new WorkspaceIsolation({ workspaceRoot: workspace });
+
+      try {
+        expect(scoped.validatePath('src/app.ts').resolved).toBe(path.join(workspace, 'src', 'app.ts'));
+        const run = scoped.sessionScope(workspace, sessionDirectory);
+        run(() => {
+          const result = scoped.validatePath('src/app.ts');
+          expect(result.valid).toBe(true);
+          expect(result.resolved).toBe(path.join(sessionDirectory, 'src', 'app.ts'));
+        });
+      } finally {
+        rmSync(parent, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    });
+
+    it('keeps the session active in a host subdirectory that is also the process cwd', () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'session-root-'));
+      const sub = path.join(root, 'packages');
+      mkdirSync(sub);
+      const scoped = new WorkspaceIsolation({ workspaceRoot: root });
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(sub);
+      try {
+        scoped.sessionScope(root, sub)(() => {
+          const checked = scoped.validatePath('app.ts', 'save', 'write');
+          expect(checked.valid).toBe(true);
+          expect(checked.resolved).toBe(path.join(sub, 'app.ts'));
+          expect(sessionWritePath('app.ts', 'save')).toBe(checked.resolved);
+          expect(sessionDirectory()).toBe(sub);
+        });
+        expect(sessionWritePath('app.ts', 'save')).toBe('app.ts');
+      } finally {
+        cwd.mockRestore();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('checks where a relative path will actually be used without a session', () => {
+      const root = mkdtempSync(path.join(os.tmpdir(), 'unscoped-root-'));
+      try {
+        const workspace = getWorkspaceIsolation({ workspaceRoot: root, strictMode: true });
+        const relative = 'notes.txt';
+        expect(workspace.validatePath(relative, 'save', 'write')).toMatchObject({
+          valid: false, reason: 'outside_workspace',
+        });
+        expect(isPathInWorkspace(relative)).toBe(false);
+        expect(workspace.isWorkspaceWrite(relative)).toBe(false);
+        expect(workspace.validatePath(path.join(root, relative), 'save', 'write').valid).toBe(true);
+        workspace.sessionScope(root, root)(() => {
+          expect(workspace.validatePath(relative, 'save', 'write').valid).toBe(true);
+          expect(isPathInWorkspace(relative)).toBe(true);
+          expect(workspace.isWorkspaceWrite(relative)).toBe(true);
+        });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
     it('should allow paths within workspace', () => {
       const filePath = path.join(testWorkspace, 'src', 'file.ts');
       const result = isolation.validatePath(filePath);

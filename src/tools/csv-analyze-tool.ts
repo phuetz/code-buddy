@@ -1,10 +1,29 @@
+import { cleanPreviewValue, maskKeyCells, ToolPreview } from './tool-preview.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
+import { resolveSessionPath } from '../workspace/workspace-isolation.js';
 import { checkSecretFileAccess, formatSecretRefusal } from '../security/secret-files.js';
 import { inferColumnTypes, numericStats, parseCsv } from './csv/csv-parse.js';
 
 const MAX_CSV_BYTES = 5 * 1024 * 1024;
+
+export const CSV_ANALYZE_TOOL_DEFINITION = {
+  type: 'function' as const,
+  function: {
+    name: 'csv_analyze',
+    description: 'Read a CSV file: dimensions, column types, numeric statistics, and row preview.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Path to the CSV file.' },
+        delimiter: { type: 'string', description: 'Field delimiter, default comma.' },
+        maxPreview: { type: 'number', description: 'Maximum preview rows.' },
+      },
+      required: ['path'],
+    },
+  },
+};
 const DEFAULT_PREVIEW_ROWS = 5;
 const MAX_PREVIEW_ROWS = 50;
 
@@ -30,6 +49,7 @@ export class CsvAnalyzeTool {
       }
 
       const rows = parseCsv(buffer.toString('utf8'), delimiter);
+      maskKeyCells(rows);
       if (rows.length === 0) {
         return { success: false, error: 'CSV is empty' };
       }
@@ -54,7 +74,7 @@ async function resolveReadableCsvPath(inputPath: string): Promise<string> {
     throw new Error('path must not contain NUL bytes');
   }
 
-  const resolved = path.resolve(inputPath);
+  const resolved = resolveSessionPath(inputPath, 'csv_analyze');
   const verdict = checkSecretFileAccess(resolved, 'read');
   if (verdict.secret) throw new Error(formatSecretRefusal(resolved, verdict));
   const root = path.parse(resolved).root;
@@ -91,7 +111,7 @@ function renderMarkdown(
   maxPreview: number,
 ): string {
   const lines: string[] = [];
-  lines.push(`# CSV analysis: ${escapeMarkdown(filename)}`);
+  lines.push(`# CSV analysis: ${escapeMarkdown(cleanPreviewValue(filename))}`);
   lines.push('');
   lines.push(`- Rows: ${dataRows.length}`);
   lines.push(`- Columns: ${header.length}`);
@@ -101,11 +121,11 @@ function renderMarkdown(
   lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
 
   for (const column of columns) {
-    const stats = column.type === 'number'
+    const stats = column.type === 'number' && !ToolPreview.sensitiveColumn(column.name)
       ? numericStats(dataRows.map((row) => row[column.index] ?? ''))
       : null;
     lines.push([
-      `| ${escapeTableCell(column.name)}`,
+      `| ${escapeTableCell(cleanPreviewValue(column.name))}`,
       column.type,
       String(column.nonNulls),
       String(column.nulls),
@@ -123,10 +143,11 @@ function renderMarkdown(
     return lines.join('\n');
   }
 
-  lines.push(`| ${header.map((value) => escapeTableCell(value)).join(' | ')} |`);
+  lines.push(`| ${header.map((value) => escapeTableCell(cleanPreviewValue(value))).join(' | ')} |`);
   lines.push(`| ${header.map(() => '---').join(' | ')} |`);
   for (const row of dataRows.slice(0, maxPreview)) {
-    lines.push(`| ${row.map((value) => escapeTableCell(value)).join(' | ')} |`);
+    lines.push(`| ${row.map((value, index) => ToolPreview.sensitiveColumn(header[index] ?? '', value, header)
+      ? '[REDACTED]' : escapeTableCell(cleanPreviewValue(value))).join(' | ')} |`);
   }
 
   if (dataRows.length > maxPreview) {

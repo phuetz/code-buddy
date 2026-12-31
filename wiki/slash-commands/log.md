@@ -22,7 +22,6 @@ consultation des métadonnées du journal en l'absence de fichier existant.
 
 Attendu : Affichage du chemin et des informations du fichier journal
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/log/terminal.txt)
 
 ## Invocation prévue
 

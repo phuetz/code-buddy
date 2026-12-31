@@ -1,19 +1,34 @@
 import { EnhancedCommands } from '../../../src/channels/pro/enhanced-commands.js';
-import { execSync } from 'child_process';
+import * as childProcess from 'child_process';
+import { execFileSync, execSync } from 'child_process';
 
-jest.mock('child_process', () => ({
-  execSync: jest.fn(),
-}));
+// execFileSync : sonde des filtres de git-safety (voir tests/helpers/git-filter-probe.ts) ;
+// tout autre appel, avec ou sans shell, prend la réponse suivante de la même file.
+jest.mock('child_process', async () => {
+  const { isGitFilterProbe, throwNoGitFilterConfigured } = await import('../../helpers/git-filter-probe.js');
+  const answer = jest.fn();
+  return {
+    answer,
+    execFileSync: jest.fn((file: unknown, args: unknown) =>
+      isGitFilterProbe(file, args) ? throwNoGitFilterConfigured() : answer(file, args)),
+    execSync: jest.fn((command: unknown) => answer(command)),
+  };
+});
 
-const mockExecSync = execSync as jest.MockedFunction<typeof execSync>;
+// File commune des réponses, puis les deux façons de lancer un programme.
+const mockAnswer = (childProcess as unknown as { answer: jest.Mock }).answer;
+const shellCommands = (): string[] => (execSync as unknown as jest.Mock).mock.calls.map((call) => String(call[0]));
+const directCalls = (): unknown[][] => (execFileSync as unknown as jest.Mock).mock.calls.map((call) => [call[0], call[1]]);
 
 interface MockAuthManager {
+  checkScope: jest.Mock;
   grantTemporaryFullAccess: jest.Mock;
   revokeTemporaryAccess: jest.Mock;
 }
 
 function createMockAuthManager(): MockAuthManager {
   return {
+    checkScope: jest.fn(() => ({ allowed: true })),
     grantTemporaryFullAccess: jest.fn(),
     revokeTemporaryAccess: jest.fn(),
   };
@@ -37,7 +52,7 @@ describe('EnhancedCommands', () => {
 
   describe('handleRepo', () => {
     it('should return structured repo info from git commands', () => {
-      mockExecSync
+      mockAnswer
         .mockReturnValueOnce('https://github.com/user/repo.git')  // remote
         .mockReturnValueOnce('main')                                // branch
         .mockReturnValueOnce('42')                                  // commit count
@@ -58,7 +73,7 @@ describe('EnhancedCommands', () => {
     });
 
     it('should handle git errors gracefully', () => {
-      mockExecSync.mockImplementation(function() {
+      mockAnswer.mockImplementation(function() {
         throw new Error('not a git repository');
       });
 
@@ -74,7 +89,7 @@ describe('EnhancedCommands', () => {
 
   describe('handleBranch', () => {
     it('should return structured branch info', () => {
-      mockExecSync
+      mockAnswer
         .mockReturnValueOnce('feature-branch')  // current branch
         .mockReturnValueOnce('')                 // rev-parse --verify main
         .mockReturnValueOnce(' 3 files changed, 20 insertions(+), 5 deletions(-)') // diff stat
@@ -93,7 +108,7 @@ describe('EnhancedCommands', () => {
     });
 
     it('should use provided branch name', () => {
-      mockExecSync
+      mockAnswer
         .mockReturnValueOnce('')   // rev-parse --verify main
         .mockReturnValueOnce('1 file changed') // diff stat
         .mockReturnValueOnce('0')  // behind
@@ -105,10 +120,13 @@ describe('EnhancedCommands', () => {
       if (result.success) {
         expect(result.data.branch).toBe('my-branch');
       }
+      // Le nom reçu ne passe jamais par un shell.
+      expect(shellCommands().join('\n')).not.toContain('my-branch');
+      expect(directCalls().filter(([file, args]) => file === 'git' && String(args).includes('my-branch'))).toHaveLength(3);
     });
 
     it('should handle errors gracefully', () => {
-      mockExecSync.mockImplementation(function() {
+      mockAnswer.mockImplementation(function() {
         throw new Error('bad revision');
       });
 
@@ -127,7 +145,7 @@ describe('EnhancedCommands', () => {
         { number: 1, title: 'Fix bug', author: { login: 'alice' }, updatedAt: '2024-01-01' },
         { number: 2, title: 'Add feature', author: { login: 'bob' }, updatedAt: '2024-01-02' },
       ];
-      mockExecSync.mockReturnValueOnce(JSON.stringify(prs));
+      mockAnswer.mockReturnValueOnce(JSON.stringify(prs));
 
       const result = commands.handlePR('chat1');
 
@@ -153,7 +171,7 @@ describe('EnhancedCommands', () => {
         deletions: 3,
         changedFiles: 2,
       };
-      mockExecSync.mockReturnValueOnce(JSON.stringify(pr));
+      mockAnswer.mockReturnValueOnce(JSON.stringify(pr));
 
       const result = commands.handlePR('chat1', '42');
 
@@ -169,10 +187,12 @@ describe('EnhancedCommands', () => {
         expect(result.data.body).toBe('This fixes the crash on startup');
         expect(result.data.url).toBe('https://github.com/user/repo/pull/42');
       }
+      expect(execSync).not.toHaveBeenCalled();
+      expect(directCalls()).toEqual([['gh', expect.arrayContaining(['pr', 'view', '42'])]]);
     });
 
     it('should handle gh CLI errors', () => {
-      mockExecSync.mockImplementation(function() {
+      mockAnswer.mockImplementation(function() {
         throw new Error('gh: command not found');
       });
 

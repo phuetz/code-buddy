@@ -8,13 +8,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { execSync } from 'child_process';
+import { execFileSync, execSync } from 'child_process';
+import { captureOperatorOnlyEnv, resetOperatorOnlyEnvSnapshot } from '../../src/security/operator-env-snapshot.js';
+import { gitNullDevice } from '../../src/utils/git-safety.js';
+import { resolveExecutable } from '../../src/utils/command-exists.js';
+import { createIsolatedHome } from '../helpers/isolated-home.js';
 import { GitTool } from '../../src/tools/git-tool';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 
 // Auto-approve all confirmation prompts in tests
 ConfirmationService.getInstance().setSessionFlag('bashCommands', true);
 
+const home = createIsolatedHome('git-tool-home-');
 let tmpDir: string;
 let git: GitTool;
 
@@ -43,20 +48,599 @@ function createAndCommit(filename: string, content: string, message: string): st
 beforeEach(() => {
   // Create a fresh temporary directory for each test
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-tool-test-'));
-  runGit('init');
-  runGit('config user.email "test@example.com"');
-  runGit('config user.name "Test User"');
+  home.enter();
+  vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
+  for (const role of ['AUTHOR', 'COMMITTER']) {
+    for (const field of ['NAME', 'EMAIL', 'DATE']) vi.stubEnv(`GIT_${role}_${field}`, undefined);
+  }
+  runGit('init -q');
+  runGit('config --global user.email "test@example.invalid"');
+  runGit('config --global user.name "Test User"');
 
   git = new GitTool(tmpDir);
 });
 
 afterEach(() => {
+  resetOperatorOnlyEnvSnapshot();
+  vi.unstubAllEnvs();
+  home.leave();
   // Clean up temp directory
   try {
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   } catch {
     // Ignore cleanup errors on Windows
   }
+});
+
+describe('GitTool line endings with real Git', () => {
+  function blob(spec: string, cwd = tmpDir) {
+    return execFileSync('git', ['show', spec], { cwd, encoding: 'utf8' });
+  }
+
+  it('commits one changed line in a CRLF clone without adding CR to the blob', async () => {
+    runGit('config core.autocrlf false');
+    const text = Array.from({ length: 10 }, (_, i) => `line ${i}\n`).join('');
+    createAndCommit('a.txt', text, 'seed');
+    runGit('config --global core.autocrlf true');
+    runGit('clone -q . copy');
+    const copy = path.join(tmpDir, 'copy');
+    const file = path.join(copy, 'a.txt');
+    const tool = new GitTool(copy);
+    const original = fs.readFileSync(file, 'utf8');
+    expect(original).toBe(text.replaceAll('\n', '\r\n'));
+    fs.utimesSync(file, 1000000000, 1000000000); // force status to recheck the clean CRLF file
+    expect.soft((await tool.getStatus()).unstaged).toEqual([]);
+    fs.writeFileSync(file, original.replace('line 4', 'four'));
+    expect(runGit('diff --numstat', copy)).toBe('1\t1\ta.txt');
+    const diff = await tool.getDiff();
+    const added = await tool.add(['a.txt']);
+    expect(added.success, added.error).toBe(true);
+    const committed = await tool.commit('one line');
+    expect(committed.success, committed.error).toBe(true);
+    expect.soft(runGit('show --numstat --format= HEAD', copy)).toBe('1\t1\ta.txt');
+    expect.soft(blob('HEAD:a.txt', copy)).toBe(text.replace('line 4', 'four'));
+    expect(diff.match(/^\+[^+].*$/gm)).toEqual(['+four']);
+  });
+
+  it.each(['local', 'included', 'worktree'])('keeps %s core.autocrlf ahead of the global value', async scope => {
+    runGit('config --global core.autocrlf true');
+    if (scope === 'included') {
+      fs.writeFileSync(path.join(tmpDir, '.git', 'extra'), '[core]\nautocrlf = false\n');
+      runGit('config include.path extra');
+    } else {
+      if (scope === 'worktree') runGit('config extensions.worktreeConfig true');
+      runGit(`config --${scope} core.autocrlf false`);
+    }
+    fs.writeFileSync(path.join(tmpDir, 'a.txt'), 'a\r\n');
+    expect((await git.add(['a.txt'])).success).toBe(true);
+    expect(blob(':a.txt')).toBe('a\r\n');
+  });
+
+  it('applies core.eol on checkout while respecting explicit attributes', async () => {
+    runGit('config --global core.autocrlf false');
+    const eol = process.platform === 'win32' ? 'lf' : 'crlf';
+    runGit(`config --global core.eol ${eol}`);
+    const fixed = eol === 'lf' ? 'crlf' : 'lf';
+    createAndCommit('.gitattributes', `*.txt text\nfixed.txt text eol=${fixed}\n`, 'attributes');
+    createAndCommit('fixed.txt', 'fixed\n', 'fixed');
+    createAndCommit('auto.txt', 'auto\n', 'auto');
+    for (const file of ['fixed.txt', 'auto.txt']) {
+      fs.writeFileSync(path.join(tmpDir, file), 'changed\n');
+      expect((await git.checkout(file)).success).toBe(true);
+    }
+    expect(fs.readFileSync(path.join(tmpDir, 'fixed.txt'), 'utf8')).toBe(fixed === 'lf' ? 'fixed\n' : 'fixed\r\n');
+    expect(fs.readFileSync(path.join(tmpDir, 'auto.txt'), 'utf8')).toBe(eol === 'lf' ? 'auto\n' : 'auto\r\n');
+  });
+
+  it('honours safecrlf and the operator snapshot without following global includes', async () => {
+    runGit('config --global core.autocrlf input');
+    runGit('config --global core.safecrlf true');
+    const other = path.join(tmpDir, '.gitconfig');
+    fs.writeFileSync(other, '[core]\nautocrlf = false\nsafecrlf = false\n');
+    execFileSync('git', ['config', '--global', 'include.path', other], { cwd: tmpDir });
+    captureOperatorOnlyEnv();
+    vi.stubEnv('HOME', tmpDir);
+    vi.stubEnv('GIT_CONFIG_GLOBAL', other);
+    fs.writeFileSync(path.join(tmpDir, 'a.txt'), 'a\r\n');
+    expect((await git.add(['a.txt'])).success).toBe(false);
+    expect(runGit('ls-files')).toBe('');
+    runGit('config core.safecrlf false');
+    expect((await git.add(['a.txt'])).success).toBe(true);
+    expect(blob(':a.txt')).toBe('a\n');
+  });
+
+  // On POSIX, supply an isolated system file after GitTool strips inherited
+  // GIT_* variables. Git itself still honours GIT_CONFIG_NOSYSTEM.
+  it.skipIf(process.platform === 'win32')('uses system defaults, then global overrides, and invents no settings', async () => {
+    // Inventory probes deliberately narrow PATH to this one directory.
+    fs.symlinkSync(resolveExecutable('git')!, path.join(home.path, 'real-git'));
+    fs.writeFileSync(path.join(home.path, 'git'), [
+      '#!/bin/sh', 'export GIT_CONFIG_SYSTEM="${0%/*}/system"', 'exec "${0%/*}/real-git" "$@"', '',
+    ].join('\n'), { mode: 0o700 });
+    vi.stubEnv('PATH', home.path + path.delimiter + process.env.PATH);
+    const system = path.join(home.path, 'system');
+    fs.writeFileSync(system, '');
+    for (const file of ['absent', 'system', 'global']) {
+      if (file === 'system') fs.writeFileSync(system, '[core]\nautocrlf\n');
+      if (file === 'global') runGit('config --global core.autocrlf OFF');
+      fs.writeFileSync(path.join(tmpDir, file), 'a\r\n');
+      const result = await git.add([file]);
+      expect(result.success, result.error).toBe(true);
+      expect(blob(`:${file}`)).toBe(file === 'system' ? 'a\n' : 'a\r\n');
+    }
+  });
+
+  it('refuses to stage when the profile cannot be parsed', async () => {
+    fs.writeFileSync(path.join(home.path, '.gitconfig'), '[invalid\n');
+    fs.writeFileSync(path.join(tmpDir, 'a.txt'), 'a\r\n');
+    const result = await git.add(['a.txt']);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Cannot read Git configuration safely');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(home.path, 'absent'));
+    expect(runGit('ls-files')).toBe('');
+  });
+
+  it('rejects an invalid global value without staging or echoing it', async () => {
+    runGit('config --global core.autocrlf invalid-value');
+    fs.writeFileSync(path.join(tmpDir, 'a.txt'), 'a\r\n');
+    const result = await git.add(['a.txt']);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('core.autocrlf');
+    expect(result.error).not.toContain('invalid-value');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(home.path, 'absent'));
+    expect(runGit('ls-files')).toBe('');
+  });
+});
+
+describe('GitTool identity with real Git', () => {
+  const identity = () => execFileSync('git', ['log', '-1', '--format=%an|%ae|%cn|%ce'], {
+    cwd: tmpDir, encoding: 'utf8',
+  }).trim();
+
+  beforeEach(() => {
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'change\n');
+    runGit('add edit.js');
+  });
+
+  function useOnlyLocalIdentity() {
+    // Empty global fields also mask any system identity on the test host.
+    for (const key of ['user.name', 'user.email']) {
+      execFileSync('git', ['config', '--global', key, ''], { cwd: tmpDir });
+    }
+    runGit('config user.name Repository');
+    runGit('config user.email repository@example.invalid');
+  }
+
+  function prepareCherryPick() {
+    runGit('commit -qm seed');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'picked\n');
+    runGit('-c user.name=Source -c user.email=source@example.invalid commit -qam source');
+    const source = runGit('rev-parse HEAD');
+    runGit('checkout -q HEAD~1');
+    return source;
+  }
+
+  it.each(['commit', 'autoCommit'])('uses only global identity for %s without importing other settings', async method => {
+    const excludes = path.join(home.path, 'ignore');
+    fs.writeFileSync(excludes, 'visible.js\n');
+    fs.writeFileSync(path.join(tmpDir, 'visible.js'), '');
+    execFileSync('git', ['config', '--global', 'core.excludesFile', excludes], { cwd: tmpDir });
+    runGit('check-ignore visible.js');
+    expect((await git.getStatus()).untracked).toContain('visible.js');
+    const result = method === 'commit' ? await git.commit('change') :
+      await git.autoCommit({ addAll: false, message: 'change' });
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Test User|test@example.invalid|Test User|test@example.invalid');
+  });
+
+  it.each(['commit', 'autoCommit'])('refuses %s before recording a private global address', async method => {
+    runGit('commit -qm seed');
+    const head = runGit('rev-parse HEAD');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'next\n');
+    runGit('add edit.js');
+    runGit('config user.email work@example.invalid');
+    const result = method === 'commit' ? await git.commit('change') :
+      await git.autoCommit({ addAll: false, message: 'change' });
+    expect(runGit('rev-parse HEAD'), `Latest identity: ${identity()}`).toBe(head);
+    expect(runGit('show :edit.js')).toBe('next');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Test User <test@example.invalid>');
+    expect(result.error).toMatch(/repository/i);
+    for (const role of ['AUTHOR', 'COMMITTER']) {
+      for (const field of ['NAME', 'EMAIL']) expect(result.error).toContain(`GIT_${role}_${field}`);
+    }
+  });
+
+  it('checks a linked worktree name without echoing or executing repository text', async () => {
+    runGit('commit -qm seed');
+    runGit('config extensions.worktreeConfig true');
+    const linked = path.join(tmpDir, 'linked checkout');
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', linked], { cwd: tmpDir });
+    execFileSync('git', ['config', '--worktree', 'user.name', 'LOCAL\n\x1b[31m$(echo bad > FIRED)'], { cwd: linked });
+    fs.writeFileSync(path.join(linked, 'edit.js'), 'linked\n');
+    runGit('add edit.js', linked);
+    const result = await new GitTool(linked).commit('linked');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Test User <test@example.invalid>');
+    expect(result.error).not.toMatch(/LOCAL|FIRED|\p{Cc}/u);
+    expect(fs.existsSync(path.join(linked, 'FIRED'))).toBe(false);
+    expect(runGit('rev-parse HEAD', linked)).toBe(runGit('rev-parse HEAD'));
+  });
+
+  it('checks only missing fields when the author email is explicit', async () => {
+    runGit('config user.email test@example.invalid');
+    vi.stubEnv('GIT_AUTHOR_EMAIL', 'author@example.invalid');
+    captureOperatorOnlyEnv();
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Project');
+    vi.stubEnv('GIT_COMMITTER_NAME', 'Project');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'project@example.invalid');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Test User|author@example.invalid|Test User|test@example.invalid');
+  });
+
+  it('credits an explicit author while checking the matching committer', async () => {
+    runGit('config user.name "Test User"');
+    runGit('config user.email test@example.invalid');
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Other');
+    vi.stubEnv('GIT_AUTHOR_EMAIL', 'other@example.invalid');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Other|other@example.invalid|Test User|test@example.invalid');
+  });
+
+  it('refuses a stash with a different local name before touching the worktree', async () => {
+    runGit('commit -qm seed');
+    runGit('config user.name Repository');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'next\n');
+    const result = await git.stash('save');
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/repository/i);
+    expect(runGit('stash list')).toBe('');
+    expect(fs.readFileSync(path.join(tmpDir, 'edit.js'), 'utf8')).toBe('next\n');
+  });
+
+  it('refuses a cherry-pick with a different local email before applying it', async () => {
+    const source = prepareCherryPick();
+    const head = runGit('rev-parse HEAD');
+    runGit('config user.email work@example.invalid');
+    const result = await git.cherryPick(source);
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/repository/i);
+    expect(runGit('rev-parse HEAD')).toBe(head);
+    expect(runGit('status --porcelain')).toBe('');
+  });
+
+  it('allows an explicit operator identity despite a different repository identity', async () => {
+    runGit('config user.name Repository');
+    runGit('config user.email work@example.invalid');
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Author');
+    vi.stubEnv('GIT_AUTHOR_EMAIL', 'author@example.invalid');
+    vi.stubEnv('GIT_COMMITTER_NAME', 'Committer');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'committer@example.invalid');
+    captureOperatorOnlyEnv();
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Author|author@example.invalid|Committer|committer@example.invalid');
+  });
+
+  it.each(['gitdir', 'onbranch', 'hasconfig', 'system', 'local', 'worktree', 'command'])(
+    'vetoes an effective %s include without trusting its contents', async kind => {
+      const file = path.join(home.path, 'profile');
+      fs.writeFileSync(file, '[user]\nemail = included@example.invalid\n');
+      const set = (...args: string[]) => execFileSync('git', ['config', ...args], { cwd: tmpDir });
+      if (kind === 'system') {
+        // A system role beats the global user.email.
+        fs.writeFileSync(file, '[author]\nemail = included@example.invalid\n');
+        vi.stubEnv('GIT_CONFIG_SYSTEM', path.join(home.path, 'system'));
+        vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+        fs.writeFileSync(path.join(home.path, 'system'), '[include]\npath = profile\n');
+      } else if (kind === 'command') {
+        vi.stubEnv('GIT_CONFIG_COUNT', '1');
+        vi.stubEnv('GIT_CONFIG_KEY_0', 'include.path');
+        vi.stubEnv('GIT_CONFIG_VALUE_0', file);
+      } else if (kind === 'local' || kind === 'worktree') {
+        if (kind === 'worktree') set('extensions.worktreeConfig', 'true');
+        set('--' + kind, 'include.path', file);
+      } else {
+        set('remote.team.url', 'https://example.invalid/team');
+        const condition = {
+          // Git's own spelling: on Windows, TEMP can differ from the disk by its case.
+          gitdir: 'gitdir:' + runGit('rev-parse --absolute-git-dir'),
+          onbranch: 'onbranch:' + runGit('symbolic-ref --short HEAD'),
+          hasconfig: 'hasconfig:remote.*.url:https://example.invalid/**',
+        }[kind];
+        set('--global', 'includeIf.' + condition + '.path', file);
+      }
+      expect(runGit('var GIT_AUTHOR_IDENT')).toContain('included@example.invalid');
+      const result = await git.commit('change');
+      expect(result.success, result.success ? identity() : result.error).toBe(false);
+      expect(result.error).toContain('Git identity mismatch');
+      expect(result.error).not.toContain('included@example.invalid');
+    },
+  );
+
+  it('does not trust an included identity even when no direct profile exists', async () => {
+    fs.writeFileSync(path.join(home.path, '.gitconfig'), '[include]\npath = profile\n');
+    fs.writeFileSync(path.join(home.path, 'profile'), '[user]\nname = Included\nemail = included@example.invalid\n');
+    const result = await git.commit('change');
+    expect(result.error).toContain('Git identity unknown');
+  });
+
+  // A delayed writer releases a broken implementation so it cannot leave a blocked Git behind.
+  it.skipIf(process.platform === 'win32')('bounds a read of an included FIFO', async () => {
+    const fifo = path.join(home.path, 'pipe');
+    execFileSync('mkfifo', [fifo]);
+    runGit('config --global include.path pipe');
+    const start = performance.now();
+    const rescue = setInterval(() => {
+      if (performance.now() - start < 6000) return;
+      fs.open(fifo, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK, (err, fd) => {
+        if (!err) fs.closeSync(fd);
+      });
+    }, 100);
+    try {
+      const result = await git.commit('change');
+      expect(result.error).toContain('Cannot read Git configuration safely');
+    } finally {
+      clearInterval(rescue);
+    }
+  });
+
+  it.each(['author.name', 'author.email', 'committer.name', 'committer.email'])(
+    'refuses a local %s even with matching user settings', async key => {
+      runGit('config user.email test@example.invalid');
+      runGit('config ' + key + ' ' + (key.endsWith('email') ? 'local@example.invalid' : 'Local'));
+      const result = await git.commit('change');
+      expect(result.success, result.success ? identity() : result.error).toBe(false);
+      expect(result.error).toContain('Git identity mismatch');
+      expect(result.error).not.toMatch(/local@example|Local/);
+    },
+  );
+
+  it('prefers global role fields even to local user fields', async () => {
+    for (const role of ['author', 'committer']) {
+      runGit('config --global ' + role + '.name ' + role);
+      runGit('config --global ' + role + '.email ' + role + '@example.invalid');
+    }
+    runGit('config user.email local@example.invalid');
+    runGit('config user.name Local');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('author|author@example.invalid|committer|committer@example.invalid');
+  });
+
+  it.each(['global', 'system', 'count', 'parameters', 'both'])('honours operator %s config only for identity', async kind => {
+    const file = path.join(home.path, 'operator');
+    fs.writeFileSync(file, '[user]\nname = Test User\nemail = work@example.invalid\n[core]\nautocrlf = invalid\n');
+    if (kind === 'global') vi.stubEnv('GIT_CONFIG_GLOBAL', file);
+    if (kind === 'system') {
+      vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(home.path, 'missing'));
+      vi.stubEnv('GIT_CONFIG_SYSTEM', file);
+      vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+    }
+    if (kind === 'count' || kind === 'both') {
+      vi.stubEnv('GIT_CONFIG_COUNT', '2');
+      vi.stubEnv('GIT_CONFIG_KEY_0', 'user.email');
+      vi.stubEnv('GIT_CONFIG_VALUE_0', kind === 'both' ? 'first@example.invalid' : 'work@example.invalid');
+      vi.stubEnv('GIT_CONFIG_KEY_1', 'core.autocrlf');
+      vi.stubEnv('GIT_CONFIG_VALUE_1', 'invalid');
+    }
+    if (kind === 'parameters' || kind === 'both') {
+      vi.stubEnv('GIT_CONFIG_PARAMETERS', "'user.email'='work@example.invalid'");
+    }
+    captureOperatorOnlyEnv();
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'changed@example.invalid');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', "'user.email=changed@example.invalid'");
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    vi.unstubAllEnvs();
+    expect(identity()).toBe('Test User|work@example.invalid|Test User|work@example.invalid');
+  });
+
+  it('does not silently replace undecodable profile bytes in an email', async () => {
+    fs.appendFileSync(path.join(home.path, '.gitconfig'), Buffer.from('[user]\nemail = test\xff@example.invalid\n', 'latin1'));
+    const result = await git.commit('change');
+    expect(result.error).toBe('Cannot read Git configuration safely.');
+  });
+
+  it('refuses invalid operator parameters without leaking their contents', async () => {
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', 'malformed@example.invalid');
+    const result = await git.commit('change');
+    expect(result.error).toBe('Cannot read Git configuration safely.');
+  });
+
+  it('uses the command scope after the last local and worktree entries', async () => {
+    runGit('config extensions.worktreeConfig true');
+    runGit('config --worktree user.email local@example.invalid');
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', "'user.email=command@example.invalid'");
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Test User|command@example.invalid|Test User|command@example.invalid');
+  });
+
+  it('respects disabled global and system files', async () => {
+    vi.stubEnv('GIT_CONFIG_SYSTEM', path.join(home.path, '.gitconfig'));
+    vi.stubEnv('GIT_CONFIG_GLOBAL', gitNullDevice());
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+    const result = await git.commit('change');
+    expect(result.error).toContain('Git identity unknown');
+  });
+
+  it.each(['local', 'worktree'])('uses only the final %s email', async scope => {
+    runGit('config user.email previous@example.invalid');
+    if (scope === 'worktree') runGit('config extensions.worktreeConfig true');
+    runGit('config --' + scope + ' --add user.email test@example.invalid');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Test User|test@example.invalid|Test User|test@example.invalid');
+  });
+
+  it('keeps the original author with only an explicit committer', async () => {
+    const source = prepareCherryPick();
+    runGit('config user.email local@example.invalid');
+    vi.stubEnv('GIT_COMMITTER_NAME', 'Operator');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'work@example.invalid');
+    const result = await git.cherryPick(source);
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Source|source@example.invalid|Operator|work@example.invalid');
+  });
+
+  it('leaves the index alone when default autoCommit refuses identity', async () => {
+    runGit('config user.email local@example.invalid');
+    const before = runGit('ls-files --stage');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'unstaged\n');
+    fs.writeFileSync(path.join(tmpDir, 'untracked.js'), 'new\n');
+    const review = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
+    try {
+      const result = await git.autoCommit({ message: 'change' });
+      expect(result.error).toContain('Git identity mismatch');
+      expect(runGit('ls-files --stage')).toBe(before);
+      expect(review).not.toHaveBeenCalled();
+    } finally {
+      review.mockRestore();
+    }
+  });
+
+  it('refuses a pull that could create a merge with a repository identity', async () => {
+    runGit('commit -qm seed');
+    runGit('checkout -qb upstream');
+    createAndCommit('upstream', 'upstream', 'upstream');
+    runGit('checkout -qb consumer HEAD~1');
+    const before = createAndCommit('consumer', 'consumer', 'consumer');
+    runGit('config branch.consumer.remote .');
+    runGit('config branch.consumer.merge refs/heads/upstream');
+    runGit('config pull.rebase false');
+    runGit('config user.name Local');
+    runGit('config user.email local@example.invalid');
+    const result = await git.pull();
+    expect(runGit('rev-parse HEAD'), identity()).toBe(before);
+    expect(result.error).toContain('Git identity mismatch');
+  });
+
+  it('offers a diagnostic and a local fix without echoing the local value', async () => {
+    runGit('config user.email local@example.invalid');
+    const result = await git.commit('change');
+    expect(result.error).toContain('git config --show-origin --get-all user.email');
+    expect(result.error).toMatch(/align or remove/i);
+    expect(result.error).not.toContain('local@example.invalid');
+  });
+
+  it('ignores variables set after the operator snapshot', async () => {
+    const other = path.join(tmpDir, '.gitconfig');
+    fs.writeFileSync(other, '[user]\nname = Project\nemail = project@example.invalid\n');
+    captureOperatorOnlyEnv();
+    // Simulate post-capture project settings, without reading any dotenv file.
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Project');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'project@example.invalid');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', other);
+    vi.stubEnv('GIT_CONFIG_SYSTEM', other);
+    vi.stubEnv('HOME', tmpDir);
+    vi.stubEnv('XDG_CONFIG_HOME', tmpDir);
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Test User|test@example.invalid|Test User|test@example.invalid');
+  });
+
+  it('combines operator overrides with the missing global fields', async () => {
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Author');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'committer@example.invalid');
+    vi.stubEnv('GIT_AUTHOR_DATE', '@1000000000 +0000');
+    vi.stubEnv('GIT_COMMITTER_DATE', '@1000000100 +0000');
+    captureOperatorOnlyEnv();
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Project');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'project@example.invalid');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Author|test@example.invalid|Test User|committer@example.invalid');
+    expect(execFileSync('git', ['log', '-1', '--format=%at|%ct'], { cwd: tmpDir, encoding: 'utf8' }).trim())
+      .toBe('1000000000|1000000100');
+  });
+
+  it('uses explicit author and committer in library mode without a CLI snapshot', async () => {
+    vi.stubEnv('GIT_AUTHOR_NAME', 'Author');
+    vi.stubEnv('GIT_AUTHOR_EMAIL', 'author@example.invalid');
+    vi.stubEnv('GIT_COMMITTER_NAME', 'Committer');
+    vi.stubEnv('GIT_COMMITTER_EMAIL', 'committer@example.invalid');
+    // A malformed profile must not prevent committing an already staged index with explicit identity.
+    fs.writeFileSync(path.join(home.path, '.gitconfig'), '[invalid\n');
+    const result = await git.commit('change');
+    expect(result.success, result.error).toBe(true);
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(home.path, 'absent'));
+    expect(identity()).toBe('Author|author@example.invalid|Committer|committer@example.invalid');
+  });
+
+  it('uses the global committer when creating a stash', async () => {
+    runGit('commit -qm seed');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'next\n');
+    const result = await git.stash('save');
+    expect(result.success, result.error).toBe(true);
+    expect(execFileSync('git', ['log', '-1', '--format=%cn|%ce', 'refs/stash'], { cwd: tmpDir, encoding: 'utf8' }).trim())
+      .toBe('Test User|test@example.invalid');
+  });
+
+  it('keeps the original author and uses the global committer for cherryPick', async () => {
+    runGit('config --global core.autocrlf true');
+    const source = prepareCherryPick();
+    runGit('config user.name "Test User"');
+    runGit('config user.email test@example.invalid');
+    const result = await git.cherryPick(source);
+    expect(result.success, result.error).toBe(true);
+    expect(identity()).toBe('Source|source@example.invalid|Test User|test@example.invalid');
+  });
+
+  it('refuses cherryPick with only a local identity', async () => {
+    const source = prepareCherryPick();
+    useOnlyLocalIdentity();
+    const head = runGit('rev-parse HEAD');
+    const result = await git.cherryPick(source);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Git identity unknown');
+    expect(runGit('rev-parse HEAD')).toBe(head);
+    expect(runGit('status --porcelain')).toBe('');
+  });
+
+  it('stages cherryPick with noCommit and no global identity', async () => {
+    runGit('config --global core.autocrlf true');
+    const source = prepareCherryPick();
+    useOnlyLocalIdentity();
+    const head = runGit('rev-parse HEAD');
+    const result = await git.cherryPick(source, { noCommit: true });
+    expect(result.success, result.error).toBe(true);
+    expect(runGit('rev-parse HEAD')).toBe(head);
+    expect(runGit('show :edit.js')).toBe('picked');
+  });
+
+  it('refuses stash with only a local identity', async () => {
+    runGit('commit -qm seed');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'next\n');
+    useOnlyLocalIdentity();
+    const result = await git.stash('pop');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Git identity unknown');
+    expect(runGit('stash list')).toBe('');
+    expect(fs.readFileSync(path.join(tmpDir, 'edit.js'), 'utf8')).toBe('next\n');
+  });
+
+  it('restores a stash with stashPop and no global identity', async () => {
+    runGit('config --global core.autocrlf true');
+    runGit('commit -qm seed');
+    fs.writeFileSync(path.join(tmpDir, 'edit.js'), 'next\n');
+    runGit('stash push -q');
+    useOnlyLocalIdentity();
+    const result = await git.stashPop();
+    expect(result.success, result.error).toBe(true);
+    expect(fs.readFileSync(path.join(tmpDir, 'edit.js'), 'utf8').trim()).toBe('next');
+    expect(runGit('stash list')).toBe('');
+  });
+
+  it('does not fill missing trusted values from the repository or EMAIL', async () => {
+    useOnlyLocalIdentity();
+    vi.stubEnv('EMAIL', 'project@example.invalid');
+    const result = await git.commit('change');
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/identity/i);
+  });
 });
 
 // ============================================================================
@@ -71,10 +655,81 @@ describe('GitTool - Existing Operations', () => {
 
   it('should return false for non-git directory', async () => {
     const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'non-git-'));
-    const nonGitTool = new GitTool(nonGitDir);
-    const isRepo = await nonGitTool.isGitRepo();
-    expect(isRepo).toBe(false);
-    fs.rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    // TEMP may live inside the checkout; stop Git before it discovers that ancestor.
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', os.tmpdir());
+    try {
+      const nonGitTool = new GitTool(nonGitDir);
+      const isRepo = await nonGitTool.isGitRepo();
+      expect(isRepo).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  it.for(['alias', 'case', 'short name'])('respects a real discovery ceiling by %s', async (kind, ctx) => {
+    const boundary = path.join(tmpDir, 'LongDirectory');
+    const child = path.join(boundary, 'project');
+    fs.mkdirSync(child, { recursive: true });
+    const tool = new GitTool(child);
+    expect(await tool.isGitRepo()).toBe(true);
+    let ceiling: string;
+    if (kind === 'alias') {
+      const alias = path.join(tmpDir, 'alias');
+      fs.symlinkSync(boundary, alias, 'junction');
+      // After an empty segment Git assumes the caller already resolved links.
+      ceiling = path.delimiter + alias;
+    } else if (kind === 'case') {
+      ceiling = path.join(tmpDir, 'longdirectory');
+      if (!fs.existsSync(ceiling)) return ctx.skip('case-sensitive filesystem');
+    } else {
+      if (process.platform !== 'win32') return ctx.skip('requires Windows 8.3 names');
+      const shortName = execFileSync('cmd.exe', ['/d', '/c', 'for %I in (LongDirectory) do @echo %~sI'],
+        { cwd: tmpDir, encoding: 'utf8', windowsHide: true }).trim();
+      ceiling = path.resolve(tmpDir, shortName);
+      if (path.basename(ceiling).toLowerCase() === 'longdirectory') return ctx.skip('8.3 names disabled');
+      expect(fs.realpathSync.native(ceiling)).toBe(fs.realpathSync.native(boundary));
+    }
+    vi.stubEnv(process.platform === 'win32' ? 'Git_Ceiling_Directories' : 'GIT_CEILING_DIRECTORIES', ceiling);
+    try {
+      expect(await tool.isGitRepo()).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('still uses the current repository when the ceiling is the current directory', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'empty'));
+    runGit('config core.worktree ../empty');
+    fs.writeFileSync(path.join(tmpDir, 'here.js'), '');
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', tmpDir);
+    try {
+      expect((await git.getStatus()).untracked).toContain('here.js');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not delete parent tracked files when used from a subdirectory', async () => {
+    createAndCommit('a.txt', 'precieux', 'ajoute a');
+    createAndCommit('sous/b.txt', 'b', 'ajoute b');
+    const tool = new GitTool(path.join(tmpDir, 'sous'));
+    const status = await tool.getStatus();
+    expect(status.staged, 'staged').toEqual([]);
+    expect(status.unstaged, 'unstaged parent deletions').toEqual([]);
+    expect(status.untracked, 'untracked').toEqual([]);
+
+    const confirmation = ConfirmationService.getInstance();
+    const original = confirmation.requestConfirmation.bind(confirmation);
+    confirmation.requestConfirmation = async () => ({ confirmed: true });
+    try {
+      const committed = await tool.autoCommit();
+      expect(committed.success, JSON.stringify(committed)).toBe(false);
+      expect(committed.error).toContain('No changes to commit');
+    } finally {
+      confirmation.requestConfirmation = original;
+    }
+    expect(runGit('ls-files').split('\n').sort()).toEqual(['a.txt', 'sous/b.txt']);
   });
 
   it('should get status of clean repo after initial commit', async () => {

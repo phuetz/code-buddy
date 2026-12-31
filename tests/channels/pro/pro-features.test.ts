@@ -138,9 +138,7 @@ describe('ProFeatures', () => {
     it('should route /yolo command with auth manager', async () => {
       pro = new ProFeatures({ adminUsers: ['admin1'] });
       jest.useFakeTimers();
-      // Force scopedAuth init before enhancedCommands reads the private field
-      void pro.scopedAuth;
-      const handled = await pro.routeCommand('yolo', ['5'], 'chat1', 'user1', sendFn);
+      const handled = await pro.routeCommand('yolo', ['5'], 'chat1', 'admin1', sendFn);
       expect(handled).toBe(true);
       expect(sendFn).toHaveBeenCalledWith('chat1', expect.stringContaining('5'));
       jest.useRealTimers();

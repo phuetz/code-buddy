@@ -1,3 +1,4 @@
+import { lastTurnStart } from './turn-boundary.js';
 /**
  * Two-Phase Context Compaction
  *
@@ -35,7 +36,9 @@ export function truncateToolArgs(
   let truncated = 0;
   const headTailSize = Math.min(500, Math.floor(maxResultLength / 4));
 
-  const result = messages.map(msg => {
+  const active = lastTurnStart(messages);
+  const result = messages.map((msg, index) => {
+    if (index >= active) return msg;
     // ── Tool result truncation ──
     if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > maxResultLength) {
       const head = msg.content.slice(0, headTailSize);
@@ -63,7 +66,7 @@ export function truncateToolArgs(
             ...tc,
             function: {
               ...tc.function,
-              arguments: args.slice(0, maxArgLength) + '...[truncated]',
+              arguments: JSON.stringify({ truncated: true }),
             },
           };
         }

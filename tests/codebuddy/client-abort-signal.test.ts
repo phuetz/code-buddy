@@ -18,7 +18,7 @@ const COMPLETION = {
   created: 0,
   model: 'llama3.2',
   choices: [
-    { index: 0, message: { role: 'assistant', content: 'bonjour patrice' }, finish_reason: 'stop' },
+    { index: 0, message: { role: 'assistant', content: 'bonjour Auteur' }, finish_reason: 'stop' },
   ],
   usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
 };
@@ -59,7 +59,7 @@ describe('CodeBuddyClient.chat — AbortSignal support (real transport)', () => 
   it('without a signal, a request resolves normally (unchanged behavior)', async () => {
     responseDelayMs = 0;
     const resp = await client().chat([{ role: 'user', content: 'salut' }], []);
-    expect(resp.choices[0]?.message?.content).toBe('bonjour patrice');
+    expect(resp.choices[0]?.message?.content).toBe('bonjour Auteur');
   });
 
   it('an already-aborted signal makes chat() reject without a completed request', async () => {

@@ -22,7 +22,6 @@ affichage de la liste des points de contrôle vide.
 
 Attendu : Affichage de la liste de tous les points de controle
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/checkpoints/terminal.txt)
 
 ## Invocation prévue
 

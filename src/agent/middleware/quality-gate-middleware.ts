@@ -34,7 +34,7 @@ export interface QualityGate {
   action: string;
   /** Whether failure blocks the loop (default: false) */
   required: boolean;
-  /** File patterns that trigger this gate (empty = always) */
+  /** File patterns that trigger this gate (empty = any changed file) */
   filePatterns?: RegExp[];
 }
 
@@ -180,6 +180,15 @@ export function extractStructuredFindings(data: unknown): QualityFinding[] | nul
   return findings.length > 0 ? findings : null;
 }
 
+/** True when an agent returned a structured findings/issues list that is empty. */
+function reportsEmptyFindingList(data: unknown): boolean {
+  if (Array.isArray(data)) return data.length === 0;
+  if (!data || typeof data !== 'object') return false;
+  const d = data as Record<string, unknown>;
+  const list = Array.isArray(d.findings) ? d.findings : Array.isArray(d.issues) ? d.issues : null;
+  return list !== null && list.length === 0;
+}
+
 // ── Middleware ──────────────────────────────────────────────────────
 
 export class QualityGateMiddleware implements ConversationMiddleware {
@@ -233,6 +242,11 @@ export class QualityGateMiddleware implements ConversationMiddleware {
 
     // Determine which gates to run based on changed files
     const changedFiles = this.extractChangedFiles(context);
+    // Nothing changed, nothing to review: a gate run on no file always failed, and
+    // the answer to its warning took the place of the one the user was waiting for.
+    if (changedFiles.length === 0) {
+      return { action: 'continue' };
+    }
     const applicableGates = this.filterApplicableGates(changedFiles);
 
     if (applicableGates.length === 0) {
@@ -279,6 +293,15 @@ export class QualityGateMiddleware implements ConversationMiddleware {
     };
   }
 
+  /**
+   * The real loop calls `afterTurn` only after a tool round, where the latest
+   * assistant entry always has tool calls, so the completion check can never
+   * pass there. The final prose answer is the point where it can.
+   */
+  async beforeFinish(context: MiddlewareContext): Promise<MiddlewareResult> {
+    return this.afterTurn(context);
+  }
+
   // ── Implementation detection ────────────────────────────────────
 
   private detectImplementationComplete(context: MiddlewareContext): boolean {
@@ -315,10 +338,10 @@ export class QualityGateMiddleware implements ConversationMiddleware {
     // Prefer the authoritative edit set derived from editor tool CALLS
     // (populated by buildMiddlewareContext). Editors emit unified DIFFS in their
     // results, so the legacy verb/`file:` scrape below never matched them and the
-    // gate reviewed an empty set — the whole point of V3.
-    if (context.changedFiles && context.changedFiles.length > 0) {
-      return context.changedFiles;
-    }
+    // gate reviewed an empty set — the whole point of V3. An empty set is an
+    // answer: the scrape would find file names in the text of files just read.
+    const changed = context.turnChangedFiles ?? context.changedFiles;
+    if (changed) return changed;
 
     const files = new Set<string>();
 
@@ -351,7 +374,7 @@ export class QualityGateMiddleware implements ConversationMiddleware {
 
   private filterApplicableGates(changedFiles: string[]): QualityGate[] {
     return this.config.gates.filter(gate => {
-      // No file patterns means always applicable
+      // No file patterns means applicable to any changed file
       if (!gate.filePatterns || gate.filePatterns.length === 0) {
         return true;
       }
@@ -463,6 +486,13 @@ export class QualityGateMiddleware implements ConversationMiddleware {
           (f) => f.severity === 'critical' || f.severity === 'high',
         );
         return { gateId: gate.id, passed: !blocking, findings: structured, structured: true };
+      }
+
+      // An explicit empty list (CodeGuardian: `issues: []`) is a clean review.
+      // Its text output ("✅ Aucun problème trouvé") must not be re-parsed into
+      // a finding, which warned and cost one more model call per final answer.
+      if (reportsEmptyFindingList(agentResult.data)) {
+        return { gateId: gate.id, passed: true, findings: [], structured: true };
       }
 
       // Text fallback (legacy agents without structured data).

@@ -24,7 +24,6 @@ Gérer le partage de session.
 
 Attendu : Statut du partage de session
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/share/terminal.txt)
 
 ## Invocation prévue
 

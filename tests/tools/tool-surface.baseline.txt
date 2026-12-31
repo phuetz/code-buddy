@@ -41,6 +41,7 @@ create_file
 create_skill
 create_todo_list
 cronjob
+csv_analyze
 csv_preview
 deep_research
 delegate_agent
@@ -73,6 +74,7 @@ find_references
 find_symbols
 firecrawl_scrape
 firecrawl_search
+flag_inconsistent_test
 fleet_room
 forget
 format_project
@@ -194,6 +196,7 @@ str_replace_editor
 submit_plan
 task_verify
 terminal
+terminate
 test_runner
 text_to_speech
 todo_scan

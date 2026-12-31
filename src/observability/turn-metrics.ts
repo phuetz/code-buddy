@@ -1,11 +1,11 @@
 /** Privacy-safe latency measurements for one streamed LLM request. */
 
 import { constants as fsConstants, promises as fs } from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { readJsonLinesAtomicSync, writeJsonAtomic } from '../utils/atomic-write.js';
 import { logger } from '../utils/logger.js';
+import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 
 export interface TurnMetricsClock {
   /** Monotonic milliseconds used only for durations. */
@@ -75,11 +75,11 @@ const defaultClock: TurnMetricsClock = {
 };
 
 export function defaultTurnMetricsJournalPath(): string {
-  return path.join(os.homedir(), '.codebuddy', 'turn-metrics.jsonl');
+  return getCodeBuddyProfilePath('turn-metrics.jsonl');
 }
 
 export function defaultTurnMetricsAggregatePath(): string {
-  return path.join(os.homedir(), '.codebuddy', 'turn-metrics-summary.json');
+  return getCodeBuddyProfilePath('turn-metrics-summary.json');
 }
 
 function finiteNonNegative(value: unknown): value is number {

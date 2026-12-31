@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dialogMock = vi.hoisted(() => ({
@@ -70,7 +71,7 @@ describe('officeExport.save IPC', () => {
     });
     expect(dialogMock.showSaveDialog).toHaveBeenCalledWith(
       expect.objectContaining({
-        defaultPath: '/tmp/session-cwd/exports/Atelier.docx',
+        defaultPath: join('/tmp/session-cwd', 'exports', 'Atelier.docx'),
       })
     );
     expect(result).toEqual({

@@ -7,26 +7,22 @@
  *   3. llm_provider='cloud' (default V0.1) → GROK env
  *   4. llm_provider='auto' → factory auto-detect
  *   5. llm_provider='<id>' → force that provider via factory
- *   6. Factory failure → fallback to GROK env
+ *   6. 'auto' without any provider → GROK env; a named provider is never replaced
  *   7. preferLocal overrides llm_provider config
  *   8. Worklog entry includes provider + model fields (smoke test)
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as os from 'os';
 import * as path from 'path';
 import { resolveTickProvider } from '../../../src/agent/autonomous/fleet-tick-handler.js';
 import type { FleetTask } from '../../../src/agent/autonomous/fleet-task-types.js';
+import { stubAllProviderApiKeys } from '../../helpers/provider-env.js';
 
-const ENV_KEYS = [
+const NON_PROVIDER_ENV_KEYS = [
   'OLLAMA_HOST',
-  'GROK_API_KEY',
   'GROK_BASE_URL',
   'GROK_MODEL',
-  'ANTHROPIC_API_KEY',
-  'GOOGLE_API_KEY',
-  'GEMINI_API_KEY',
-  'OPENAI_API_KEY',
   'CODEBUDDY_PEER_PROVIDER',
   'CODEBUDDY_PEER_MODEL',
   'CODEBUDDY_CODEX_AUTH_PATH',
@@ -34,33 +30,25 @@ const ENV_KEYS = [
   'AGY_CLI_PATH',
 ];
 
-let saved: Record<string, string | undefined>;
-
 beforeEach(() => {
-  saved = {};
-  for (const k of ENV_KEYS) {
-    saved[k] = process.env[k];
-    delete process.env[k];
-  }
-  process.env.CODEBUDDY_CODEX_AUTH_PATH = path.join(
+  stubAllProviderApiKeys();
+  for (const name of NON_PROVIDER_ENV_KEYS) vi.stubEnv(name, undefined);
+  vi.stubEnv('CODEBUDDY_CODEX_AUTH_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-codex-auth-${Date.now()}-${Math.random().toString(16).slice(2)}.json`,
-  );
-  process.env.GEMINI_CLI_PATH = path.join(
+  ));
+  vi.stubEnv('GEMINI_CLI_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-gemini-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  );
-  process.env.AGY_CLI_PATH = path.join(
+  ));
+  vi.stubEnv('AGY_CLI_PATH', path.join(
     os.tmpdir(),
     `codebuddy-missing-agy-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-  );
+  ));
 });
 
 afterEach(() => {
-  for (const k of ENV_KEYS) {
-    if (saved[k] === undefined) delete process.env[k];
-    else process.env[k] = saved[k];
-  }
+  vi.unstubAllEnvs();
 });
 
 const taskBase = (overrides: Partial<FleetTask> = {}): Pick<FleetTask, 'preferLocal'> => ({
@@ -129,12 +117,11 @@ describe('resolveTickProvider — priority cascade', () => {
     expect(r.reason).toBe('config:explicit');
   });
 
-  it('llm_provider="ollama" without OLLAMA_HOST → fallback GROK env', () => {
+  it('llm_provider="ollama" without OLLAMA_HOST → no other provider takes the task', () => {
     // No OLLAMA_HOST configured. Factory.resolve('ollama') returns null.
     process.env.GROK_API_KEY = 'sk-grok';
     const r = resolveTickProvider(taskBase(), 'ollama');
-    expect(r.provider).toBe('grok');
-    expect(r.reason).toBe('fallback');
+    expect(r).toMatchObject({ provider: 'ollama', reason: 'unconfigured', apiKey: '', baseUrl: '' });
   });
 
   it('llm_provider="auto" with no providers configured → fallback GROK env (empty)', () => {

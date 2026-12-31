@@ -1,0 +1,11 @@
+{
+  "volumeShare": 0.95,
+  "cameraMargin": 1.15,
+  "minExtent": 0.001,
+  "defaultViewportColor": [0.8, 0.8, 0.8, 1.0],
+  "viewportColorTolerance": 0.0001,
+  "maxTextureLinks": 4,
+  "previewResolution": [512, 384],
+  "threeQuarterDirection": [0.6, -0.7, 0.45],
+  "frontDirection": [0.0, -1.0, 0.18]
+}

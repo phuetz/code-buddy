@@ -13,6 +13,8 @@ import * as fs from 'fs';
 jest.mock('fs', () => {
   const impl = {
   existsSync: jest.fn(),
+  realpathSync: jest.fn((value: string) => value),
+  lstatSync: jest.fn((value: string) => ({ ...impl.statSync(value), isSymbolicLink: () => false, isFile: () => true, nlink: 1 })),
   readFileSync: jest.fn(),
   statSync: jest.fn(),
   writeFileSync: jest.fn(),
@@ -202,7 +204,7 @@ describe('ExcelAgent', () => {
       it('should read CSV file successfully', async () => {
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -215,7 +217,7 @@ describe('ExcelAgent', () => {
       it('should read TSV file successfully', async () => {
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.tsv'],
+          inputFiles: ['./data.tsv'],
         };
 
         const result = await agent.execute(task);
@@ -237,11 +239,11 @@ describe('ExcelAgent', () => {
       });
 
       it('should return error when file not found', async () => {
-        (fs.existsSync as jest.Mock).mockReturnValue(false);
+        (fs.existsSync as jest.Mock).mockImplementation((file: string) => file === process.cwd());
 
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/nonexistent/file.csv'],
+          inputFiles: ['./nonexistent/file.csv'],
         };
 
         const result = await agent.execute(task);
@@ -253,7 +255,7 @@ describe('ExcelAgent', () => {
       it('should apply row limit when specified', async () => {
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: { limit: 2 },
         };
 
@@ -265,7 +267,7 @@ describe('ExcelAgent', () => {
       it('should read specific sheet by name', async () => {
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.xlsx'],
+          inputFiles: ['./data.xlsx'],
           params: { sheet: 'Sheet1' },
         };
 
@@ -279,7 +281,7 @@ describe('ExcelAgent', () => {
       it('should write CSV file successfully', async () => {
         const task: AgentTask = {
           action: 'write',
-          outputFile: '/test/output.csv',
+          outputFile: './output.csv',
           data: [
             ['name', 'age'],
             ['John', 30],
@@ -290,14 +292,14 @@ describe('ExcelAgent', () => {
         const result = await agent.execute(task);
 
         expect(result.success).toBe(true);
-        expect(result.outputFile).toBe('/test/output.csv');
+        expect(result.outputFile).toBe('./output.csv');
         expect(fs.writeFileSync).toHaveBeenCalled();
       });
 
       it('should write TSV file successfully', async () => {
         const task: AgentTask = {
           action: 'write',
-          outputFile: '/test/output.tsv',
+          outputFile: './output.tsv',
           data: [
             ['name', 'age'],
             ['John', 30],
@@ -324,7 +326,7 @@ describe('ExcelAgent', () => {
       it('should return error when no data to write', async () => {
         const task: AgentTask = {
           action: 'write',
-          outputFile: '/test/output.csv',
+          outputFile: './output.csv',
         };
 
         const result = await agent.execute(task);
@@ -336,7 +338,7 @@ describe('ExcelAgent', () => {
       it('should return error for invalid data type', async () => {
         const task: AgentTask = {
           action: 'write',
-          outputFile: '/test/output.csv',
+          outputFile: './output.csv',
           data: 'invalid',
         };
 
@@ -351,7 +353,7 @@ describe('ExcelAgent', () => {
       it('should list sheets from Excel file', async () => {
         const task: AgentTask = {
           action: 'sheets',
-          inputFiles: ['/test/data.xlsx'],
+          inputFiles: ['./data.xlsx'],
         };
 
         const result = await agent.execute(task);
@@ -363,7 +365,7 @@ describe('ExcelAgent', () => {
       it('should return single sheet info for CSV', async () => {
         const task: AgentTask = {
           action: 'sheets',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -389,8 +391,8 @@ describe('ExcelAgent', () => {
       it('should convert CSV to another format', async () => {
         const task: AgentTask = {
           action: 'convert',
-          inputFiles: ['/test/input.csv'],
-          outputFile: '/test/output.tsv',
+          inputFiles: ['./input.csv'],
+          outputFile: './output.tsv',
         };
 
         const result = await agent.execute(task);
@@ -402,7 +404,7 @@ describe('ExcelAgent', () => {
       it('should return error when no output file specified', async () => {
         const task: AgentTask = {
           action: 'convert',
-          inputFiles: ['/test/input.csv'],
+          inputFiles: ['./input.csv'],
         };
 
         const result = await agent.execute(task);
@@ -416,7 +418,7 @@ describe('ExcelAgent', () => {
       it('should filter rows by column value', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'city',
             value: 'NYC',
@@ -432,7 +434,7 @@ describe('ExcelAgent', () => {
       it('should filter with equality operator', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'age',
             operator: '==',
@@ -448,7 +450,7 @@ describe('ExcelAgent', () => {
       it('should filter with greater than operator', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'age',
             operator: '>',
@@ -464,7 +466,7 @@ describe('ExcelAgent', () => {
       it('should filter with contains operator', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'name',
             operator: 'contains',
@@ -480,7 +482,7 @@ describe('ExcelAgent', () => {
       it('should return error when column or value missing', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'city',
           },
@@ -495,7 +497,7 @@ describe('ExcelAgent', () => {
       it('should return error when column not found', async () => {
         const task: AgentTask = {
           action: 'filter',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
           params: {
             column: 'nonexistent',
             value: 'test',
@@ -513,7 +515,7 @@ describe('ExcelAgent', () => {
       it('should calculate statistics for data', async () => {
         const task: AgentTask = {
           action: 'stats',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -539,8 +541,8 @@ describe('ExcelAgent', () => {
       it('should merge multiple files', async () => {
         const task: AgentTask = {
           action: 'merge',
-          inputFiles: ['/test/file1.csv', '/test/file2.csv'],
-          outputFile: '/test/merged.csv',
+          inputFiles: ['./file1.csv', './file2.csv'],
+          outputFile: './merged.csv',
         };
 
         const result = await agent.execute(task);
@@ -552,8 +554,8 @@ describe('ExcelAgent', () => {
       it('should return error when less than 2 files specified', async () => {
         const task: AgentTask = {
           action: 'merge',
-          inputFiles: ['/test/file1.csv'],
-          outputFile: '/test/merged.csv',
+          inputFiles: ['./file1.csv'],
+          outputFile: './merged.csv',
         };
 
         const result = await agent.execute(task);
@@ -565,7 +567,7 @@ describe('ExcelAgent', () => {
       it('should return error when no output file specified', async () => {
         const task: AgentTask = {
           action: 'merge',
-          inputFiles: ['/test/file1.csv', '/test/file2.csv'],
+          inputFiles: ['./file1.csv', './file2.csv'],
         };
 
         const result = await agent.execute(task);
@@ -579,7 +581,7 @@ describe('ExcelAgent', () => {
       it('should return error for unknown action', async () => {
         const task: AgentTask = {
           action: 'unknown',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -595,7 +597,7 @@ describe('ExcelAgent', () => {
 
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.xlsx'],
+          inputFiles: ['./data.xlsx'],
         };
 
         const result = await agent.execute(task);
@@ -612,7 +614,7 @@ describe('ExcelAgent', () => {
 
         const task: AgentTask = {
           action: 'read',
-          inputFiles: ['/test/data.csv'],
+          inputFiles: ['./data.csv'],
         };
 
         const result = await agent.execute(task);
@@ -634,7 +636,7 @@ describe('ExcelAgent', () => {
 
       const task: AgentTask = {
         action: 'read',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);
@@ -647,7 +649,7 @@ describe('ExcelAgent', () => {
 
       const task: AgentTask = {
         action: 'read',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);
@@ -660,7 +662,7 @@ describe('ExcelAgent', () => {
 
       const task: AgentTask = {
         action: 'read',
-        inputFiles: ['/test/data.csv'],
+        inputFiles: ['./data.csv'],
       };
 
       const result = await agent.execute(task);

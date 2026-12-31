@@ -25,7 +25,6 @@ Transformer le code selon une stratégie.
 
 Attendu : Transformation et modernisation du code source cible
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/transform/terminal.txt)
 
 ## Invocation prévue
 

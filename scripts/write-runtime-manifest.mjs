@@ -19,6 +19,9 @@ const require = createRequire(import.meta.url);
 const {
   CODE_BUDDY_PACKAGE_NAME,
   computeDistDigest,
+  computeDistributionBins,
+  normalizePackageBins,
+  validateDistributionBins,
   validateRuntimeManifest,
 } = require('./runtime-manifest-utils.cjs');
 
@@ -53,10 +56,13 @@ function readCorePackageIdentity(root) {
   if (!CODE_BUDDY_PACKAGE_NAME.test(corePackage.name)) {
     throw new Error(`Unexpected Code Buddy package name ${corePackage.name}: ${packagePath}`);
   }
-  return corePackage;
+  return { corePackage, bins: normalizePackageBins(packageJson) };
 }
 
 export function resolveSourceRevision(root, env = process.env, run = spawnSync) {
+  // CI metadata is a fallback for exported sources. A checkout speaks for itself.
+  const checkout = gitRevision(root, run);
+  if (checkout) return checkout;
   for (const [name, value] of [
     ['CODEBUDDY_SOURCE_REVISION', env.CODEBUDDY_SOURCE_REVISION],
     ['GITHUB_SHA', env.GITHUB_SHA],
@@ -73,6 +79,10 @@ export function resolveSourceRevision(root, env = process.env, run = spawnSync) 
       };
     }
   }
+  return null;
+}
+
+function gitRevision(root, run) {
   try {
     const result = run('git', ['rev-parse', '--verify', 'HEAD'], {
       cwd: root,
@@ -110,11 +120,14 @@ export function resolveSourceRevision(root, env = process.env, run = spawnSync) 
 
 export function writeRuntimeManifest(root = resolve(dirname(fileURLToPath(import.meta.url)), '..')) {
   const entrypoint = join(root, CORE_RUNTIME_ENTRYPOINT);
-  const corePackage = readCorePackageIdentity(root);
+  const { corePackage, bins } = readCorePackageIdentity(root);
   if (!statSync(entrypoint).isFile()) {
     throw new Error(`Code Buddy compiled entrypoint is missing: ${entrypoint}`);
   }
 
+  const distribution = Object.keys(bins).length > 0
+    ? { bins: computeDistributionBins(root, bins) }
+    : undefined;
   const sourceRevision = resolveSourceRevision(root);
   const manifest = {
     schemaVersion: RUNTIME_SCHEMA_VERSION,
@@ -123,6 +136,7 @@ export function writeRuntimeManifest(root = resolve(dirname(fileURLToPath(import
     sourceDirty: sourceRevision?.dirty ?? null,
     ...(sourceRevision ? { sourceRevisionOrigin: sourceRevision.origin } : {}),
     distDigest: computeDistDigest(root),
+    ...(distribution ? { distribution } : {}),
     runtime: {
       kind: 'codebuddy-core',
       compiled: true,
@@ -142,13 +156,16 @@ export function verifyRuntimeManifest(root = resolve(dirname(fileURLToPath(impor
   const target = join(root, 'codebuddy-runtime.json');
   const manifest = JSON.parse(readFileSync(target, 'utf8'));
   validateRuntimeManifest(root, manifest);
-  const corePackage = readCorePackageIdentity(root);
+  const { corePackage, bins } = readCorePackageIdentity(root);
   for (const field of ['name', 'version', 'description']) {
     if (manifest.corePackage?.[field] !== corePackage[field]) {
       throw new Error(
         `Code Buddy runtime manifest corePackage.${field} does not match package.json; run npm run build`,
       );
     }
+  }
+  if (Object.keys(bins).length > 0) {
+    validateDistributionBins(root, manifest, bins);
   }
   return { target, manifest };
 }

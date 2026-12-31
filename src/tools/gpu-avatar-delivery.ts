@@ -1,3 +1,4 @@
+import { runDetachedFromTurn } from '../utils/turn-cancellation.js';
 import type { ChannelType, DeliveryResult, OutboundMessage } from '../channels/core.js';
 import { getChannelManager } from '../channels/core.js';
 import { logger } from '../utils/logger.js';
@@ -92,7 +93,7 @@ export function scheduleAvatarDelivery(
   payload: AvatarVideoPayload
 ): void {
   if (!payload.channelTarget || activeDeliveries.has(jobId)) return;
-  const delivery = deliverAvatarJob(client, jobId, payload)
+  const delivery = runDetachedFromTurn(() => deliverAvatarJob(client, jobId, payload))
     .catch((error) => {
       logger.warn(
         `[gpu-avatar] delivery ${jobId} failed: ${error instanceof Error ? error.message : String(error)}`

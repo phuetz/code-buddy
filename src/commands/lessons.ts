@@ -8,6 +8,9 @@
  * Subcommands: list, add, search, graph, clear
  */
 
+import readline from 'node:readline';
+import tty from 'node:tty';
+import { randomInt } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Command } from 'commander';
@@ -17,11 +20,35 @@ import {
   renderLessonConceptVaultFiles,
 } from '../agent/lessons-tracker.js';
 import type { LessonCategory, LessonGraphRenderFormat } from '../agent/lessons-tracker.js';
-import { getLessonCandidateQueue } from '../agent/lesson-candidate-queue.js';
+import { getLessonCandidateQueue, isIndependentLessonTerminal } from '../agent/lesson-candidate-queue.js';
 import type { LessonCandidate, LessonCandidateStatus } from '../agent/lesson-candidate-queue.js';
 
 const VALID_CATEGORIES: LessonCategory[] = ['PATTERN', 'RULE', 'CONTEXT', 'INSIGHT'];
 const VALID_CANDIDATE_STATUSES: LessonCandidateStatus[] = ['pending', 'approved', 'discarded'];
+
+// A terminal alone can be unattended. For each decision ask for a
+// fresh response before loading writable state or starting a paid request.
+async function requireHumanReview(lessons: Command, action: string, id: string): Promise<void> {
+  const refuse = () => lessons.error('Lesson decisions require human review in an independent terminal.',
+    { code: 'lessons.humanReview' });
+  if (!isIndependentLessonTerminal() || !tty.isatty(2)) return refuse();
+
+  const code = String(randomInt(100000, 1000000));
+  const prompt = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: false });
+  const target = JSON.stringify({ action, id });
+  const timer = setTimeout(() => prompt.close(), 60_000);
+  try {
+    const answer = await new Promise<string>(resolve => {
+      prompt.once('close', () => resolve(''));
+      prompt.once('error', () => resolve(''));
+      prompt.question(`${target} — Pour confirmer, recopiez ${code} : `, resolve);
+    });
+    if (answer.trim() !== code) refuse();
+  } finally {
+    clearTimeout(timer);
+    prompt.close();
+  }
+}
 
 export function createLessonsCommand(): Command {
   const cmd = new Command('lessons');
@@ -169,8 +196,13 @@ export function createLessonsCommand(): Command {
         process.exit(1);
       }
       const tracker = getLessonsTracker(process.cwd());
-      const item = tracker.add(cat, content, 'manual', opts.context);
-      console.log(`Added [${item.id}] (${item.category}): ${item.content}`);
+      try {
+        const item = tracker.add(cat, content, 'manual', opts.context);
+        console.log(`Added [${item.id}] (${item.category}): ${item.content}`);
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      }
     });
 
   // ---- search --------------------------------------------------------------
@@ -281,9 +313,12 @@ export function createLessonsCommand(): Command {
   cmd
     .command('context')
     .description('Preview the lessons context block injected into each agent turn')
-    .action(() => {
+    .action(async () => {
       const tracker = getLessonsTracker(process.cwd());
-      const block = tracker.buildContextBlock();
+      const review = process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true'
+        ? await import('../agent/lesson-retirement.js').then(m => m.openLessonRetirement(process.cwd()))
+        : undefined;
+      const block = review ? tracker.buildContextBlock({ includeLesson: review.include }) : tracker.buildContextBlock();
       if (!block) console.log('No lessons — nothing to inject.');
       else console.log(block);
     });
@@ -358,7 +393,11 @@ export function createLessonsCommand(): Command {
       }
       console.log(`  Used by (${record.usedBy.length} run(s)):`);
       for (const usage of record.usedBy.slice(-20)) {
-        console.log(`    - ${usage.runId}  ${new Date(usage.at).toISOString()}`);
+        const outcome = process.env.CODEBUDDY_LESSON_OUTCOMES === 'true' && usage.status
+          ? ` — ${usage.status}, ${usage.probablyFollowed ? 'probably followed' : 'presented'}` +
+            (usage.provenOutcomeId ? `, verified task ${usage.provenOutcomeId}` : '')
+          : '';
+        console.log(`    - ${usage.runId}  ${new Date(usage.at).toISOString()}${outcome}`);
       }
       console.log('');
     });
@@ -375,7 +414,25 @@ export function createLessonsCommand(): Command {
     });
 
   // ---- candidate (review queue, Hermes parity item 7) ----------------------
-  cmd.addCommand(createLessonCandidateCommand());
+  cmd.addCommand(createLessonCandidateCommand(cmd));
+
+  if (process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true') {
+    cmd.command('retirement <action> [id]')
+      .description('Revoir les retraits proposés (list, accept, decline, restore)')
+      .option('--by <name>', 'Responsable de la décision humaine')
+      .action(async (action: string, id: string | undefined, opts: { by?: string }) => {
+        if (action !== 'list') await requireHumanReview(cmd, action, id ?? '');
+        const { openLessonRetirement } = await import('../agent/lesson-retirement.js');
+        const review = await openLessonRetirement(process.cwd());
+        if (!review) throw new Error('Relecture indisponible pour cette session.');
+        if (action === 'list') {
+          const items = review.list();
+          console.log(JSON.stringify({ items, ...(!items.length && { reason: 'pas assez de données' }) }));
+        } else {
+          console.log(JSON.stringify(review.decide(id ?? '', action, opts.by)));
+        }
+      });
+  }
 
   // ---- decay ---------------------------------------------------------------
   cmd
@@ -407,10 +464,22 @@ export function createLessonsCommand(): Command {
  * "no silent procedural memory mutation" guarantee from the Hermes learning
  * loop (parity TODO item 7).
  */
-function createLessonCandidateCommand(): Command {
+function createLessonCandidateCommand(lessons: Command): Command {
   const cmd = new Command('candidate');
   cmd.alias('candidates');
   cmd.description('Review queue for proposed lessons (approve/edit/discard before they reach lessons.md)');
+
+  if (process.env.CODEBUDDY_LEARNING_PAIRED_REVIEW === 'true') {
+    cmd.command('compare <id>')
+      .description('Relire le verdict ou envoyer la proposition et les cas au fournisseur paired avec un budget explicite')
+      .option('--budget <calls>', 'Autoriser au plus 20 appels, deux par cas')
+      .action(async (id: string, opts: { budget?: string }) => {
+        if (opts.budget !== undefined) await requireHumanReview(lessons, `compare --budget ${opts.budget}`, id);
+        const { reviewLessonCandidate } = await import('../agent/lesson-paired-review.js');
+        const result = await reviewLessonCandidate(process.cwd(), id, opts.budget === undefined ? undefined : Number(opts.budget));
+        console.log(JSON.stringify(result));
+      });
+  }
 
   cmd
     .command('propose <content>')
@@ -476,18 +545,22 @@ function createLessonCandidateCommand(): Command {
     .command('show <id>')
     .description('Show a single lesson candidate')
     .option('--json', 'Output JSON')
-    .action((id: string, opts: { json?: boolean }) => {
+    .action(async (id: string, opts: { json?: boolean }) => {
       const candidate = getLessonCandidateQueue(process.cwd()).get(id);
       if (!candidate) {
         console.error(`Lesson candidate not found: ${id}`);
         process.exit(1);
         return;
       }
+      const comparison = process.env.CODEBUDDY_LEARNING_PAIRED_REVIEW === 'true' && candidate.status === 'pending'
+        ? await import('../agent/lesson-paired-review.js').then(m => m.reviewLessonCandidate(process.cwd(), id)).catch(() => undefined)
+        : undefined;
       if (opts.json) {
-        console.log(JSON.stringify(candidate, null, 2));
+        console.log(JSON.stringify(comparison ? { ...candidate, comparison } : candidate, null, 2));
         return;
       }
       console.log(formatCandidateLine(candidate));
+      if (comparison) console.log('  Comparaison — ' + JSON.stringify(comparison));
       if (candidate.context) console.log(`  context: ${candidate.context}`);
       if (candidate.provenance) console.log(`  provenance: ${JSON.stringify(candidate.provenance)}`);
       if (candidate.reviewedBy) console.log(`  reviewed by: ${candidate.reviewedBy}`);
@@ -507,6 +580,7 @@ function createLessonCandidateCommand(): Command {
       id: string,
       opts: { by: string; content?: string; category?: string; context?: string; note?: string },
     ) => {
+      await requireHumanReview(lessons, 'approve', id);
       const cat = opts.category?.toUpperCase() as LessonCategory | undefined;
       if (cat && !VALID_CATEGORIES.includes(cat)) {
         console.error(`Invalid category: ${cat}. Must be one of: ${VALID_CATEGORIES.join(', ')}`);
@@ -533,7 +607,8 @@ function createLessonCandidateCommand(): Command {
     .description('Discard a candidate (it will never reach lessons.md)')
     .option('--by <name>', 'Reviewer discarding the candidate')
     .option('--reason <reason>', 'Why it was discarded')
-    .action((id: string, opts: { by?: string; reason?: string }) => {
+    .action(async (id: string, opts: { by?: string; reason?: string }) => {
+      await requireHumanReview(lessons, 'discard', id);
       try {
         const candidate = getLessonCandidateQueue(process.cwd()).discard(id, {
           ...(opts.by ? { reviewedBy: opts.by } : {}),

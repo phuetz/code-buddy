@@ -24,7 +24,6 @@ validation de l'argument de branche inexistante ou non trouvée.
 
 Attendu : Fusion de la branche de conversation specifiee dans la session active
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/merge/terminal.txt)
 
 ## Invocation prévue
 

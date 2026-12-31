@@ -7,7 +7,9 @@
 export const LOGIN_NEEDS_BROWSER_MESSAGE = [
   'ChatGPT login needs an interactive terminal and a browser.',
   'This session has no display (or stdin is not a terminal), so waiting for the OAuth callback would block.',
-  'From a graphical desktop run `buddy login`, or set up a local model with `buddy onboard`.',
+  'From a graphical desktop run `buddy login`, or set up a local model instead:',
+  '  `buddy onboard`       in a terminal without a display (e.g. over SSH)',
+  '  `buddy doctor --fix`  without a terminal (pipe, CI): selects an installed local Ollama model',
 ].join('\n');
 
 /** Printed for an explicit `buddy login --no-browser` (the session may well have a display). */

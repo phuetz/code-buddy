@@ -262,12 +262,12 @@ describe('SkillsHub', () => {
   describe('taps and trust', () => {
     it('adds, persists, updates, and removes repository-backed skill taps', () => {
       const tap = hub.addTap('https://github.com/my-org/platform-skills.git', {
-        actor: 'Patrice',
+        actor: 'Auteur',
         path: 'internal/skills',
       });
 
       expect(tap).toMatchObject({
-        addedBy: 'Patrice',
+        addedBy: 'Auteur',
         path: 'internal/skills/',
         repo: 'my-org/platform-skills',
         trust: 'community',
@@ -283,10 +283,10 @@ describe('SkillsHub', () => {
         });
 
         const trusted = reloaded.setTapTrust('my-org/platform-skills', 'trusted', {
-          actor: 'Patrice',
+          actor: 'Auteur',
         });
         expect(trusted).toMatchObject({
-          addedBy: 'Patrice',
+          addedBy: 'Auteur',
           repo: 'my-org/platform-skills',
           trust: 'trusted',
         });
@@ -1079,7 +1079,7 @@ describe('SkillsHub signing & trusted keys', () => {
       const added = hub.addTrustedKey(kp.publicKey, {
         keyId: 'acme',
         trust: 'official',
-        addedBy: 'patrice',
+        addedBy: 'Auteur',
         label: 'ACME publisher',
       });
       expect(added.keyId).toBe('acme');
@@ -1339,5 +1339,46 @@ describe('SkillsHub signing & trusted keys', () => {
       ).rejects.toThrow(/below the required minimum/);
       lowHub.shutdown();
     });
+  });
+});
+
+describe('SkillsHub without a configured registry', () => {
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = createTempDir();
+    mockFetch.mockReset();
+    vi.stubEnv('CODEBUDDY_SKILLS_HUB_URL', '');
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  function hubWithoutRegistry(): SkillsHub {
+    const { registryUrl: _omitted, ...rest } = createTestConfig(tempDir);
+    return new SkillsHub(rest);
+  }
+
+  it('has no built-in registry URL', () => {
+    const hub = hubWithoutRegistry();
+    expect(hub.getConfig().registryUrl).toBe('');
+    hub.shutdown();
+  });
+
+  it('makes no network call for search, and install fails closed naming the setting', async () => {
+    const hub = hubWithoutRegistry();
+    await expect(hub.search('anything')).resolves.toBeDefined();
+    await expect(hub.install('some-skill')).rejects.toThrow(/CODEBUDDY_SKILLS_HUB_URL/);
+    expect(mockFetch).not.toHaveBeenCalled();
+    hub.shutdown();
+  });
+
+  it('uses CODEBUDDY_SKILLS_HUB_URL when it is set', () => {
+    vi.stubEnv('CODEBUDDY_SKILLS_HUB_URL', 'https://hub.example.com/api/v1');
+    const hub = hubWithoutRegistry();
+    expect(hub.getConfig().registryUrl).toBe('https://hub.example.com/api/v1');
+    hub.shutdown();
   });
 });

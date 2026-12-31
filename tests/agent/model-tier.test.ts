@@ -79,9 +79,19 @@ vi.mock('../../src/agent/model-benchmark.js', () => ({
 }));
 
 describe('resolveModelTierConfig', () => {
+  it('uses the explicitly requested autonomy model ahead of the environment default', async () => {
+    const config = await resolveLiveModelTierConfig(
+      { CODEBUDDY_LOCAL_MODEL: 'environment-fixture', OLLAMA_HOST: 'http://127.0.0.1:1234' },
+      { explicitLocalModel: 'explicit-fixture' },
+    );
+    expect(chooseAutonomousModel(config)).toMatchObject({
+      model: 'explicit-fixture', tier: 'local', baseUrl: 'http://127.0.0.1:1234/v1', paid: false,
+    });
+  });
   it('defaults to a local Ollama tier with no network/escalation', () => {
     const cfg = resolveModelTierConfig({});
     expect(cfg.localModel).toBe('llama3.2');
+    expect(resolveModelTierConfig({ OLLAMA_MODEL: 'mon-modele:7b' }).localModel).toBe('mon-modele:7b');
     expect(cfg.localBaseUrl).toBe('http://127.0.0.1:11434/v1');
     expect(cfg.networkModels).toBeUndefined();
     expect(cfg.escalationModel).toBeUndefined();

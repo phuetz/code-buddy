@@ -33,6 +33,19 @@
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
+import { operatorOnlyEnvValue } from '../security/operator-env-snapshot.js';
+
+interface CodeBuddyHomeOptions {
+  fallbackHome?: string;
+  legacyAlias?: boolean;
+  nested?: boolean;
+}
+
+/** An explicit profile comes from the operator when startup captured the environment. */
+export function getConfiguredCodeBuddyHome(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const captured = env === process.env ? operatorOnlyEnvValue('CODEBUDDY_HOME') : null;
+  return (captured === null ? env.CODEBUDDY_HOME : captured)?.trim() || undefined;
+}
 
 /**
  * Get the Code Buddy home directory path.
@@ -42,10 +55,14 @@ import fs from 'fs';
  * 2. GROK_HOME legacy environment variable
  * 3. ~/.codebuddy/ (default)
  */
-export function getCodeBuddyHome(env: NodeJS.ProcessEnv = process.env): string {
+export function getCodeBuddyHome(
+  env: NodeJS.ProcessEnv = process.env,
+  options: CodeBuddyHomeOptions = {},
+): string {
   // A blank value (e.g. `CODEBUDDY_HOME=" "`) counts as unset: it must never become a relative path.
-  const explicit = env.CODEBUDDY_HOME?.trim() || env.GROK_HOME?.trim();
-  return explicit || path.join(os.homedir(), '.codebuddy');
+  const explicit = getConfiguredCodeBuddyHome(env) || (options.legacyAlias === false ? undefined : env.GROK_HOME?.trim());
+  if (explicit && !options.nested) return explicit;
+  return path.join(explicit || (options.fallbackHome ?? os.homedir()), '.codebuddy');
 }
 
 /**
@@ -56,6 +73,11 @@ export function getCodeBuddyHome(env: NodeJS.ProcessEnv = process.env): string {
  */
 export function getCodeBuddyPath(...relativePath: string[]): string {
   return path.join(getCodeBuddyHome(), ...relativePath);
+}
+
+/** Path for stores that historically defaulted to HOME independently of GROK_HOME. */
+export function getCodeBuddyProfilePath(...relativePath: string[]): string {
+  return path.join(getCodeBuddyHome(process.env, { legacyAlias: false }), ...relativePath);
 }
 
 /** Resolve a path for a caller's scoped environment. */
@@ -115,6 +137,11 @@ export function getUserSettingsPath(): string {
  */
 export function getSessionsDir(): string {
   return getCodeBuddyPath('sessions');
+}
+
+/** Directory shared by the CLI session store and callers reading its JSON files. */
+export function getCliSessionsDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.resolve(env.CODEBUDDY_SESSIONS_DIR || path.join(getCodeBuddyHome(env, { legacyAlias: false }), 'sessions'));
 }
 
 /**
@@ -191,7 +218,7 @@ export function ensureGrokDir(...relativePath: string[]): string {
  * Check if a custom Code Buddy home is set
  */
 export function isCustomCodeBuddyHome(): boolean {
-  return !!(process.env.CODEBUDDY_HOME?.trim() || process.env.GROK_HOME?.trim());
+  return !!(getConfiguredCodeBuddyHome() || process.env.GROK_HOME?.trim());
 }
 
 /**
@@ -200,7 +227,7 @@ export function isCustomCodeBuddyHome(): boolean {
 export function formatCodeBuddyHomeInfo(): string {
   const codebuddyHome = getCodeBuddyHome();
   const isCustom = isCustomCodeBuddyHome();
-  const source = process.env.CODEBUDDY_HOME?.trim()
+  const source = getConfiguredCodeBuddyHome()
     ? 'CODEBUDDY_HOME'
     : process.env.GROK_HOME?.trim()
       ? 'GROK_HOME'

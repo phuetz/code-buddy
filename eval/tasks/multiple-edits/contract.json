@@ -1,5 +1,5 @@
 {
-  "repo": "D:/CascadeProjects/grok-cli-weekend",
+  "repo": "D:/ExampleProjects/grok-cli-weekend",
   "task": "Modify eval/sandbox/target.txt to contain 'Hello, Code Buddy!' and 'Goodbye, Code Buddy!' on two separate lines.",
   "allowedPaths": [
     "eval/sandbox/target.txt"

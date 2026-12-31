@@ -1,0 +1,15 @@
+{
+  "request": {
+    "body": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "GROUPE-LU-841"
+        }
+      ]
+    }
+  },
+  "response": {
+    "error": "Aucune réponse du fournisseur"
+  }
+}

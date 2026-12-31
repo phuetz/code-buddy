@@ -182,9 +182,13 @@ export class WebSocketGateway extends GatewayServer {
     // Start heartbeat
     this.startHeartbeat();
 
+    // bind=loopback must win over a leftover host of 0.0.0.0.
+    const listenHost = this.getBindAddress();
+    this.wsConfig = { ...this.wsConfig, host: listenHost };
+
     // Start HTTP server
     await new Promise<void>((resolve, reject) => {
-      this.httpServer!.listen(this.wsConfig.port, this.wsConfig.host, () => {
+      this.httpServer!.listen(this.wsConfig.port, listenHost, () => {
         resolve();
       });
       this.httpServer!.on('error', reject);

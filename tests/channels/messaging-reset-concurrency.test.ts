@@ -33,6 +33,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { trustProjectFixtures } from '../helpers/project-trust.js';
+
+// Les fichiers d'un projet ne comptent que dans un dossier approuvé.
+trustProjectFixtures();
 
 const dirs: string[] = [];
 

@@ -17,8 +17,9 @@
  * - DELETE /api/acp/sessions/:name — Delete session
  */
 
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { asyncHandler } from '../middleware/index.js';
+import { boundEntries, canUseResource, resourceOwner } from '../middleware/resource-access.js';
 import {
   A2AAgentServer,
   A2AAgentClient,
@@ -49,7 +50,12 @@ interface ACPSession {
   closed: boolean;
   /** Currently active task ID */
   activeTaskId: string | null;
+  /** Who created it (see resource-access.ts). */
+  owner?: string;
 }
+
+const MAX_SESSIONS = 500;
+const MAX_TASKS = 2000;
 
 export function createACPRoutes(): Router {
   const router = Router();
@@ -58,6 +64,24 @@ export function createACPRoutes(): Router {
 
   // Task index: taskId → agentKey (for cross-agent task lookups)
   const taskIndex = new Map<string, string>();
+  const taskOwners = new Map<string, string | undefined>();
+
+  function indexTask(req: Request, taskId: string, agentKey: string): void {
+    taskIndex.set(taskId, agentKey);
+    taskOwners.set(taskId, resourceOwner(req));
+    boundEntries(taskIndex, MAX_TASKS);
+    boundEntries(taskOwners, MAX_TASKS);
+  }
+
+  /** Another user's task or session answers like a missing one. */
+  function findOwnTask(req: Request, taskId: string): ReturnType<typeof findTask> {
+    return canUseResource(req, taskOwners.get(taskId)) ? findTask(taskId) : undefined;
+  }
+
+  function findOwnSession(req: Request, name: string): ACPSession | undefined {
+    const session = sessions.get(name);
+    return session && canUseResource(req, session.owner) ? session : undefined;
+  }
 
   /**
    * Helper: find a task across all registered agents
@@ -136,6 +160,14 @@ export function createACPRoutes(): Router {
       return;
     }
 
+    for (const id of [sessionId, resumeSessionId]) {
+      const session = typeof id === 'string' ? findSessionById(id) : undefined;
+      if (session && !canUseResource(req, session.owner)) {
+        res.status(404).json({ error: `Session not found: ${id}` });
+        return;
+      }
+    }
+
     // Check if session is soft-closed
     if (sessionId) {
       const session = findSessionById(sessionId);
@@ -185,6 +217,9 @@ export function createACPRoutes(): Router {
       }
     }
 
+    // Before the task runs, so its author can follow it meanwhile.
+    indexTask(req, taskId, agentId);
+
     // Fire-and-forget: submit task and return immediately
     if (fireAndForget) {
       server.submitTask({
@@ -193,7 +228,6 @@ export function createACPRoutes(): Router {
         message: a2aMessage,
         metadata: { ...(metadata || {}), resumeMessages: resumeMessages.length > 0 ? 'true' : undefined },
       }).then(task => {
-        taskIndex.set(taskId, agentId);
         if (sessionId) associateTaskWithSession(sessionId, task);
       });
 
@@ -207,8 +241,6 @@ export function createACPRoutes(): Router {
       message: a2aMessage,
       metadata,
     });
-
-    taskIndex.set(taskId, agentId);
 
     // Associate with session if provided
     if (sessionId) {
@@ -261,6 +293,10 @@ export function createACPRoutes(): Router {
       res.status(404).json({ error: `Agent not found: ${agentId}` });
       return;
     }
+    if (taskOwners.has(taskId) && !canUseResource(req, taskOwners.get(taskId))) {
+      res.status(409).json({ error: `Task already exists: ${taskId}` });
+      return;
+    }
 
     const a2aMessage: A2AMessage = {
       role: message.role,
@@ -268,13 +304,12 @@ export function createACPRoutes(): Router {
       metadata: message.metadata,
     };
 
+    indexTask(req, taskId, agentId);
     const task = await server.submitTask({
       id: taskId,
       message: a2aMessage,
       metadata,
     });
-
-    taskIndex.set(taskId, agentId);
 
     res.json({
       id: task.id,
@@ -290,7 +325,7 @@ export function createACPRoutes(): Router {
    * GET /api/acp/tasks/:id — Get task status
    */
   router.get('/tasks/:id', (req, res) => {
-    const found = findTask(req.params.id as string);
+    const found = findOwnTask(req, req.params.id as string);
     if (!found) {
       res.status(404).json({ error: 'Task not found' });
       return;
@@ -322,7 +357,7 @@ export function createACPRoutes(): Router {
     }
 
     const taskId = req.params.id as string;
-    const found = findTask(taskId);
+    const found = findOwnTask(req, taskId);
     if (!found) {
       res.status(404).json({ error: 'Task not found' });
       return;
@@ -360,7 +395,7 @@ export function createACPRoutes(): Router {
     const { message, state } = req.body;
 
     const taskId = req.params.id as string;
-    const found = findTask(taskId);
+    const found = findOwnTask(req, taskId);
     if (!found) {
       res.status(404).json({ error: 'Task not found' });
       return;
@@ -423,9 +458,11 @@ export function createACPRoutes(): Router {
       queue: [],
       closed: false,
       activeTaskId: null,
+      owner: resourceOwner(req),
     };
 
     sessions.set(name, session);
+    boundEntries(sessions, MAX_SESSIONS);
 
     res.status(201).json({
       id: session.id,
@@ -440,8 +477,8 @@ export function createACPRoutes(): Router {
   /**
    * GET /api/acp/sessions — List all sessions
    */
-  router.get('/sessions', (_req, res) => {
-    const list = Array.from(sessions.values()).map((s) => ({
+  router.get('/sessions', (req, res) => {
+    const list = Array.from(sessions.values()).filter((s) => canUseResource(req, s.owner)).map((s) => ({
       id: s.id,
       name: s.name,
       repoScope: s.repoScope,
@@ -457,7 +494,7 @@ export function createACPRoutes(): Router {
    * GET /api/acp/sessions/:name — Get a session with its tasks
    */
   router.get('/sessions/:name', (req, res) => {
-    const session = sessions.get(req.params.name);
+    const session = findOwnSession(req, req.params.name);
     if (!session) {
       res.status(404).json({ error: `Session not found: ${req.params.name}` });
       return;
@@ -483,7 +520,7 @@ export function createACPRoutes(): Router {
    * DELETE /api/acp/sessions/:name — Delete a session
    */
   router.delete('/sessions/:name', (req, res) => {
-    if (!sessions.has(req.params.name)) {
+    if (!findOwnSession(req, req.params.name)) {
       res.status(404).json({ error: `Session not found: ${req.params.name}` });
       return;
     }
@@ -500,7 +537,7 @@ export function createACPRoutes(): Router {
    * POST /api/acp/sessions/:name/cancel — Cancel active task and clear queue
    */
   router.post('/sessions/:name/cancel', (req, res) => {
-    const session = sessions.get(req.params.name);
+    const session = findOwnSession(req, req.params.name);
     if (!session) {
       res.status(404).json({ error: `Session not found: ${req.params.name}` });
       return;
@@ -537,7 +574,7 @@ export function createACPRoutes(): Router {
    * Active task finishes, but no new sends accepted
    */
   router.post('/sessions/:name/close', (req, res) => {
-    const session = sessions.get(req.params.name);
+    const session = findOwnSession(req, req.params.name);
     if (!session) {
       res.status(404).json({ error: `Session not found: ${req.params.name}` });
       return;

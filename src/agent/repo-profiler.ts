@@ -16,7 +16,7 @@ import { logger } from '../utils/logger.js';
 import type { CartographyResult } from './repo-profiling/cartography.js';
 import { KnowledgeGraph } from '../knowledge/knowledge-graph.js';
 import { populateCodeGraph } from '../knowledge/code-graph-populator.js';
-import { saveCodeGraph, loadCodeGraph, codeGraphExists } from '../knowledge/code-graph-persistence.js';
+import { saveCodeGraph, loadCodeGraph, codeGraphExists, resetProjectCodeGraph } from '../knowledge/code-graph-persistence.js';
 import { shouldWriteProjectRuntimeFiles } from '../utils/runtime-flags.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 
@@ -87,7 +87,7 @@ interface ComputeProfileOptions {
    * Pre-warm the semantic workspace index in the background. Defaults to on.
    *
    * One-shot CLI commands turn it off: the chain is a floating promise that
-   * outlives the command and loads native addons (`@xenova/transformers`
+   * outlives the command and loads native addons (`@huggingface/transformers`
    * pulls `onnxruntime-node` and `sharp`, then `usearch`) the command never
    * uses. On Windows an unresolved delay-loaded DLL raises the SEH exception
    * `0xC06D007F`, which no `try/catch` can intercept, so the process dies with
@@ -420,8 +420,7 @@ export class RepoProfiler {
     // ── Populate code graph from cartography ───────────────────
     if (cartography && !options.readOnly) {
       try {
-        const graph = KnowledgeGraph.getInstance();
-        graph.clear(); // Fresh rebuild
+        const graph = resetProjectCodeGraph(this.cwd);
         const tripleCount = populateCodeGraph(graph, cartography);
         if (this.shouldWriteRuntimeCaches()) {
           saveCodeGraph(graph, this.cwd);
@@ -580,12 +579,25 @@ export class RepoProfiler {
   }
 }
 
-/** Singleton instance */
-let _instance: RepoProfiler | null = null;
+/** Profiler of the last requested root (the profiler itself only holds its root). */
+let _instance: { root: string; profiler: RepoProfiler } | null = null;
 
+/**
+ * Profiler of `cwd`, or of the current directory. The cached instance is reused only
+ * for the same root: a profiler kept from an earlier directory would describe the wrong
+ * repository and recreate that directory, even after deletion, when writing its caches.
+ */
 export function getRepoProfiler(cwd?: string): RepoProfiler {
-  if (!_instance || cwd) {
-    _instance = new RepoProfiler(cwd);
+  let root: string;
+  try {
+    root = path.resolve(cwd ?? process.cwd());
+  } catch (err) {
+    // Current directory deleted: keep the previous profiler, as before this check.
+    if (_instance) return _instance.profiler;
+    throw err;
   }
-  return _instance;
+  if (!_instance || _instance.root !== root) {
+    _instance = { root, profiler: new RepoProfiler(root) };
+  }
+  return _instance.profiler;
 }

@@ -1,3 +1,6 @@
+import { assertHostLaunch, importedHostRefusal } from '../../../../src/security/imported-skill-host.js';
+import { isLocalOnly } from '../../../../src/providers/model-egress.js';
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
 /**
  * One-click "Push to GitHub" for App Studio (G3).
  *
@@ -96,12 +99,15 @@ export class GithubService {
 
   /** Detect a usable, authenticated `gh` CLI. Returns the binary or null. */
   async detectGh(): Promise<string | null> {
+    if (isLocalOnly()) return null;
     try {
+      assertHostLaunch();
       await this.exec(whichCommand(), ['gh']);
     } catch {
       return null;
     }
     try {
+      assertHostLaunch();
       await this.exec('gh', ['auth', 'status']);
       return 'gh';
     } catch {
@@ -110,7 +116,10 @@ export class GithubService {
   }
 
   private async git(root: string, args: string[]): Promise<string> {
-    const { stdout, stderr } = await this.exec('git', args, { cwd: root });
+    assertHostLaunch();
+    const safe = withGitSafety(args, root);
+    assertHostLaunch();
+    const { stdout, stderr } = await this.exec('git', safe, { cwd: root });
     return (String(stdout) + String(stderr)).trim();
   }
 
@@ -139,6 +148,9 @@ export class GithubService {
   }
 
   async push(request: GithubPushRequest): Promise<GithubPushResult> {
+    if (isLocalOnly()) return { ok: false, error: 'Local-only mode refuses GitHub publishing' };
+    const refusal = importedHostRefusal();
+    if (refusal) return { ok: false, error: refusal.error };
     const root = safeResolve(request.root);
     if (!root) return { ok: false, error: 'Invalid project root' };
     if (!(await pathExists(root))) return { ok: false, error: 'Project directory does not exist' };
@@ -154,6 +166,9 @@ export class GithubService {
     }
 
     const gh = await this.detectGh();
+    const lateRefusal = importedHostRefusal();
+    if (lateRefusal) return { ok: false, error: lateRefusal.error };
+    if (isLocalOnly()) return { ok: false, error: 'Local-only mode refuses GitHub publishing' };
     if (!gh) {
       return {
         ok: true,
@@ -165,6 +180,11 @@ export class GithubService {
       };
     }
 
+    try {
+      assertHostLaunch();
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
     try {
       // gh repo create with --source/--push creates the remote, adds the
       // origin, and pushes the current branch in one shot.

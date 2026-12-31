@@ -198,11 +198,11 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
     const installed = await parseToolOutput(await manageTool!.execute({
       action: 'candidate_install',
       approved_at: '2026-05-30T15:05:00.000Z',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       candidate_path: candidateDir,
     }));
     expect(installed.action).toBe('skill_manage_candidate_install');
-    expect((installed.installed as { approvedBy: string }).approvedBy).toBe('Patrice');
+    expect((installed.installed as { approvedBy: string }).approvedBy).toBe('Auteur');
     const installedSkillPath = path.join(
       tempWorkspace,
       '.codebuddy',
@@ -219,7 +219,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
         path.join(tempWorkspace, '.codebuddy', 'skills', 'research-skill-manage-candidate', 'SKILL.md'),
         'utf8',
       ),
-    ).resolves.toContain('- Approved by: Patrice');
+    ).resolves.toContain('- Approved by: Auteur');
 
     const visibleAfterInstall = await parseToolOutput(await manageTool!.execute({
       action: 'list',
@@ -234,7 +234,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       name: 'research-skill-manage-candidate',
     }));
     expect(viewedAfterInstall.integrityOk).toBe(true);
-    expect(viewedAfterInstall.content).toContain('- Approved by: Patrice');
+    expect(viewedAfterInstall.content).toContain('- Approved by: Auteur');
 
     const candidateViewAfterInstall = await parseToolOutput(await manageTool!.execute({
       action: 'candidate_view',
@@ -262,7 +262,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const patched = await parseToolOutput(await manageTool!.execute({
       action: 'patch',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       expected_replacements: 1,
       name: 'research-skill-manage-candidate',
       old_text: '- Promote a repeated real workflow through skill_manage.',
@@ -272,7 +272,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
     expect(patched.action).toBe('skill_manage_patch');
     expect(patched.replacements).toBe(1);
     expect(patched.snapshot).toMatchObject({
-      createdBy: 'Patrice',
+      createdBy: 'Auteur',
       reason: 'Refine the reviewed usage trigger.',
     });
 
@@ -302,7 +302,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const rolledBack = await parseToolOutput(await manageTool!.execute({
       action: 'rollback',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Restore original reviewed wording.',
       snapshot_id: (patched.snapshot as { id: string }).id,
@@ -332,14 +332,14 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const edited = await parseToolOutput(await manageTool!.execute({
       action: 'edit',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       content: `${viewedAfterRollback.content as string}\n## Official Hermes Edit\n\nFull rewrite alias tested.\n`,
       name: 'research-skill-manage-candidate',
       reason: 'Exercise official Hermes edit action.',
     }));
     expect(edited.action).toBe('skill_manage_edit');
     expect(edited.snapshot).toMatchObject({
-      createdBy: 'Patrice',
+      createdBy: 'Auteur',
       reason: 'Exercise official Hermes edit action.',
     });
 
@@ -361,7 +361,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const unsafeWrite = await manageTool!.execute({
       action: 'write_file',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       file_content: 'nope',
       file_path: '../outside.md',
       name: 'research-skill-manage-candidate',
@@ -371,7 +371,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const missingSupportingFilename = await manageTool!.execute({
       action: 'write_file',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       file_content: 'nope',
       file_path: 'references',
       name: 'research-skill-manage-candidate',
@@ -381,7 +381,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const writtenFile = await parseToolOutput(await manageTool!.execute({
       action: 'write_file',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       file_content: 'supporting note for Hermes skill files',
       file_path: 'references/hermes-note.md',
       name: 'research-skill-manage-candidate',
@@ -405,7 +405,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const patchedSupportFile = await parseToolOutput(await manageTool!.execute({
       action: 'patch',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       file_path: 'references/hermes-note.md',
       name: 'research-skill-manage-candidate',
       old_string: 'supporting note',
@@ -423,7 +423,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const removedFile = await parseToolOutput(await manageTool!.execute({
       action: 'remove_file',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       file_path: 'references/hermes-note.md',
       name: 'research-skill-manage-candidate',
       reason: 'Exercise official Hermes remove_file action.',
@@ -447,7 +447,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       'Updated cached hub workflow.',
       '',
       '## Human Approval',
-      '- Approved by: Patrice',
+      '- Approved by: Auteur',
       '',
     ].join('\n');
     await fs.writeFile(
@@ -496,7 +496,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const updated = await parseToolOutput(await manageTool!.execute({
       action: 'update',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Use reviewed cached hub update.',
     }));
@@ -505,7 +505,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       fromVersion: '0.1.0',
       toVersion: '0.2.0',
       snapshot: {
-        createdBy: 'Patrice',
+        createdBy: 'Auteur',
         reason: 'Use reviewed cached hub update.',
       },
     });
@@ -529,7 +529,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const reset = await parseToolOutput(await manageTool!.execute({
       action: 'reset',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Restore cached hub content.',
     }));
@@ -539,7 +539,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       recreated: false,
       toVersion: '0.2.0',
       snapshot: {
-        createdBy: 'Patrice',
+        createdBy: 'Auteur',
         reason: 'Restore cached hub content.',
       },
     });
@@ -594,7 +594,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
     expect(learningUsage).toMatchObject({
       lastMutation: {
         action: 'reset',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         rollbackSnapshotId: (reset.snapshot as { id: string }).id,
         success: true,
       },
@@ -604,20 +604,20 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
     expect(learningUsage?.mutationHistory).toEqual(expect.arrayContaining([
       expect.objectContaining({
         action: 'patch',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         rollbackSnapshotId: (patched.snapshot as { id: string }).id,
         success: true,
       }),
       expect.objectContaining({
         action: 'rollback',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         currentSnapshotId: (rolledBack.currentSnapshot as { id: string }).id,
         restoredSnapshotId: (rolledBack.restoredSnapshot as { id: string }).id,
         success: true,
       }),
       expect.objectContaining({
         action: 'update',
-        approvedBy: 'Patrice',
+        approvedBy: 'Auteur',
         rollbackSnapshotId: (updated.snapshot as { id: string }).id,
         success: true,
       }),
@@ -632,7 +632,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const deprecated = await parseToolOutput(await manageTool!.execute({
       action: 'deprecate',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Superseded by a broader workflow.',
     }));
@@ -642,7 +642,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       enabled: false,
       lifecycle: {
         status: 'deprecated',
-        updatedBy: 'Patrice',
+        updatedBy: 'Auteur',
         reason: 'Superseded by a broader workflow.',
       },
     });
@@ -654,7 +654,7 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
 
     const enabledAgain = await parseToolOutput(await manageTool!.execute({
       action: 'enable',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Rollback deprecation after review.',
     }));
@@ -663,14 +663,14 @@ describe('skills_list and skill_view real SkillsHub integration', () => {
       enabled: true,
       lifecycle: {
         status: 'active',
-        updatedBy: 'Patrice',
+        updatedBy: 'Auteur',
         reason: 'Rollback deprecation after review.',
       },
     });
 
     const deleted = await parseToolOutput(await manageTool!.execute({
       action: 'delete',
-      approved_by: 'Patrice',
+      approved_by: 'Auteur',
       name: 'research-skill-manage-candidate',
       reason: 'Retire test candidate.',
     }));

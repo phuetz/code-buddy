@@ -24,7 +24,6 @@ Configurer les capacités vocales et perceptives du compagnon.
 
 Attendu : Statut de la configuration du compagnon
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/companion/terminal.txt)
 
 ## Invocation prévue
 

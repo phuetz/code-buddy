@@ -1,3 +1,4 @@
+import { trustProject } from '../../src/security/project-trust.js';
 /**
  * Tests for Moltbot-Inspired Hooks
  */
@@ -640,6 +641,7 @@ describe("Moltbot Hooks", () => {
     });
 
     it("should save and load configuration", () => {
+      expect(trustProject(projectDir).ok).toBe(true);
       const configPath = path.join(projectDir, ".codebuddy", "moltbot-hooks.json");
 
       manager.getIntroManager().updateConfig({ maxLength: 5000 });

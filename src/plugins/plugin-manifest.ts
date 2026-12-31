@@ -50,7 +50,6 @@ export interface InstalledPlugin {
 // ============================================================================
 
 const DEFAULT_KNOWN_MARKETPLACES = [
-  'https://marketplace.codebuddy.dev',
   'https://registry.npmjs.org',
   'https://github.com',
 ];

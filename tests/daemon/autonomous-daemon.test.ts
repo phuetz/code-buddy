@@ -1,4 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { isServiceReliabilityEnabled } from '../../src/daemon/service-reliability';
 import { FleetAutonomousDaemon } from '../../src/daemon/autonomous-daemon';
 import type { FleetAutonomousLoop, TickResult } from '../../src/daemon/autonomous-loop';
 
@@ -15,6 +16,15 @@ function fakeLoop(outcomes: TickResult['outcome'][]): { loop: FleetAutonomousLoo
 }
 
 describe('FleetAutonomousDaemon', () => {
+  afterEach(() => vi.unstubAllEnvs());
+  it.each([
+    ['true', true], [' TRUE ', true], ['1', true], [' 1 ', true],
+    ['', false], ['false', false], ['yes', false], [undefined, false],
+  ])('interprets the reliability flag %s as %s', (value, expected) => {
+    vi.stubEnv('CODEBUDDY_SERVICE_RELIABILITY', value);
+    expect(isServiceReliabilityEnabled()).toBe(expected);
+  });
+
   it('runs a bounded number of ticks and sleeps between them', async () => {
     const { loop } = fakeLoop(['completed', 'completed', 'idle']);
     const sleep = vi.fn(async () => {});
@@ -75,6 +85,61 @@ describe('FleetAutonomousDaemon', () => {
     expect(summary.ticks).toBe(2);
     expect(eventSourceFactory).toHaveBeenCalledTimes(1);
     expect(stop).toHaveBeenCalledTimes(1); // cleaned up on exit
+  });
+
+  it('cleans up a rejected tick in reliability mode while retaining the historical path', async () => {
+    for (const reliable of [false, true]) {
+      if (reliable) vi.stubEnv('CODEBUDDY_SERVICE_RELIABILITY', 'true');
+      else vi.stubEnv('CODEBUDDY_SERVICE_RELIABILITY', undefined);
+      const stop = vi.fn();
+      const tick = vi.fn(async () => { throw new Error('QA_AFTER_START'); });
+      const daemon = new FleetAutonomousDaemon({
+        loop: { tick } as unknown as FleetAutonomousLoop,
+        eventSourceFactory: () => ({ stop }),
+      });
+      await expect(daemon.run()).rejects.toThrow('QA_AFTER_START');
+      expect(tick).toHaveBeenCalledTimes(1);
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(daemon.isRunning()).toBe(!reliable);
+    }
+  });
+
+  it('clears the running flag when the event source factory throws in reliability mode', async () => {
+    vi.stubEnv('CODEBUDDY_SERVICE_RELIABILITY', 'true');
+    const { loop } = fakeLoop(['idle']);
+    const daemon = new FleetAutonomousDaemon({ loop, eventSourceFactory: () => { throw new Error('factory failed'); } });
+    await expect(daemon.run()).rejects.toThrow('factory failed');
+    expect(daemon.isRunning()).toBe(false);
+  });
+
+  it('exposes the age of the tick in progress, and nothing between ticks', async () => {
+    let release!: () => void;
+    const loop = {
+      tick: vi.fn(() => new Promise<TickResult>((resolve) => { release = () => resolve({ outcome: 'idle' }); })),
+    } as unknown as FleetAutonomousLoop;
+    const daemon = new FleetAutonomousDaemon({ loop, sleep: async () => {} });
+    expect(daemon.currentTickAgeMs()).toBeUndefined();
+    const run = daemon.run({ maxTicks: 1 });
+    await vi.waitFor(() => expect(daemon.currentTickAgeMs()).toBeDefined());
+    expect(daemon.currentTickAgeMs(Date.now() + 60_000)).toBeGreaterThanOrEqual(60_000);
+    release();
+    await run;
+    expect(daemon.currentTickAgeMs()).toBeUndefined();
+  });
+
+  it('reports a stop during the wait between ticks as stopped in reliability mode only', async () => {
+    for (const reliable of [false, true]) {
+      vi.stubEnv('CODEBUDDY_SERVICE_RELIABILITY', reliable ? 'true' : '');
+      const { loop } = fakeLoop(['idle']);
+      const daemon = new FleetAutonomousDaemon({ loop, intervalMs: 60_000 });
+      const run = daemon.run({ maxTicks: 5 });
+      await vi.waitFor(() => expect(loop.tick).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      daemon.stop();
+      const summary = await run;
+      expect(summary.ticks).toBe(1);
+      expect(summary.stoppedReason).toBe(reliable ? 'stopped' : 'maxTicks');
+    }
   });
 
   it('does not tick when the kill-switch is off', async () => {

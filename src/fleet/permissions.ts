@@ -10,7 +10,7 @@ export function getPeerToolAllowlist(raw = process.env.CODEBUDDY_PEER_TOOL_ALLOW
 }
 
 export function isPeerScopeAllowed(toolName: string, scopes?: string[]): boolean {
-  const peerScopes = scopes === undefined ? ['*'] : scopes;
+  const peerScopes = scopes ?? [];
   if (peerScopes.length === 0) {
     return false;
   }
@@ -48,13 +48,13 @@ export function assertPeerToolInvokeAllowed(input: {
     );
   }
 
-  if ((scopes ?? ['*']).length === 0) {
-    throw new Error('PEER_SCOPE_DENIED: peer has empty scopes list');
+  if ((scopes ?? []).length === 0) {
+    throw new Error('PEER_SCOPE_DENIED: peer has missing or empty scopes list');
   }
 
   if (!isPeerScopeAllowed(toolName, scopes)) {
     throw new Error(
-      `PEER_SCOPE_DENIED: peer scopes [${(scopes ?? ['*']).join(', ')}] do not permit invoking tool "${toolName}"`,
+      `PEER_SCOPE_DENIED: peer scopes [${(scopes ?? []).join(', ')}] do not permit invoking tool "${toolName}"`,
     );
   }
 }

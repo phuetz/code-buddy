@@ -178,6 +178,7 @@ export class WorkflowBridge {
       raw = fs.readFileSync(this.filePath, 'utf-8');
     } catch (err) {
       logWarn('[WorkflowBridge] failed to read workflows:', err);
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       this.cache = [];
       return this.cache;
     }

@@ -78,7 +78,7 @@ describe('createColabGoalJudge judge client routing', () => {
     expect(outcome).toMatchObject({ verdict: 'done', reason: 'judge=gpt-5.5' });
     expect(mockState.clients).toEqual([
       {
-        apiKey: 'local',
+        apiKey: 'ollama', // placeholder of the local service
         model: 'qwen3.5-ctx32k',
         baseURL: 'http://127.0.0.1:11434/v1',
       },

@@ -1,3 +1,12 @@
+import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
+import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
+import { checkGitNetwork, gitFilterNames, gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { realPathOf } from '../security/protected-project-paths.js';
+import { isolatedGitEnv } from '../security/git-environment.js';
+import { operatorGitIdentityEnv } from '../security/operator-env-snapshot.js';
+import { getPermissionModeManager } from '../security/permission-modes.js';
+import { realpathSync, statSync } from 'node:fs';
+import { classifySecretPath } from '../security/secret-files.js';
 import { spawn } from "child_process";
 import * as path from "path";
 import { ToolResult, getErrorMessage } from "../types/index.js";
@@ -5,50 +14,207 @@ import { ConfirmationService } from "../utils/confirmation-service.js";
 import { AttributionManager } from "../ui/cli-enhancements.js";
 import { getIdentityManager } from "../identity/identity-manager.js";
 
-/**
- * Execute a command safely using spawn with array arguments
- * This prevents command injection attacks
- */
-function execGitSafe(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+function nativeGitEnv(cwd: string): NodeJS.ProcessEnv {
+  const env = isolatedGitEnv(cwd);
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  env.GIT_CONFIG_GLOBAL = gitNullDevice();
+  env.GIT_SSH_COMMAND = 'false';
+  env.GIT_ASKPASS = 'false';
+  return env;
+}
+
+function spawnGit(args: string[], cwd: string, filters: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
+    const proc = spawn('git', withGitSafety(args, filters), { cwd: realPathOf(cwd), env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    if (args[0] !== 'config') {
+      proc.stdout.on('data', data => { stdout += data.toString(); });
+      proc.stderr.on('data', data => { stderr += data.toString(); });
+      proc.on('error', reject);
+      proc.on('close', code => resolve({ stdout, stderr, exitCode: code ?? 1 }));
+      return;
+    }
 
-    proc.stdout.on('data', (data) => { stdout += data.toString(); });
-    proc.stderr.on('data', (data) => { stderr += data.toString(); });
-
-    proc.on('close', (code) => {
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        reject(new Error(stderr || `git ${args[0]} failed with code ${code}`));
+    // Only interrupt read-only config queries. An include can be a FIFO or
+    // an unavailable share. Never wait for a stuck filesystem to close the pipes.
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const abort = () => {
+      clearTimeout(timer);
+      reject(new Error(CONFIG_ERROR));
+      proc.kill('SIGKILL');
+      proc.stdout.destroy();
+      proc.stderr.destroy();
+      proc.unref();
+    };
+    const timer = setTimeout(abort, 4000);
+    proc.stdout.on('data', (data: Buffer) => {
+      size += data.length;
+      if (size > 1024 * 1024) abort();
+      else chunks.push(data);
+    });
+    proc.stderr.resume();
+    proc.on('error', () => {
+      clearTimeout(timer);
+      reject(new Error(CONFIG_ERROR));
+    });
+    proc.on('close', code => {
+      clearTimeout(timer);
+      try {
+        // Never substitute replacement characters into an address or a filter name.
+        stdout = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+        resolve({ stdout, stderr, exitCode: code ?? -1 });
+      } catch {
+        reject(new Error(CONFIG_ERROR));
       }
     });
-
-    proc.on('error', (err) => reject(err));
   });
 }
 
-/**
- * Execute a git command that may exit non-zero without throwing.
- * Returns the exit code along with stdout/stderr.
- */
-function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn('git', args, { cwd });
-    let stdout = '';
-    let stderr = '';
+// Git treats a bare boolean as true and an explicit empty value as false.
+const BOOLEAN_VALUES = ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0', ''];
+const WORKTREE_VALUES = new Map([
+  ['core.autocrlf', [...BOOLEAN_VALUES, 'input']],
+  ['core.eol', ['lf', 'crlf', 'native']],
+  ['core.safecrlf', [...BOOLEAN_VALUES, 'warn']],
+  ['core.longpaths', BOOLEAN_VALUES],
+]);
+const WORKTREE_PATTERN = 'core\\.(autocrlf|eol|safecrlf|longpaths)';
+const IDENTITY_PATTERN = '(user|author|committer)\\.(name|email)';
+const CONFIG_ERROR = 'Cannot read Git configuration safely.';
 
-    proc.stdout.on('data', (data) => { stdout += data.toString(); });
-    proc.stderr.on('data', (data) => { stderr += data.toString(); });
+/** Git expands conditions at the actual checkout. Only the no-includes pass
+ * can supply values. Even a global include can point into the repository. */
+async function readGitProfile(
+  cwd: string, operator: NodeJS.ProcessEnv, ceiling: string | undefined,
+  mode: 'worktree' | 'identity' | 'effective',
+) {
+  const env: NodeJS.ProcessEnv = {
+    ...operator, GIT_CEILING_DIRECTORIES: ceiling,
+    GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'false', GIT_SSH_COMMAND: 'false',
+  };
+  if (mode === 'worktree') {
+    // Operator config overrides are for identity only, never conversion or execution.
+    for (const key of Object.keys(operator)) if (key.startsWith('GIT_CONFIG_')) delete env[key];
+  }
+  const effective = mode === 'effective';
+  const pattern = mode === 'worktree' ? WORKTREE_PATTERN : IDENTITY_PATTERN;
+  const config = await spawnGit([
+    'config', effective ? '--includes' : '--no-includes', '--show-scope', '--null', '--get-regexp', `^${pattern}$`,
+  ], cwd, [], env);
+  if (config.exitCode !== 0 && config.exitCode !== 1) return undefined;
+  // --null emits scope NUL key [LF value] NUL, in increasing precedence.
+  const entries = config.stdout.split('\0');
+  const profile = new Map<string, string>();
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const scope = entries[i];
+    if (!effective && scope !== 'global' && scope !== 'system' &&
+        !(mode === 'identity' && scope === 'command')) continue;
+    const entry = entries[i + 1]!;
+    const split = entry.indexOf('\n');
+    const key = split === -1 ? entry : entry.slice(0, split);
+    if (split === -1 && mode !== 'worktree') throw new Error(CONFIG_ERROR);
+    profile.set(key, split === -1 ? 'true' : entry.slice(split + 1));
+  }
+  return profile;
+}
 
-    proc.on('close', (code) => {
-      resolve({ stdout, stderr, exitCode: code ?? 1 });
-    });
+async function applyGitIdentity(cwd: string, operator: NodeJS.ProcessEnv, env: NodeJS.ProcessEnv, cherryPick = false) {
+  const roles = cherryPick ? ['committer'] : ['author', 'committer'];
+  const prefix = (role: string) => 'GIT_' + role.toUpperCase() + '_';
+  const fallback = roles.some(role =>
+    operator[prefix(role) + 'NAME'] === undefined || operator[prefix(role) + 'EMAIL'] === undefined);
+  const read = async (mode: 'identity' | 'effective') => {
+    const profile = await readGitProfile(cwd, operator, env.GIT_CEILING_DIRECTORIES, mode);
+    if (!profile) throw new Error(CONFIG_ERROR);
+    return profile;
+  };
+  const trusted = fallback ? await read('identity') : new Map<string, string>();
+  const effective = fallback ? await read('effective') : trusted;
+  let mismatch = false;
+  const proposed: string[] = [];
+  for (const role of roles) {
+    const base = prefix(role);
+    for (const field of ['name', 'email']) {
+      const key = base + field.toUpperCase();
+      // A role-specific setting wins even over user.* from a later scope.
+      const resolve = (config: Map<string, string>) =>
+        operator[key] ?? config.get(role + '.' + field) ?? config.get('user.' + field);
+      const value = resolve(trusted);
+      if (!value?.trim()) {
+        throw new Error('Git identity unknown. Set user.name and user.email in your global Git configuration.');
+      }
+      if (value !== resolve(effective)) mismatch = true;
+      env[key] = value;
+    }
+    if (operator[base + 'DATE'] !== undefined) env[base + 'DATE'] = operator[base + 'DATE'];
+    proposed.push(`${role} ${env[base + 'NAME']} <${env[base + 'EMAIL']}>`.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ''));
+  }
+  if (mismatch) {
+    throw new Error(
+      'Git identity mismatch. Repository or included settings differ. ' +
+      `Git would receive ${proposed.join(' and ')}. ` +
+      'Run git config --show-origin --get-all user.email and check role-specific settings. ' +
+      'Align or remove the repository value, or set ' +
+      roles.map(role => prefix(role) + 'NAME and ' + prefix(role) + 'EMAIL').join(', ') +
+      ' before starting Code Buddy.',
+    );
+  }
+}
 
-    proc.on('error', (err) => reject(err));
-  });
+function worktreeDefaults(profile: Map<string, string>, local: Set<string>): string[] {
+  const defaults: string[] = [];
+  for (const [key, allowed] of WORKTREE_VALUES) {
+    if (local.has(key) || (key === 'core.longpaths' && process.platform !== 'win32')) continue;
+    const value = profile.get(key)?.toLowerCase();
+    if (value === undefined) continue;
+    if (!allowed.includes(value)) throw new Error(`Invalid Git setting: ${key}`);
+    defaults.push('-c', `${key}=${value}`);
+  }
+  return defaults;
+}
+
+async function execGitRaw(args: string[], cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const refusal = await trackedSecretShellRefusal(cwd);
+  if (refusal) throw new Error(refusal);
+  const verb = args[0] === '--literal-pathspecs' ? args[1] : args[0];
+  checkGitNetwork(verb);
+  if (getPermissionModeManager().getMode() === 'dontAsk' &&
+    !['status', 'diff', 'log', 'rev-parse', 'blame', 'add', 'commit'].includes(verb ?? '')) {
+    throw new Error('Git operation requires explicit approval outside dontAsk mode.');
+  }
+  const env = nativeGitEnv(cwd);
+  let filters: string[] = [];
+  let defaults: string[] = [];
+  if (['status', 'diff', 'add', 'commit', 'checkout', 'stash', 'pull', 'cherry-pick', 'blame', 'bisect'].includes(verb ?? '')) {
+    // This isolated read also sees local includes and worktree config. Never
+    // override one of their keys with a higher-precedence command-line value.
+    const config = await spawnGit([
+      'config', '--null', '--name-only', '--get-regexp', `^(filter\\..*\\.(clean|smudge|process|required)|${WORKTREE_PATTERN})$`,
+    ], cwd, [], env);
+    if (config.exitCode !== 0 && config.exitCode !== 1) throw new Error('Cannot inspect Git filters safely.');
+    filters = gitFilterNames(config.stdout);
+    const local = new Set(config.stdout.split('\0'));
+    const needsIdentity = verb === 'commit' || verb === 'pull' || (verb === 'stash' && args[1] !== 'pop') ||
+      (verb === 'cherry-pick' && !args.includes('--no-commit'));
+    const operator = operatorGitIdentityEnv();
+    if (needsIdentity) await applyGitIdentity(cwd, operator, env, verb === 'cherry-pick');
+    const profile = await readGitProfile(cwd, operator, env.GIT_CEILING_DIRECTORIES, 'worktree');
+    // A plain commit with verified identity can still record the existing
+    // index without conversion if the profile is unreadable. Never guess on add.
+    if (!profile && verb !== 'commit') throw new Error(CONFIG_ERROR);
+    if (profile) defaults = worktreeDefaults(profile, local);
+  }
+  // Do not interrupt a mutation: killing Git halfway can leave a partial index.
+  if (isTurnCancelled()) throw new Error(TURN_CANCELLED_FEEDBACK);
+  return spawnGit([...defaults, ...args], cwd, filters, env);
+}
+
+async function execGitSafe(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  const result = await execGitRaw(args, cwd);
+  if (result.exitCode !== 0) throw new Error(result.stderr || `git ${args[0]} failed with code ${result.exitCode}`);
+  return result;
 }
 
 export interface GitStatus {
@@ -99,7 +265,7 @@ export class GitTool {
 
   /**
    * Resolve the Co-Authored-By name from the identity system.
-   * Falls back to "Code Buddy <noreply@codebuddy.dev>".
+   * Falls back to "Code Buddy <noreply@example.com>".
    */
   private resolveAttributionName(): string {
     try {
@@ -110,7 +276,7 @@ export class GitTool {
         const nameMatch = soul.content.match(/^#\s+(.+)/m);
         if (nameMatch?.[1]) {
           const name = nameMatch[1].trim();
-          return `Co-Authored-By: ${name} <noreply@codebuddy.dev>`;
+          return `Co-Authored-By: ${name} <noreply@example.com>`;
         }
       }
       const identityFile = identity.get('IDENTITY.md');
@@ -118,7 +284,7 @@ export class GitTool {
         const nameMatch = identityFile.content.match(/^#\s+(.+)/m);
         if (nameMatch?.[1]) {
           const name = nameMatch[1].trim();
-          return `Co-Authored-By: ${name} <noreply@codebuddy.dev>`;
+          return `Co-Authored-By: ${name} <noreply@example.com>`;
         }
       }
     } catch {
@@ -237,14 +403,44 @@ export class GitTool {
   }
 
   async add(files: string[] | "all"): Promise<ToolResult> {
-    // Use array args to prevent command injection
-    const args = files === "all" ? ['add', '.'] : ['add', ...files];
+    // Literal, named files only. Never expand Git pathspecs or stage a directory.
+    if (files === 'all' && getPermissionModeManager().getMode() !== 'dontAsk') {
+      const review = await this.confirmationService.requestConfirmation({
+        operation: 'Git add all', filename: this.cwd, forcePrompt: true,
+        content: 'Stage every change in this workspace',
+      }, 'bash');
+      if (!review.confirmed) return { success: false, error: review.feedback || 'Global staging refused.' };
+      try {
+        await this.execGit(['add', '.']);
+        return { success: true, output: 'Staged: all changes' };
+      } catch (error: unknown) { return { success: false, error: getErrorMessage(error) }; }
+    }
+    if (files === 'all' || !Array.isArray(files) || files.length === 0) {
+      return { success: false, error: 'Git add requires named files under the workspace; global staging is refused.' };
+    }
+    const root = realpathSync(this.cwd);
+    for (const file of files) {
+      if (typeof file !== 'string' || !file || path.isAbsolute(file) || file.startsWith('-') ||
+        /[*?[\]{}:]/.test(file) || file.split(/[\\/]/).some(p => p === '..' || p === '.git' || p === '.codebuddy') ||
+        classifySecretPath(path.resolve(root, file)).secret) {
+        return { success: false, error: 'Git add requires safe named workspace files.' };
+      }
+      try {
+        const target = realpathSync(path.resolve(root, file));
+        if (!target.startsWith(root + path.sep) || !statSync(target).isFile()) {
+          return { success: false, error: 'Git add path is not a file under the workspace.' };
+        }
+      } catch {
+        return { success: false, error: 'Git add path must be an existing named file.' };
+      }
+    }
+    const args = ['--literal-pathspecs', 'add', '--', ...files];
 
     try {
       await this.execGit(args);
       return {
         success: true,
-        output: `Staged: ${files === "all" ? "all changes" : files.join(", ")}`,
+        output: `Staged: ${files.join(", ")}`,
       };
     } catch (error: unknown) {
       return {
@@ -257,7 +453,7 @@ export class GitTool {
   async commit(message: string): Promise<ToolResult> {
     // Check for user confirmation
     const sessionFlags = this.confirmationService.getSessionFlags();
-    if (!sessionFlags.bashCommands && !sessionFlags.allOperations) {
+    if (getPermissionModeManager().getMode() !== 'dontAsk' && !sessionFlags.bashCommands && !sessionFlags.allOperations) {
       const confirmationResult = await this.confirmationService.requestConfirmation(
         {
           operation: "Git commit",
@@ -356,6 +552,12 @@ export class GitTool {
 
     // Add all changes if requested
     if (addAll) {
+      // Preflight before requesting global staging. Commit rechecks after approval.
+      try {
+        await applyGitIdentity(this.cwd, operatorGitIdentityEnv(), nativeGitEnv(this.cwd));
+      } catch (error: unknown) {
+        return { success: false, error: getErrorMessage(error) };
+      }
       const addResult = await this.add("all");
       if (!addResult.success) {
         return addResult;

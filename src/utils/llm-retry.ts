@@ -130,15 +130,18 @@ function getMissingClosers(text: string): string[] {
 export async function generateJsonWithRetry<T>(
   generateFn: (prompt: string) => Promise<string>,
   initialPrompt: string,
-  maxRetries: number = 2
+  maxRetries: number = 2,
+  options: { retryGenerationErrors?: boolean } = {},
 ): Promise<T> {
   let currentPrompt = initialPrompt;
   let lastError: Error | null = null;
   let lastRawText: string = '';
 
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    let generated = false;
     try {
       const resultText = await generateFn(currentPrompt);
+      generated = true;
       lastRawText = resultText;
 
       // Attempt to parse
@@ -150,6 +153,8 @@ export async function generateJsonWithRetry<T>(
 
       return parsed as T;
     } catch (error: any) {
+      // Transports with their own retry budget must propagate HTTP errors and cancellation.
+      if (!generated && options.retryGenerationErrors === false) throw error;
       lastError = error;
       logger.warn(`[Self-Healing JSON] Invalid JSON received from LLM on attempt ${attempt}, retrying: ${error.message}`);
 

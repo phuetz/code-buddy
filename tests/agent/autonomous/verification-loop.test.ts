@@ -1,13 +1,15 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'node:path';
-import * as fs from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import * as os from 'node:os';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { promisify } from 'node:util';
 import { runVerificationAndSelfCorrectionLoop } from '../../../src/agent/autonomous/verification-loop.js';
-import { loadCheckpoint } from '../../../src/agent/autonomous/checkpoint-manager.js';
+import { loadCheckpoint, saveCheckpoint } from '../../../src/agent/autonomous/checkpoint-manager.js';
 import type { AgenticCodingTaskContract } from '../../../src/agent/autonomous/agentic-coding-contract.js';
-import type { AgenticCodingEditProposalProducerDispatch } from '../../../src/agent/autonomous/agentic-coding-runner.js';
+import { runDecomposedSubtasks, type AgenticCodingEditProposalProducerDispatch } from '../../../src/agent/autonomous/agentic-coding-runner.js';
 import type { CodeBuddyClient } from '../../../src/codebuddy/client.js';
 
 const execFileAsync = promisify(execFile);
@@ -21,7 +23,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
   const allowedPaths = ['docs/example.md'];
 
   beforeEach(async () => {
-    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-verification-loop-'));
+    tempRoot = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'codebuddy-verification-loop-')));
     oldCodeBuddyHome = process.env.CODEBUDDY_HOME;
     process.env.CODEBUDDY_HOME = tempRoot;
     repoPath = path.join(tempRoot, 'repo');
@@ -117,6 +119,170 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
     };
   }
 
+  it('blocks an unprovable rollback before requesting a correction', async () => {
+    await fs.writeFile(testFile, 'Hello Wrong content');
+    const contract = getContract(repoPath);
+    contract.edits[0]!.replace = '';
+    const chat = vi.fn().mockRejectedValue(new Error('unexpected proposal request'));
+    const client = { chat, getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(contract, { taskFile, applyEdits: true }, getDispatch(repoPath, taskFile), client, 1);
+    expect(result.reason).toContain('docs/example.md (no restorable pre-edit snapshot');
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it('removes a declared path absent at baseline but created by failed verification', async () => {
+    const contract = getContract(repoPath);
+    contract.verification = ["node -e \"require('fs').writeFileSync('docs/example.md', 'generated'); process.exit(1)\""];
+    const client = { chat: vi.fn().mockRejectedValue(new Error('no proposal')), getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(contract, { taskFile, applyEdits: true }, getDispatch(repoPath, taskFile), client, 1);
+    expect(result.status).toBe('blocked');
+    await expect(fs.stat(testFile)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps the accepted contract when a new path fails preview', async () => {
+    await fs.writeFile(testFile, 'Hello Wrong Correction Attempt content');
+    const other = path.join(repoPath, 'docs/other.md');
+    await fs.writeFile(other, 'user content');
+    await fs.writeFile(taskFile, JSON.stringify({ allowedPaths: ['docs/example.md', 'docs/other.md'] }));
+    const contract = getContract(repoPath);
+    contract.allowedPaths = ['docs/example.md', 'docs/other.md'];
+    const client = { chat: vi.fn().mockResolvedValue({ choices: [{ message: {
+      role: 'assistant', content: JSON.stringify({ summary: 'bad preview', edits: [{
+        type: 'replace_text', path: 'docs/other.md', find: 'absent', replace: 'bad', expectedOccurrences: 1,
+      }], risks: [], verificationNotes: [] }),
+    } }] }), getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(contract, { taskFile, applyEdits: true }, getDispatch(repoPath, taskFile), client, 1);
+    expect(result.status).toBe('blocked');
+    expect(result.contract.edits).toEqual(contract.edits);
+    expect(await fs.readFile(other, 'utf8')).toBe('user content');
+    expect(await fs.readFile(testFile, 'utf8')).toBe('Hello Wrong content');
+  });
+
+  it('blocks a resumed proposal with a partial edit failure before running verification', async () => {
+    const other = path.join(repoPath, 'docs/other.md');
+    await fs.writeFile(testFile, 'Hello Wrong content');
+    await fs.writeFile(other, 'user content');
+    const contract = getContract(repoPath);
+    contract.allowedPaths = [...allowedPaths, 'docs/other.md'];
+    contract.edits.push({
+      type: 'replace_text',
+      path: 'docs/other.md',
+      find: 'stale text',
+      replace: 'replacement',
+      expectedOccurrences: 1,
+    });
+    contract.verification = ['node -e "process.exit(0)"'];
+    const runId = 'resume-partial-edit';
+    const options = { taskFile, runId, resume: runId, applyEdits: true };
+    const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+    await saveCheckpoint({
+      runId, options, contract, step: 'proposal_generated', timestamp: new Date().toISOString(),
+      proposalHashes: {
+        'docs/example.md': ['Hello Wrong content', 'Hello Wrong Correction Attempt content'].map(digest),
+        'docs/other.md': ['user content', 'replacement'].map(digest),
+      },
+    });
+
+    const client = {} as CodeBuddyClient;
+    const result = await runVerificationAndSelfCorrectionLoop(
+      contract, options, getDispatch(repoPath, taskFile), client,
+    );
+
+    expect(result).toMatchObject({ status: 'blocked', verification: [], iterations: 0 });
+    expect(result.reason).toContain('docs/other.md (expected 1 occurrence(s), found 0)');
+    expect(await loadCheckpoint(runId)).toMatchObject({ step: 'blocked', blockedReasons: [result.reason] });
+    expect(await fs.readFile(testFile, 'utf8')).toBe('Hello Wrong content');
+    expect(await fs.readFile(other, 'utf8')).toBe('user content');
+  });
+
+  it('resumes a deletion between two edits of one file and rejects later drift', async () => {
+    const runId = 'resume-deletion';
+    const options = { taskFile, runId, applyEdits: true };
+    const contract = getContract(repoPath);
+    contract.edits = [];
+    await fs.writeFile(testFile, 'remove Hello Wrong');
+    const edits: AgenticCodingTaskContract['edits'] = [
+      { type: 'replace_text', path: 'docs/example.md', find: 'remove ', replace: '', expectedOccurrences: 1 },
+      { type: 'replace_text', path: 'docs/example.md', find: 'Wrong', replace: 'Correct', expectedOccurrences: 1 },
+    ];
+    const chat = vi.fn().mockResolvedValue({ choices: [{ message: {
+      role: 'assistant', content: JSON.stringify({ summary: 'Fix', edits, risks: [], verificationNotes: [] }),
+    } }] });
+    const client = { chat, getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+    const dispatch = getDispatch(repoPath, taskFile);
+    let saved: Awaited<ReturnType<typeof loadCheckpoint>> = null;
+    const writeFile = fs.writeFile;
+    const write = vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, encoding) => {
+      if (file === testFile && data === 'Hello Wrong') saved = await loadCheckpoint(runId);
+      return writeFile(file, data, encoding);
+    });
+    try {
+      const result = await runVerificationAndSelfCorrectionLoop(contract, options, dispatch, client, 1);
+      expect(result.status).toBe('verified');
+    } finally {
+      write.mockRestore();
+    }
+    expect(saved).toMatchObject({ step: 'proposal_generated' });
+    for (const drift of [false, true]) {
+      await saveCheckpoint(saved!);
+      const current = drift ? 'unrelated Hello Correct' : 'Hello Wrong';
+      await fs.writeFile(testFile, current);
+      // The initial contract has no edits. Only the interrupted correction can resume.
+      const mismatch = await runVerificationAndSelfCorrectionLoop(
+        contract, { ...options, resume: runId }, dispatch, client, 1,
+      );
+      expect(mismatch).toMatchObject({ status: 'blocked', verification: [] });
+      expect(await fs.readFile(testFile, 'utf8')).toBe(current);
+      expect(await loadCheckpoint(runId)).toEqual(saved);
+      const result = await runVerificationAndSelfCorrectionLoop(
+        { ...contract, edits }, { ...options, resume: runId }, dispatch, client, 1,
+      );
+      expect(result.status).toBe(drift ? 'blocked' : 'verified');
+      if (drift) expect(result.verification).toEqual([]);
+      expect(await fs.readFile(testFile, 'utf8')).toBe(drift ? current : 'Hello Correct');
+    }
+    expect(chat).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['initial', 'corrected', 'truncated'])('gives the model the write error from the %s proposal', async (stage) => {
+    const contract = getContract(repoPath);
+    if (stage !== 'corrected') contract.edits = [];
+    await fs.writeFile(testFile, stage === 'corrected' ? 'Hello Wrong Correction Attempt' : 'Hello Wrong');
+    const writeFile = fs.writeFile;
+    const write = vi.spyOn(fs, 'writeFile').mockImplementation(async (file, data, options) => {
+      if (file === testFile && data === 'Hello Write Failure') {
+        if (stage === 'truncated') await writeFile(file, 'Hello W', options);
+        throw new Error('test write refused');
+      }
+      return writeFile(file, data, options);
+    });
+    syncBuiltinESMExports();
+    const proposal = (replace: string) => ({ choices: [{ message: {
+      role: 'assistant', content: JSON.stringify({ summary: 'Fix greeting', edits: [{
+        type: 'replace_text', path: 'docs/example.md', find: 'Hello Wrong', replace, expectedOccurrences: 1,
+      }], risks: [], verificationNotes: [] }),
+    } }] });
+    const chat = vi.fn()
+      .mockResolvedValueOnce(proposal('Hello Write Failure'))
+      .mockResolvedValueOnce(proposal('Hello Correct'));
+    const client = { chat, getCurrentModel: () => 'gpt-4o' } as unknown as CodeBuddyClient;
+
+    try {
+      const result = await runVerificationAndSelfCorrectionLoop(
+        contract, { taskFile, applyEdits: true }, getDispatch(repoPath, taskFile), client, 2,
+      );
+      expect(chat).toHaveBeenCalledTimes(2);
+      expect(chat.mock.calls[1]?.[0]).toContainEqual(expect.objectContaining({
+        content: expect.stringContaining('docs/example.md (test write refused)'),
+      }));
+      expect(result.status).toBe('verified');
+      expect(await fs.readFile(testFile, 'utf8')).toBe('Hello Correct');
+    } finally {
+      write.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('returns immediately if verification passes on first try', async () => {
     // Write correct greeting and commit it to make it clean
     await fs.writeFile(testFile, 'Hello Correct content', 'utf8');
@@ -143,7 +309,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
         ...contract,
         edits: [], // No edits needed, already correct
       },
-      { taskFile },
+      { taskFile, applyEdits: true },
       dispatch,
       mockClient
     );
@@ -151,6 +317,42 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
     expect(result.status).toBe('verified');
     expect(result.iterations).toBe(0);
     expect(result.verification[0].status).toBe('passed');
+  });
+
+  it('runs only the checks written in advance, word for word, and never a refused one', async () => {
+    const marker = path.join(tempRoot, 'MODEL_RAN');
+    const proposed = `node -e "require('fs').writeFileSync('${marker.replace(/\\/g, '/')}', 'x')"`;
+    const written = 'node -e "process.exit(0)"';
+    const contract = { ...getContract(repoPath), verification: [written], edits: [] };
+    const dispatch = getDispatch(repoPath, taskFile);
+    const statuses = async (verification: string[], operatorVerification?: string[]) =>
+      (await runVerificationAndSelfCorrectionLoop({ ...contract, verification },
+        { taskFile, applyEdits: false, operatorVerification }, dispatch)).verification.map(result => result.status);
+    expect(await statuses([written])).toEqual(['passed']);
+    expect(await statuses([proposed, 'git --version', written], [written])).toEqual(['blocked', 'blocked', 'passed']);
+    expect(await statuses(['shutdown now', 'cat .env.local'])).toEqual(['blocked', 'blocked']);
+
+    // The checks of a subtask come from the model. The whole task does not lend them its authority.
+    const report = await runDecomposedSubtasks(contract, { taskFile, runVerification: true, runId: 'subtask-checks' },
+      [{ ...contract, verification: [proposed] }]);
+    expect(report.status).toBe('blocked');
+    expect(await loadCheckpoint('subtask-checks')).toBeNull();
+    const authorized = await runDecomposedSubtasks(contract,
+      { taskFile, applyEdits: true, runVerification: true, runId: 'subtask-checks' },
+      [{ ...contract, verification: [proposed] }]);
+    expect(authorized.status).toBe('blocked');
+    expect(authorized.verification[0]?.status).toBe('blocked');
+    await expect(fs.stat(marker)).rejects.toThrow();
+  });
+
+  it('runs a make target written in advance, and blocks the same target otherwise', async ctx => {
+    if (spawnSync('make', ['--version']).status !== 0) return ctx.skip('make absent');
+    await fs.writeFile(path.join(repoPath, 'Makefile'), 'check:\n\t@echo checked\n');
+    const contract = { ...getContract(repoPath), verification: ['make check'], edits: [] };
+    const statuses = async (operatorVerification?: string[]) => (await runVerificationAndSelfCorrectionLoop(contract,
+      { taskFile, applyEdits: false, operatorVerification }, getDispatch(repoPath, taskFile))).verification.map(result => result.status);
+    expect(await statuses(['make check'])).toEqual(['passed']);
+    expect(await statuses([])).toEqual(['blocked']);
   });
 
   it('runs loop and corrects edit proposal from wrong to correct', async () => {
@@ -181,7 +383,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile },
+      { taskFile, applyEdits: true },
       dispatch,
       mockClient,
       2
@@ -224,7 +426,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile },
+      { taskFile, applyEdits: true },
       dispatch,
       mockClient,
       2 // max iterations = 2
@@ -263,7 +465,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile, runId: 'blocked-loop-run' },
+      { taskFile, applyEdits: true, runId: 'blocked-loop-run' },
       dispatch,
       mockClient,
       1,
@@ -300,7 +502,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile, maxIterations: 1 },
+      { taskFile, applyEdits: true, maxIterations: 1 },
       dispatch,
       mockClient,
     );
@@ -316,7 +518,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const invalidIterations = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile, maxIterations: 0, runId: 'invalid-iterations-run' },
+      { taskFile, applyEdits: true, maxIterations: 0, runId: 'invalid-iterations-run' },
       dispatch,
     );
 
@@ -326,7 +528,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const invalidCost = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile, maxCostUsd: Number.NaN },
+      { taskFile, applyEdits: true, maxCostUsd: Number.NaN },
       dispatch,
     );
 
@@ -364,7 +566,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile, maxCostUsd: 0.00001 }, // setting extremely low cost limit
+      { taskFile, applyEdits: true, maxCostUsd: 0.00001 }, // setting extremely low cost limit
       dispatch,
       mockClient,
       2
@@ -404,7 +606,7 @@ describe('runVerificationAndSelfCorrectionLoop', () => {
 
     const result = await runVerificationAndSelfCorrectionLoop(
       contract,
-      { taskFile },
+      { taskFile, applyEdits: true },
       dispatch,
       mockClient,
       2

@@ -21,6 +21,7 @@ const mockRemove = jest.fn();
 jest.mock('../../src/services/vfs/unified-vfs-router.js', () => ({
   UnifiedVfsRouter: {
     Instance: {
+      resolvePath: (file: string, base: string) => ({ valid: true, resolved: path.resolve(base, file) }),
       readFile: (...args: unknown[]) => mockReadFile(...args),
       readFileBuffer: (...args: unknown[]) => mockReadFileBuffer(...args),
       writeFile: (...args: unknown[]) => mockWriteFile(...args),
@@ -203,7 +204,7 @@ describe('Document and Media Tools VFS Migration', () => {
       const tool = new DocumentTool();
       const outputDir = path.resolve(process.cwd(), 'screens');
 
-      mockExists.mockResolvedValue(true);
+      mockExists.mockImplementation(async (file: string) => file.endsWith('.docx'));
       mockStat.mockResolvedValue({ size: buffer.length });
       mockReadFileBuffer.mockResolvedValue(buffer);
 
@@ -270,7 +271,7 @@ describe('Document and Media Tools VFS Migration', () => {
       const tool = new DocumentTool();
       const outputDir = path.resolve(process.cwd(), 'screens');
 
-      mockExists.mockResolvedValue(true);
+      mockExists.mockImplementation(async (file: string) => file.endsWith('.docx'));
       mockStat.mockResolvedValue({ size: buffer.length });
       mockReadFileBuffer.mockResolvedValue(buffer);
 

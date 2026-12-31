@@ -33,6 +33,9 @@ export interface ImportPattern {
   extensionsInImports: boolean;
 }
 
+/** Conventions show in a sample. A whole tree froze the start for seconds on Windows. */
+export const STYLE_SAMPLE_FILES = 200;
+
 export class CodingStyleAnalyzer {
   /**
    * Analyze a single file's content using regex heuristics.
@@ -69,7 +72,7 @@ export class CodingStyleAnalyzer {
 
     for (const filePath of filePaths) {
       try {
-        const content = fs.readFileSync(filePath, 'utf-8');
+        const content = await fs.promises.readFile(filePath, 'utf-8');
         const partial = this.analyzeContent(content, filePath);
         partials.push(partial);
       } catch (_err) {
@@ -81,14 +84,19 @@ export class CodingStyleAnalyzer {
   }
 
   /**
-   * Find all matching files recursively and analyze them.
+   * Find the matching files recursively and analyze them, or an even sample
+   * over the sorted tree when there are more than STYLE_SAMPLE_FILES.
    */
   async analyzeDirectory(
     dirPath: string,
     extensions: string[] = ['.ts', '.tsx', '.js', '.jsx']
   ): Promise<CodingStyleProfile> {
     const files = this.findFilesRecursively(dirPath, extensions);
-    return this.analyzeFiles(files);
+    if (files.length <= STYLE_SAMPLE_FILES) return this.analyzeFiles(files);
+    files.sort();
+    // From the first to the last path: test folders often sort last.
+    const step = (files.length - 1) / (STYLE_SAMPLE_FILES - 1);
+    return this.analyzeFiles(Array.from({ length: STYLE_SAMPLE_FILES }, (_, i) => files[Math.round(i * step)]!));
   }
 
   /**

@@ -164,10 +164,22 @@ export abstract class BaseAgent extends EventEmitter implements Agent {
   protected sessionCost: number = 0;
 
   /** Whether to use model routing optimization */
-  protected useModelRouting: boolean = false;
+  protected get useModelRouting(): boolean {
+    return this.routingFacade?.isModelRoutingEnabled() ?? false;
+  }
+
+  protected set useModelRouting(enabled: boolean) {
+    this.routingFacade.setModelRouting(enabled);
+  }
 
   /** Result of the last model routing decision */
-  protected lastRoutingDecision: RoutingDecision | null = null;
+  protected get lastRoutingDecision(): RoutingDecision | null {
+    return this.routingFacade?.getLastRoutingDecision() ?? null;
+  }
+
+  protected set lastRoutingDecision(decision: RoutingDecision | null) {
+    this.routingFacade.setLastRoutingDecision(decision);
+  }
 
   /** Whether memory system is enabled */
   protected memoryEnabled: boolean = true;
@@ -213,8 +225,10 @@ export abstract class BaseAgent extends EventEmitter implements Agent {
    */
   protected initializeFacades(): void {
     // Context facade
+    const readTokenCounter = () => this.tokenCounter;
     this.contextFacade = new AgentContextFacade({
-      tokenCounter: this.tokenCounter,
+      // Read on each use: a model change replaces the counter.
+      get tokenCounter() { return readTokenCounter(); },
       contextManager: this.contextManager,
       getSessionId: () => this.sessionStore?.getCurrentSessionId() ?? undefined,
     });

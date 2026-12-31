@@ -1,26 +1,7 @@
 import {
   parseBashCommand,
-  extractCommandNames,
-  containsCommand,
   containsDangerousCommand,
-  ParseResult,
 } from '../../src/security/bash-parser.js';
-
-/**
- * Helper: check if tree-sitter is available in this environment.
- * The parser behavior differs depending on whether tree-sitter is installed.
- */
-function isTreeSitterAvailable(): boolean {
-  try {
-    require('tree-sitter');
-    require('tree-sitter-bash');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-const hasTreeSitter = isTreeSitterAvailable();
 
 describe('parseBashCommand', () => {
   // ==========================================================================
@@ -197,11 +178,11 @@ describe('parseBashCommand', () => {
     }
   });
 
-  it('should parse backtick command substitutions as a single command', () => {
-    // Backtick substitutions are treated as quoted strings by the fallback parser
+  it('reports the command inside paired backticks and preserves literal backticks', () => {
     const result = parseBashCommand('echo `date`');
-    expect(result.commands).toHaveLength(1);
-    expect(result.commands[0].command).toBe('echo');
+    expect(result.commands.map(c => c.command)).toEqual(['echo', 'date']);
+    expect(result.commands[1]?.isSubshell).toBe(true);
+    expect(parseBashCommand("echo '`date`'").commands.map(c => c.command)).toEqual(['echo']);
   });
 
   // ==========================================================================
@@ -381,102 +362,6 @@ describe('parseBashCommand', () => {
     const result = parseBashCommand('PATH=/usr/bin ls');
     expect(result.commands).toHaveLength(1);
     expect(result.commands[0].command).toBe('ls');
-  });
-});
-
-// ==========================================================================
-// extractCommandNames
-// ==========================================================================
-
-describe('extractCommandNames', () => {
-  it('should extract command names from simple commands', () => {
-    expect(extractCommandNames('ls -la')).toEqual(['ls']);
-  });
-
-  it('should extract multiple command names from a pipeline', () => {
-    const names = extractCommandNames('cat file | grep test | wc -l');
-    expect(names).toEqual(['cat', 'grep', 'wc']);
-  });
-
-  it('should extract names from chained commands', () => {
-    const names = extractCommandNames('mkdir dir && cd dir');
-    expect(names).toEqual(['mkdir', 'cd']);
-  });
-
-  it('should return empty for empty input', () => {
-    expect(extractCommandNames('')).toEqual([]);
-  });
-
-  it('should return empty for whitespace input', () => {
-    expect(extractCommandNames('   ')).toEqual([]);
-  });
-
-  it('should extract names from semicolon-separated commands', () => {
-    const names = extractCommandNames('echo a; echo b; echo c');
-    expect(names).toEqual(['echo', 'echo', 'echo']);
-  });
-
-  it('should handle single command', () => {
-    const names = extractCommandNames('pwd');
-    expect(names).toEqual(['pwd']);
-  });
-
-  it('should handle commands with complex arguments', () => {
-    const names = extractCommandNames('grep -rn "pattern" --include="*.ts" src/');
-    expect(names).toEqual(['grep']);
-  });
-});
-
-// ==========================================================================
-// containsCommand
-// ==========================================================================
-
-describe('containsCommand', () => {
-  it('should return true when the command is present', () => {
-    expect(containsCommand('rm -rf /tmp/test', ['rm'])).toBe(true);
-  });
-
-  it('should return false when the command is not present', () => {
-    expect(containsCommand('ls -la', ['rm', 'dd'])).toBe(false);
-  });
-
-  it('should detect commands in a pipeline', () => {
-    expect(containsCommand('cat file | rm something', ['rm'])).toBe(true);
-  });
-
-  it('should detect commands in chained expressions', () => {
-    expect(containsCommand('echo start && dd if=/dev/zero', ['dd'])).toBe(true);
-  });
-
-  it('should not match partial command names', () => {
-    // 'grm' should not match 'rm'
-    expect(containsCommand('grm file', ['rm'])).toBe(false);
-  });
-
-  it('should handle empty command list', () => {
-    expect(containsCommand('ls', [])).toBe(false);
-  });
-
-  it('should handle empty input', () => {
-    expect(containsCommand('', ['rm'])).toBe(false);
-  });
-
-  it('should detect commands at different positions in pipeline', () => {
-    expect(containsCommand('ls | rm file', ['rm'])).toBe(true);
-    expect(containsCommand('rm file | ls', ['rm'])).toBe(true);
-  });
-
-  it('should match multiple commands from the list', () => {
-    expect(containsCommand('rm file && dd if=/dev/zero', ['rm', 'dd'])).toBe(true);
-  });
-
-  it('should detect commands with various connectors', () => {
-    expect(containsCommand('ls || rm file', ['rm'])).toBe(true);
-    expect(containsCommand('ls; rm file', ['rm'])).toBe(true);
-  });
-
-  it('should detect commands inside subshells', () => {
-    expect(containsCommand('(rm -rf /tmp)', ['rm'])).toBe(true);
   });
 });
 

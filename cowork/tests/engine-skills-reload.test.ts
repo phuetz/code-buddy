@@ -2,7 +2,7 @@
  * Phase 10 — verify SessionManager calls the engine adapter's
  * `reloadSkills()` whenever the user installs / removes / toggles a
  * skill in Cowork's Settings. Without this, the engine kept its boot-
- * time skills registry and Patrice had to restart Cowork after every
+ * time skills registry and Auteur had to restart Cowork after every
  * skill change.
  */
 import { describe, expect, it, vi } from 'vitest';

@@ -47,6 +47,21 @@ describe('archive restore (recoverable forgetting)', () => {
     expect(forgotten.map((f) => f.key)).toContain(key);
   }
 
+  it.each(['remember', 'replace'] as const)('forgets normalized tags after %s', async (method) => {
+    if (method === 'replace') await manager.remember('note', 'before');
+    await manager[method]('note', 'after', { tags: ['  one,\ntwo ', 'three\r\nfour', ''] });
+    expect(await manager.forget('note')).toBe(true);
+    expect(manager.get('note')).toBeUndefined();
+    expect((await makeManager(dir)).get('note')).toBeUndefined();
+  });
+
+  it.each(['env[prod]', 'line\nbreak'])('round trips a tag %s through the archive', async (tag) => {
+    await forget('note', 'text', [tag]);
+    const fresh = await makeManager(dir);
+    expect((await fresh.restoreFromArchive('note'))?.restored.tags).toEqual([tag.replace('\n', ' ')]);
+    expect(fresh.get('note')?.value).toBe('text');
+  });
+
   it('listArchived surfaces what the forgetting pass archived (with tags), newest first', async () => {
     await forget('old-fact', 'the build takes twelve minutes', ['build', 'perf']);
 

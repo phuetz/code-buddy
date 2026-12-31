@@ -24,7 +24,6 @@ Gérer les tâches des agents cloud.
 
 Attendu : Liste des taches d'agents distantes dans le cloud
 
-[Capture locale](../../../../Videos/Partage/20260914-commandes-wiki/cases/cloud/terminal.txt)
 
 ## Invocation prévue
 

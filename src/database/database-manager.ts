@@ -45,6 +45,38 @@ const DEFAULT_CONFIG: DatabaseConfig = {
   walMode: true,
 };
 
+const WAL_WAIT_MS = 5_000;
+
+/**
+ * SQLite does not apply busy_timeout to the switch to WAL: processes opening a
+ * new database together would fail at once instead of waiting for each other.
+ * SQLite's own wait would also block the process: it is off here, so that
+ * `check` can stop the wait.
+ */
+async function enableWal(db: Database.Database, check: () => void): Promise<void> {
+  const deadline = Date.now() + WAL_WAIT_MS;
+  for (;;) {
+    try {
+      db.pragma('journal_mode = WAL');
+      return;
+    } catch (error) {
+      const busy = String((error as { code?: unknown }).code).startsWith('SQLITE_BUSY');
+      if (!busy || Date.now() >= deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      check();
+    }
+  }
+}
+
+/**
+ * Before migrations ran in a transaction, an interrupted version 2 left its new
+ * column without its version number, and every later start failed on it.
+ */
+function withoutAppliedColumn(db: Database.Database, migration: string): string {
+  return migration.replace(/^ALTER TABLE (\w+) ADD COLUMN (\w+) [^;]*;/gm, (statement, table: string, column: string) =>
+    db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column) ? '' : statement);
+}
+
 // ============================================================================
 // Database Manager
 // ============================================================================
@@ -60,6 +92,10 @@ export class DatabaseManager extends TypedEventEmitter<DatabaseEvents> {
   private db: Database.Database | null = null;
   private config: DatabaseConfig;
   private initialized: boolean = false;
+  /** Shared by concurrent callers: opening waits for other processes. */
+  private opening: Promise<void> | null = null;
+  /** Number of `close()` calls: a start that sees it change stops. */
+  private closings = 0;
 
   constructor(config: Partial<DatabaseConfig> = {}) {
     super();
@@ -81,8 +117,21 @@ export class DatabaseManager extends TypedEventEmitter<DatabaseEvents> {
   /**
    * Initialize the database connection and run migrations
    */
-  async initialize(): Promise<void> {
-    if (this.initialized) return;
+  initialize(): Promise<void> {
+    if (this.initialized) return Promise.resolve();
+    if (this.opening) return this.opening;
+    const opening = this.open().finally(() => { if (this.opening === opening) this.opening = null; });
+    this.opening = opening;
+    return opening;
+  }
+
+  /** `this.db` is set once the connection is ready, unless `close()` was called meanwhile. */
+  private async open(): Promise<void> {
+    const closings = this.closings;
+    let db: Database.Database | undefined;
+    const stopIfClosed = () => {
+      if (closings !== this.closings) throw new Error('Database closed before it was ready.');
+    };
 
     try {
       // Ensure directory exists
@@ -96,41 +145,46 @@ export class DatabaseManager extends TypedEventEmitter<DatabaseEvents> {
       // Open database
       const dbPath = this.config.inMemory ? ':memory:' : this.config.dbPath!;
       const DatabaseConstructor = await loadBetterSqlite3();
-      this.db = new DatabaseConstructor(dbPath, {
+      stopIfClosed();
+      db = new DatabaseConstructor(dbPath, {
+        timeout: 0, // busy_timeout is set below, after the switch to WAL
         verbose: this.config.verbose ? (msg: unknown) => logger.debug(String(msg)) : undefined,
       });
 
       // Enable WAL mode for better concurrency
       if (this.config.walMode && !this.config.inMemory) {
-        this.db.pragma('journal_mode = WAL');
+        await enableWal(db, stopIfClosed);
+        stopIfClosed();
       }
 
-      // Performance optimizations
-      this.db.pragma('synchronous = NORMAL');
-      this.db.pragma('cache_size = 10000');
-      this.db.pragma('temp_store = MEMORY');
+      // Under WAL, a concurrent writer of the same user (two CLI processes, a
+      // background sync) is waited for, instead of failing with SQLITE_BUSY.
+      db.pragma('busy_timeout = 5000');
 
-      // Integrity & concurrency (F29):
+      // Performance optimizations
+      db.pragma('synchronous = NORMAL');
+      db.pragma('cache_size = 10000');
+      db.pragma('temp_store = MEMORY');
+
+      // Integrity (F29):
       //   foreign_keys = ON — SQLite ships with FK enforcement OFF by
       //     default, which silently breaks every `REFERENCES … ON DELETE
       //     CASCADE` declared in the schema (orphans accumulate when a
       //     session is removed, etc.). Must be set per connection.
-      //   busy_timeout = 5000 — under WAL, a concurrent writer from the
-      //     same user (two CLI processes, a background sync, a test
-      //     runner fork) can otherwise hit SQLITE_BUSY immediately
-      //     instead of waiting up to 5 s for the current writer to
-      //     commit.
-      this.db.pragma('foreign_keys = ON');
-      this.db.pragma('busy_timeout = 5000');
+      db.pragma('foreign_keys = ON');
 
       // Run migrations
-      await this.runMigrations();
+      this.runMigrations(db);
+      stopIfClosed();
 
+      this.db = db;
       this.initialized = true;
       this.emitWithLegacy('db:initialized', 'initialized', {});
 
     } catch (error) {
       const normalizedError = normalizeOptionalSqliteError(error);
+      db?.close();
+      if (closings !== this.closings) throw normalizedError;
       this.emitWithLegacy('db:error', 'error', {
         error: normalizedError,
       });
@@ -141,30 +195,41 @@ export class DatabaseManager extends TypedEventEmitter<DatabaseEvents> {
   /**
    * Run database migrations
    */
-  private async runMigrations(): Promise<void> {
-    if (!this.db) throw new Error('Database connection not established. Ensure initialize() was called and completed successfully.');
-
-    // Check current version
-    let currentVersion = 0;
-    try {
-      const result = this.db.prepare(
-        'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1'
-      ).get() as { version: number } | undefined;
-      currentVersion = result?.version || 0;
-    } catch {
-      // Table doesn't exist yet, version is 0
-    }
-
-    // Apply pending migrations
-    for (let version = currentVersion + 1; version <= SCHEMA_VERSION; version++) {
-      const migration = MIGRATIONS[version];
-      if (migration) {
-        this.db.exec(migration);
-        this.db.prepare(
-          'INSERT INTO schema_version (version) VALUES (?)'
-        ).run(version);
-        this.emitWithLegacy('db:migration', 'migration', { version, applied: true });
+  private runMigrations(db: Database.Database): void {
+    const readVersion = (): number => {
+      try {
+        const row = db.prepare(
+          'SELECT version FROM schema_version ORDER BY version DESC LIMIT 1'
+        ).get() as { version: number } | undefined;
+        return row?.version ?? 0;
+      } catch (error) {
+        if (/no such table/.test(String(error))) return 0;
+        throw error;
       }
+    };
+
+    // One transaction per version: an interrupted migration leaves nothing
+    // behind, and a second process waits (busy_timeout), then reads the version
+    // again and finds the work done.
+    for (let version = readVersion() + 1; version <= SCHEMA_VERSION; version++) {
+      const migration = MIGRATIONS[version];
+      if (!migration) continue;
+      let applied = false;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (readVersion() < version) {
+          db.exec(withoutAppliedColumn(db, migration));
+          db.prepare(
+            'INSERT INTO schema_version (version) VALUES (?)'
+          ).run(version);
+          applied = true;
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        if (db.inTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+      if (applied) this.emitWithLegacy('db:migration', 'migration', { version, applied: true });
     }
   }
 
@@ -312,6 +377,8 @@ Data:
    * Close the database connection
    */
   close(): void {
+    this.closings++;
+    this.opening = null;
     if (this.db) {
       this.db.close();
       this.db = null;

@@ -1,3 +1,9 @@
+import { credentialMounts, outermostHides, workspaceCredentialPaths } from '../security/secret-files.js';
+import { getShellConfiguration } from '../utils/shell-configuration.js';
+import { realPathOf, relativeInsideRoot, rootForms as seatbeltPathForms, sandboxProfilePath } from '../security/protected-project-paths.js';
+import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
+import { withGitSafety } from '../utils/git-safety.js';
 /**
  * OS-Level Sandbox
  *
@@ -15,8 +21,17 @@ import { EventEmitter } from 'events';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
+import { fileURLToPath } from 'node:url';
 import { sanitizeEnvVars } from '../security/env-blocklist.js';
 import { logger } from '../utils/logger.js';
+import { hasUncoveredUserDataLinks, protectedUserDataPaths, USER_DATA_REFUSAL } from '../security/user-data-scope.js';
+import {
+  resolveAdditionalWritableRoots,
+  linkedNodeModulesReadOnlyPaths,
+  resolveLinkedGitReadOnlyRoots,
+  resolveWorkspaceReadOnlyRoots,
+} from '../security/native-sandbox.js';
+import { bubblewrapMasks, workspaceSandboxMasks } from '../security/skill-executable-gate.js';
 import type { SandboxBackendInterface, SandboxExecOptions, SandboxExecResult } from './sandbox-backend.js';
 
 // ============================================================================
@@ -26,6 +41,8 @@ import type { SandboxBackendInterface, SandboxExecOptions, SandboxExecResult } f
 export type SandboxBackend = 'landlock' | 'bubblewrap' | 'seatbelt' | 'docker' | 'ssh' | 'none';
 
 export interface OSSandboxConfig {
+  /** Existing sandbox tier, also enforced for direct constructor callers. */
+  mode?: SandboxMode;
   /** Sandbox backend to use (auto-detected if not specified) */
   backend?: SandboxBackend;
   /** Working directory */
@@ -38,13 +55,18 @@ export interface OSSandboxConfig {
   allowNetwork: boolean;
   /** Allow subprocess spawning */
   allowSubprocess: boolean;
+  /** Scripts approved for this command, shown again inside a hidden folder. */
+  visibleFiles?: string[];
   /** Environment variables to pass */
   env: Record<string, string>;
   /** Timeout in milliseconds */
   timeout: number;
   /** Optional cancellation for the currently tracked execution. */
   abortSignal?: AbortSignal;
-  /** Resource limits */
+  /**
+   * Declared resource limits. No backend of this module applies them today
+   * (nor `allowedDomains`): do not rely on them for confinement.
+   */
   limits: {
     /** Max memory in bytes */
     maxMemory?: number;
@@ -59,7 +81,7 @@ export interface OSSandboxConfig {
   allowedDomains: string[];
   /** Commands that bypass the sandbox */
   excludedCommands: string[];
-  /** Allow running unsandboxed as fallback (default: true) */
+  /** Explicit library opt-in to unconfined execution (default: false). */
   allowUnsandboxed: boolean;
 }
 
@@ -92,6 +114,7 @@ export interface OSSandboxStats {
 }
 
 const DEFAULT_CONFIG: OSSandboxConfig = {
+  mode: 'workspace-write',
   workDir: process.cwd(),
   readOnlyPaths: ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc'],
   readWritePaths: [],
@@ -107,7 +130,7 @@ const DEFAULT_CONFIG: OSSandboxConfig = {
   },
   allowedDomains: [],
   excludedCommands: [],
-  allowUnsandboxed: true,
+  allowUnsandboxed: false,
 };
 
 // ============================================================================
@@ -254,25 +277,308 @@ export function clearCapabilitiesCache(): void {
  * Read-only paths stay last. Binding them earlier let a writable parent reopen
  * `.git` and `.codebuddy`.
  */
+/**
+ * Temporary-directory variables inside bubblewrap. Only the workspace and the
+ * private `/tmp` above are writable there, so a host TMPDIR/TMP/TEMP forwarded
+ * through `config.env` named a path that did not exist in the sandbox and every
+ * `mktemp` / `mkdtemp(os.tmpdir())` failed with ENOENT. No host path is mounted
+ * for this: the variables point at the sandbox's own `/tmp`.
+ */
+const SANDBOX_HOME_DIR = '/tmp/home';
+const SANDBOX_TEMP_ENV: Readonly<Record<string, string>> = { TMPDIR: '/tmp', TMP: '/tmp', TEMP: '/tmp' };
+const SYSTEM_READONLY_ROOTS = new Set(['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc']);
+
+function tryRealpathSync(target: string): string {
+  try {
+    return realPathOf(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
 function appendSandboxMounts(bwrapArgs: string[], config: OSSandboxConfig): void {
-  bwrapArgs.push('--tmpfs', '/tmp');
+  bwrapArgs.push('--tmpfs', '/tmp', '--dir', SANDBOX_HOME_DIR);
+  const rwMountFlag = config.mode === 'read-only' ? '--ro-bind' : '--bind';
+  const mountedRoots: string[] = [];
+  const canonicalRwRoots: string[] = [];
 
   for (const p of config.readWritePaths) {
+    if (p === '/' && config.mode === 'danger-full-access') {
+      bwrapArgs.push('--bind', '/', '/');
+      mountedRoots.push('/');
+      canonicalRwRoots.push('/');
+      continue;
+    }
     if (fs.existsSync(p)) {
-      bwrapArgs.push('--bind', p, p);
+      const realP = tryRealpathSync(p);
+      bwrapArgs.push(rwMountFlag, realP, realP);
+      mountedRoots.push(realP);
+      if (rwMountFlag === '--bind') {
+        canonicalRwRoots.push(realP);
+      }
+      const lexP = path.resolve(p);
+      if (lexP !== realP) {
+        bwrapArgs.push(rwMountFlag, realP, lexP);
+        mountedRoots.push(lexP);
+      }
     }
   }
+
+  const canonicalWorkDir = fs.existsSync(config.workDir)
+    ? tryRealpathSync(config.workDir)
+    : path.resolve(config.workDir);
 
   if (fs.existsSync(config.workDir)) {
-    bwrapArgs.push('--bind', config.workDir, config.workDir);
-    bwrapArgs.push('--chdir', config.workDir);
-  }
-
-  for (const p of config.readOnlyPaths) {
-    if (fs.existsSync(p)) {
-      bwrapArgs.push('--ro-bind', p, p);
+    const coveredByRw = canonicalRwRoots.some(
+      (r) => r === '/' || canonicalWorkDir === r || canonicalWorkDir.startsWith(`${r}${path.sep}`),
+    );
+    if (coveredByRw) {
+      const lexWorkDir = path.resolve(config.workDir);
+      if (lexWorkDir !== canonicalWorkDir) {
+        bwrapArgs.push(rwMountFlag, canonicalWorkDir, lexWorkDir);
+        mountedRoots.push(lexWorkDir);
+      }
+      bwrapArgs.push('--chdir', config.workDir);
+    } else {
+      // Direct low-level constructor callers without readWritePaths keep workDir read-only
+      // unless explicitly in danger-full-access mode.
+      const workDirBind = config.mode === 'danger-full-access' ? '--bind' : '--ro-bind';
+      bwrapArgs.push(workDirBind, config.workDir, config.workDir);
+      mountedRoots.push(path.resolve(config.workDir));
+      bwrapArgs.push('--chdir', config.workDir);
     }
   }
+
+  const alreadyRoBound = new Set<string>();
+  for (const p of config.readOnlyPaths) {
+    if (fs.existsSync(p) && !alreadyRoBound.has(p)) {
+      alreadyRoBound.add(p);
+      const roFlag = SYSTEM_READONLY_ROOTS.has(p) ? '--ro-bind' : '--ro-bind-try';
+      bwrapArgs.push(roFlag, p, p);
+      mountedRoots.push(path.resolve(p));
+      if (path.basename(p) === 'node_modules') {
+        const viteTemp = path.join(p, '.vite-temp');
+        if (fs.existsSync(viteTemp)) {
+          bwrapArgs.push('--tmpfs', viteTemp);
+        }
+      }
+    }
+  }
+
+  if (config.mode !== 'danger-full-access') {
+    // Always re-apply read-only protection on project metadata inside writable roots,
+    // even if a caller instantiated OSSandbox directly with readWritePaths.
+    for (const rwRoot of canonicalRwRoots) {
+      if (rwRoot === '/') continue;
+      for (const suffix of ALWAYS_READONLY_SUFFIXES) {
+        const meta = path.join(rwRoot, suffix);
+        if (fs.existsSync(meta) && !alreadyRoBound.has(meta)) {
+          alreadyRoBound.add(meta);
+          bwrapArgs.push('--ro-bind-try', meta, meta);
+        }
+      }
+    }
+
+    const masks = new Map<string, boolean>();
+    for (const { file, directory } of credentialMounts(credentialPaths(config))) {
+      for (const root of mountedRoots) {
+        const source = tryRealpathSync(root);
+        const relative = relativeInsideRoot(source, file) ?? (relativeInsideRoot(file, source) !== null ? '' : null);
+        if (relative !== null) masks.set(path.join(root, relative), directory);
+      }
+    }
+    // A sealed directory cannot receive another mount below it.
+    bwrapArgs.push(...bubblewrapMasks(outermostHides([...masks.keys()]).map(file => [file, masks.get(file)!]), config.visibleFiles));
+
+    // Seal /dev and the temporary / root read-only so mkdir -p / writes outside
+    // mounted writable roots fail immediately with EROFS instead of succeeding in RAM tmpfs.
+    bwrapArgs.push('--remount-ro', '/dev');
+    bwrapArgs.push('--remount-ro', '/');
+  }
+}
+
+export function buildBubblewrapArgs(
+  command: string,
+  args: string[],
+  config: OSSandboxConfig,
+  options: { seccompFd?: string } = {},
+): string[] {
+  const bwrapArgs: string[] = [
+    '--unshare-user',
+    '--unshare-pid',
+    '--unshare-uts',
+    '--unshare-cgroup',
+  ];
+
+  if (!config.allowNetwork) {
+    bwrapArgs.push('--unshare-net');
+  }
+
+  bwrapArgs.push('--die-with-parent');
+
+  if (options.seccompFd) {
+    bwrapArgs.push('--seccomp', options.seccompFd);
+  }
+
+  bwrapArgs.push('--tmpfs', '/');
+  bwrapArgs.push('--proc', '/proc');
+  bwrapArgs.push('--dev', '/dev');
+
+  appendSandboxMounts(bwrapArgs, config);
+
+  bwrapArgs.push('--hostname', 'sandbox');
+  bwrapArgs.push('--clearenv');
+
+  const sanitizedEnv = sanitizeEnvVars(config.env);
+  const sandboxHome =
+    config.mode === 'danger-full-access'
+      ? sanitizedEnv.HOME || os.homedir()
+      : SANDBOX_HOME_DIR;
+
+  const envVars: Record<string, string> = {
+    XDG_CACHE_HOME: '/tmp/codebuddy-cache',
+    NPM_CONFIG_CACHE: '/tmp/codebuddy-npm-cache',
+    PATH: '/usr/local/bin:/usr/bin:/bin',
+    TERM: process.env.TERM || 'xterm',
+    CODEBUDDY_CLI: process.env.CODEBUDDY_CLI || '1',
+    CODEBUDDY_CLI_VERSION: process.env.CODEBUDDY_CLI_VERSION || '',
+    ...sanitizedEnv,
+    HOME: sandboxHome,
+    ...SANDBOX_TEMP_ENV,
+  };
+
+  for (const [key, value] of Object.entries(envVars)) {
+    bwrapArgs.push('--setenv', key, value);
+  }
+
+  bwrapArgs.push(command, ...args);
+  return bwrapArgs;
+}
+
+/**
+ * Bubblewrap's `--ro-bind-try` only checks `ENOENT` once before entering `bind_mount()`.
+ * If a sibling process removes a transient subdirectory under a shared writable root
+ * (e.g. `_qa/.../.codebuddy` during parallel tests) in the microsecond window before
+ * `get_file_mode()` or `mkdir_with_parents()`, `bwrap` exits during `setup_newroot()`
+ * (before `execvp` ever runs the child command) with `bwrap: Can't ...: No such file or directory`.
+ */
+function isTransientBwrapMountRace(result: OSSandboxResult, config: OSSandboxConfig): boolean {
+  if (result.exitCode === 0 || result.stdout !== '') return false;
+  const stderr = result.stderr.trimStart();
+  if (!stderr.startsWith("bwrap: Can't ") || !stderr.includes('No such file or directory')) {
+    return false;
+  }
+  return Boolean(config.workDir && fs.existsSync(config.workDir));
+}
+
+function pruneVanishedReadOnlyPaths(config: OSSandboxConfig): OSSandboxConfig {
+  return {
+    ...config,
+    readOnlyPaths: config.readOnlyPaths.filter((p) => fs.existsSync(p)),
+  };
+}
+
+const PROTECTED_CREATE_BROKER = '/tmp/codebuddy-protected-create-broker.py';
+
+/**
+ * The broker filter is x86_64 seccomp. Any other Linux arch would hit
+ * SECCOMP_RET_KILL on the first child syscall. Callers pass an explicit
+ * platform and arch in tests.
+ */
+export function protectedCreateBrokerSupported(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): boolean {
+  return platform === 'linux' && arch === 'x64';
+}
+
+function protectedCreateBrokerScript(): string {
+  return fileURLToPath(new URL('./protected-create-broker.py', import.meta.url));
+}
+
+function writableSandboxRoots(config: OSSandboxConfig): string[] {
+  if (config.mode === 'read-only' || config.mode === 'danger-full-access') return [];
+  const roots: string[] = [];
+  for (const entry of config.readWritePaths) {
+    if (entry === '/' || !fs.existsSync(entry)) continue;
+    roots.push(tryRealpathSync(entry));
+  }
+  return [...new Set(roots)];
+}
+
+/**
+ * Bubblewrap cannot mask a missing name without creating the host dentry.
+ * When a writable root still lacks one protected suffix, creations of every
+ * protected basename are mediated by the seccomp broker.
+ */
+function protectedCreateBrokerNames(config: OSSandboxConfig): string[] | null {
+  const roots = writableSandboxRoots(config);
+  if (roots.length === 0) return null;
+  const profile = sandboxProfilePath();
+  if (profile && !fs.existsSync(profile) && roots.some(root => relativeInsideRoot(root, profile) !== null)) {
+    // The broker checks basenames, with a special allow rule for git init.
+    const name = path.basename(profile);
+    if (!protectedCreateBrokerSupported() || name.includes(',') || name === '.git') {
+      throw new Error('Cannot reserve the missing sandbox profile');
+    }
+    return [...new Set([...ALWAYS_READONLY_SUFFIXES, name])];
+  }
+  if (!protectedCreateBrokerSupported()) return null;
+  const hole = roots.some((root) =>
+    ALWAYS_READONLY_SUFFIXES.some((suffix) => !fs.existsSync(path.join(root, suffix))),
+  );
+  return hole ? [...ALWAYS_READONLY_SUFFIXES] : null;
+}
+
+function pythonVisibleInSandbox(config: OSSandboxConfig): boolean {
+  const python = '/usr/bin/python3';
+  if (!fs.existsSync(python)) return false;
+  return config.readOnlyPaths.some((entry) => {
+    if (!fs.existsSync(entry)) return false;
+    const root = path.resolve(entry);
+    return python === root || python.startsWith(`${root}${path.sep}`);
+  });
+}
+
+function brokerRefusal(message: string, backend: SandboxBackend): OSSandboxResult {
+  return {
+    exitCode: 1,
+    stdout: '',
+    stderr: message,
+    duration: 0,
+    timedOut: false,
+    backend,
+    sandboxed: true,
+  };
+}
+
+function prepareBubblewrapInvocation(
+  command: string,
+  args: string[],
+  config: OSSandboxConfig,
+  options: { seccompFd?: string } = {},
+): { bwrapArgs: string[] } | { error: string } {
+  const bwrapArgs = buildBubblewrapArgs(command, args, config, options);
+  const names = protectedCreateBrokerNames(config);
+  if (!names) return { bwrapArgs };
+  const script = protectedCreateBrokerScript();
+  if (!fs.existsSync(script) || !pythonVisibleInSandbox(config)) {
+    return { error: 'protected create broker unavailable; refusing an unmasked writable root' };
+  }
+  const hostIdx = bwrapArgs.findIndex((token, index) => token === '--hostname' && bwrapArgs[index + 1] === 'sandbox');
+  const tailLen = 1 + args.length;
+  bwrapArgs.splice(hostIdx, 0, '--ro-bind', script, PROTECTED_CREATE_BROKER);
+  bwrapArgs.splice(
+    bwrapArgs.length - tailLen,
+    tailLen,
+    '/usr/bin/python3',
+    '-I',
+    '-s',
+    PROTECTED_CREATE_BROKER,
+    names.join(','),
+    command, ...args,
+  );
+  return { bwrapArgs };
 }
 
 /**
@@ -283,151 +589,43 @@ async function execBubblewrap(
   args: string[],
   config: OSSandboxConfig
 ): Promise<OSSandboxResult> {
-  const bwrapArgs: string[] = [
-    // Unshare namespaces
-    '--unshare-user',
-    '--unshare-pid',
-    '--unshare-uts',
-    '--unshare-cgroup',
-  ];
-
-  // Network namespace
-  if (!config.allowNetwork) {
-    bwrapArgs.push('--unshare-net');
+  let effectiveConfig = config;
+  for (let attempt = 0; ; attempt++) {
+    const prepared = prepareBubblewrapInvocation(command, args, effectiveConfig);
+    if ('error' in prepared) return brokerRefusal(prepared.error, 'bubblewrap');
+    const result = await execWithTimeout(
+      'bwrap',
+      prepared.bwrapArgs,
+      effectiveConfig.timeout,
+      'bubblewrap',
+      effectiveConfig.abortSignal,
+    );
+    if (attempt < 2 && isTransientBwrapMountRace(result, effectiveConfig)) {
+      effectiveConfig = pruneVanishedReadOnlyPaths(effectiveConfig);
+      continue;
+    }
+    return result;
   }
-
-  // Die with parent
-  bwrapArgs.push('--die-with-parent');
-
-  // Create minimal root filesystem
-  bwrapArgs.push('--tmpfs', '/');
-
-  // Mount /proc (required for many tools)
-  bwrapArgs.push('--proc', '/proc');
-
-  // Mount /dev minimally
-  bwrapArgs.push('--dev', '/dev');
-
-  appendSandboxMounts(bwrapArgs, config);
-
-  // Set hostname
-  bwrapArgs.push('--hostname', 'sandbox');
-
-  // Environment variables
-  bwrapArgs.push('--clearenv');
-  const envVars: Record<string, string> = {
-    HOME: '/tmp',
-    PATH: '/usr/local/bin:/usr/bin:/bin',
-    TERM: process.env.TERM || 'xterm',
-    CODEBUDDY_CLI: process.env.CODEBUDDY_CLI || '1',
-    CODEBUDDY_CLI_VERSION: process.env.CODEBUDDY_CLI_VERSION || '',
-    ...sanitizeEnvVars(config.env),
-  };
-
-  for (const [key, value] of Object.entries(envVars)) {
-    bwrapArgs.push('--setenv', key, value);
-  }
-
-  // Add the command
-  bwrapArgs.push(command, ...args);
-
-  return execWithTimeout('bwrap', bwrapArgs, config.timeout, 'bubblewrap', config.abortSignal);
 }
 
 // ============================================================================
 // Seatbelt Sandbox (macOS)
 // ============================================================================
 
-/**
- * Canonical form of a path for seatbelt rules. The kernel matches `subpath`
- * against the resolved vnode path, so a rule written for `/var/folders/…` or
- * `/tmp` never matches on macOS where those are symlinks to `/private/…`.
- * Returns the lexical path and (when different) its realpath.
- */
-function seatbeltPathForms(p: string): string[] {
-  const lexical = path.resolve(p);
-  const canonical = canonicalizeViaExistingAncestor(lexical);
-  return canonical === lexical ? [lexical] : [lexical, canonical];
+function credentialPaths(config: OSSandboxConfig, ...host: string[]) {
+  return workspaceSandboxMasks([...host, config.workDir, ...config.readWritePaths,
+    ...config.readOnlyPaths.filter(root => !SYSTEM_READONLY_ROOTS.has(root))]);
 }
 
-/**
- * Canonical form of a path whose leaf may not exist yet: realpath the nearest
- * existing ancestor and re-append the rest (same helper shape as
- * review-gate-helper.ts), so a not-yet-created `<workspace>/.git` or
- * `.codebuddy` is still protected under the CANONICAL workspace root.
- */
-function canonicalizeViaExistingAncestor(resolved: string): string {
-  const pending: string[] = [];
-  let cursor = resolved;
-  for (;;) {
-    try {
-      const real = fs.realpathSync(cursor);
-      return pending.length ? path.join(real, ...pending.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cursor);
-      if (parent === cursor) return resolved;
-      pending.push(path.basename(cursor));
-      cursor = parent;
-    }
-  }
-}
-
-/**
- * Secrets that stay unreadable inside the seatbelt sandbox even though reads
- * are otherwise open. Aligned with `BLOCKED_PATHS` in
- * src/workspace/workspace-isolation.ts and the `workspaceReadOnly` list of the
- * Docker path (src/tools/bash/execution-policy.ts). Exported for tests.
- */
 export function seatbeltUnreadablePaths(homeDir: string = os.homedir()): string[] {
-  return [
-    path.join(homeDir, '.ssh'),
-    path.join(homeDir, '.gnupg'),
-    path.join(homeDir, '.aws'),
-    path.join(homeDir, '.kube'),
-    path.join(homeDir, '.docker', 'config.json'),
-    path.join(homeDir, '.npmrc'),
-    path.join(homeDir, '.netrc'),
-    path.join(homeDir, '.config', 'gh', 'hosts.yml'),
-    path.join(homeDir, '.config', 'gcloud', 'credentials.db'),
-    path.join(homeDir, '.codebuddy', 'credentials.enc'),
-    '/etc/sudoers',
-    '/etc/security',
-  ];
+  return workspaceCredentialPaths([], homeDir);
 }
 
 function seatbeltQuote(p: string): string {
   return `"${p.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-/**
- * Generate the seatbelt (sandbox-exec) profile.
- *
- * Shape follows the Codex CLI / Chromium profiles that are known to run on
- * macOS 12–15: closed by default, reads allowed everywhere, writes limited to
- * the canonicalized writable roots, network closed unless enabled.
- *
- * Why reads are not limited to `readOnlyPaths`: a macOS process cannot even
- * `exec` without reading the dyld shared cache (`/System/…`,
- * `/System/Volumes/Preboot/Cryptexes/…`), `/Library`, `/private/var/db`, and
- * developer toolchains live under `/Users/*`, `/opt/homebrew`,
- * `/Applications/Xcode.app`. There is no closed, portable "minimal system
- * read set" on Darwin, so a deny-default read policy makes every command exit
- * before it starts. Write confinement + no network is the property the
- * workspace sandbox actually provides (same as Codex's `workspace-write`).
- *
- * `readOnlyPaths` that sit under a writable root (e.g. `<workspace>/.git`,
- * `.codebuddy`) are carved out of the write grant with `require-not`, and
- * re-denied explicitly so the protection does not depend on rule ordering.
- *
- * Asymmetry vs the Linux bubblewrap path, on purpose: bwrap runs on a tmpfs
- * root with `HOME=/tmp`, so the child never sees the real home or the host
- * temp dir. Seatbelt has no mount namespace — the child shares the host's
- * real `/tmp`/`$TMPDIR` (writable scratch) and the real `$HOME` (readable).
- * The credential files and directories in `seatbeltUnreadablePaths()` are
- * therefore explicitly denied (read AND write) after the broad read allow;
- * SBPL gives later rules precedence, and the deny is written for both the
- * lexical and canonical spelling of each path.
- */
+/** Darwin needs broad reads for dyld and the toolchain. Apply explicit denials last. */
 export function generateSeatbeltProfile(config: OSSandboxConfig): string {
   const rules: string[] = [
     '(version 1)',
@@ -438,14 +636,6 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
     '',
     '; Reads: see generateSeatbeltProfile() — Darwin has no minimal read set',
     '(allow file-read*)',
-    '',
-    '; …except credentials (shared real $HOME — see the asymmetry note above)',
-    ...seatbeltUnreadablePaths()
-      .flatMap(seatbeltPathForms)
-      .flatMap((secret) => [
-        `(deny file-read* file-write* (subpath ${seatbeltQuote(secret)}))`,
-        `(deny file-read* file-write* (literal ${seatbeltQuote(secret)}))`,
-      ]),
     '',
     '; Child processes inherit the policy of their parent',
     '(allow process-exec)',
@@ -469,9 +659,13 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
     '; Writable roots (lexical + canonical forms)',
   ];
 
-  const readOnly = config.readOnlyPaths.flatMap(seatbeltPathForms);
+  const profile = getConfiguredCodeBuddyHome();
+  const readOnly = [...new Set([...config.readOnlyPaths, ...(profile ? [profile] : [])].flatMap(seatbeltPathForms))];
   const writable = new Set<string>();
-  for (const p of [...config.readWritePaths, config.workDir]) {
+  // Read-only mode grants neither: a working directory below the protected
+  // workspace root would otherwise get its own write rule.
+  const requested = config.mode === 'read-only' ? [] : [...config.readWritePaths, config.workDir];
+  for (const p of requested) {
     for (const form of seatbeltPathForms(p)) writable.add(form);
   }
   // Scratch space is always writable (the Codex workspace-write default).
@@ -487,13 +681,12 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
       rules.push(`(allow file-write* (subpath ${seatbeltQuote(root)}))`);
       continue;
     }
+    if (protectedBelow.includes(root)) continue; // whole root is read-only
     const exclusions = protectedBelow
-      .filter((ro) => ro !== root)
       .flatMap((ro) => [
         `(require-not (subpath ${seatbeltQuote(ro)}))`,
         `(require-not (literal ${seatbeltQuote(ro)}))`,
       ]);
-    if (protectedBelow.includes(root)) continue; // whole root is read-only
     rules.push(
       `(allow file-write* (require-all (subpath ${seatbeltQuote(root)}) ${exclusions.join(' ')}))`
     );
@@ -510,6 +703,16 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
       rules.push(`(deny file-write* (literal ${seatbeltQuote(ro)}))`);
     }
   }
+
+  for (const secret of new Set(credentialPaths(config, '/').flatMap(seatbeltPathForms))) {
+    rules.push(`(deny file-read* file-write* (subpath ${seatbeltQuote(secret)}))`,
+      `(deny file-read* file-write* (literal ${seatbeltQuote(secret)}))`);
+  }
+
+  for (const file of config.visibleFiles ?? []) rules.push(`(allow file-read* (literal ${seatbeltQuote(file)}))`);
+
+  // Keep this denial after every write grant, including private scratch roots.
+  rules.push('(deny file-write* (regex #"(^|/)\\.codebuddy(/|$)"))');
 
   // Network
   if (config.allowNetwork) {
@@ -569,8 +772,10 @@ export function seatbeltProbeConfig(): OSSandboxConfig {
 }
 
 async function probeSeatbelt(): Promise<boolean> {
-  const profile = generateSeatbeltProfile(seatbeltProbeConfig());
   try {
+    const probe = seatbeltProbeConfig();
+    // Compile the scratch grants without inventorying other applications' temporary files.
+    const profile = generateSeatbeltProfile({ ...probe, workDir: path.join(probe.workDir, '.git'), readWritePaths: [] });
     const result = await execSimple('sandbox-exec', ['-p', profile, '/usr/bin/true']);
     return result.exitCode === 0;
   } catch {
@@ -590,15 +795,12 @@ async function execSeatbelt(
   const profile = generateSeatbeltProfile(config);
 
   // Write profile to temp file
-  const profilePath = path.join(os.tmpdir(), `grok-sandbox-${Date.now()}-${process.pid}.sb`);
-  fs.writeFileSync(profilePath, profile, { mode: 0o600 });
+  // Unique per launch: two commands of the same millisecond must not share it.
+  const profilePath = path.join(os.tmpdir(), `grok-sandbox-${Date.now()}-${process.pid}-${++seatbeltFileSeq}.sb`);
+  fs.writeFileSync(profilePath, profile, { mode: 0o600, flag: 'wx' });
 
   try {
-    const sandboxArgs = [
-      '-f', profilePath,
-      command,
-      ...args,
-    ];
+    const sandboxArgs = ['-f', profilePath, command, ...args];
 
     const cwd = fs.existsSync(config.workDir) ? config.workDir : undefined;
     const result = await execWithTimeout(
@@ -634,12 +836,7 @@ async function execSeatbelt(
     }
     return result;
   } finally {
-    // Clean up profile file
-    try {
-      fs.unlinkSync(profilePath);
-    } catch {
-      // Ignore cleanup errors
-    }
+    try { fs.unlinkSync(profilePath); } catch { /* best effort */ }
   }
 }
 
@@ -665,8 +862,11 @@ const BLOCKED_SYSCALLS: Record<string, number> = {
  * Check if the Linux kernel supports Landlock LSM.
  * Returns true if /proc/sys/kernel/unprivileged_landlock_restrict exists
  * or kernel version >= 5.13.
+ * The seccomp filter of this path holds x86_64 syscall numbers: on any other
+ * architecture they name unrelated calls, so the path is not offered there.
  */
-export function checkLandlockSupport(): boolean {
+export function checkLandlockSupport(arch: string = process.arch): boolean {
+  if (arch !== 'x64') return false;
   try {
     // Primary check: proc filesystem indicator
     if (fs.existsSync('/proc/sys/kernel/unprivileged_landlock_restrict')) {
@@ -769,6 +969,9 @@ export function generateSeccompFilter(): Buffer {
  * sandbox on Linux. If seccomp filter generation fails, falls back to
  * standard bubblewrap.
  */
+let seccompFileSeq = 0;
+let seatbeltFileSeq = 0;
+
 async function execLandlock(
   command: string,
   args: string[],
@@ -779,7 +982,10 @@ async function execLandlock(
   try {
     // Generate seccomp BPF filter
     const filter = generateSeccompFilter();
-    seccompPath = path.join(os.tmpdir(), `grok-seccomp-${Date.now()}-${process.pid}.bpf`);
+    seccompPath = path.join(
+      os.tmpdir(),
+      `grok-seccomp-${Date.now()}-${process.pid}-${++seccompFileSeq}.bpf`,
+    );
     fs.writeFileSync(seccompPath, filter);
   } catch {
     // If seccomp filter generation fails, fall back to standard bubblewrap
@@ -787,160 +993,82 @@ async function execLandlock(
   }
 
   try {
-    const bwrapArgs: string[] = [
-      // Unshare namespaces
-      '--unshare-user',
-      '--unshare-pid',
-      '--unshare-uts',
-      '--unshare-cgroup',
-    ];
-
-    // Network namespace
-    if (!config.allowNetwork) {
-      bwrapArgs.push('--unshare-net');
-    }
-
-    // Die with parent
-    bwrapArgs.push('--die-with-parent');
-
-    // Apply seccomp BPF filter
-    bwrapArgs.push('--seccomp', '9');
-
-    // Create minimal root filesystem
-    bwrapArgs.push('--tmpfs', '/');
-
-    // Mount /proc (required for many tools)
-    bwrapArgs.push('--proc', '/proc');
-
-    // Mount /dev minimally
-    bwrapArgs.push('--dev', '/dev');
-
-    appendSandboxMounts(bwrapArgs, config);
-
-    // Set hostname
-    bwrapArgs.push('--hostname', 'sandbox');
-
-    // Environment variables
-    bwrapArgs.push('--clearenv');
-    const envVars: Record<string, string> = {
-      HOME: '/tmp',
-      PATH: '/usr/local/bin:/usr/bin:/bin',
-      TERM: process.env.TERM || 'xterm',
-      CODEBUDDY_CLI: process.env.CODEBUDDY_CLI || '1',
-      CODEBUDDY_CLI_VERSION: process.env.CODEBUDDY_CLI_VERSION || '',
-      ...sanitizeEnvVars(config.env),
-    };
-
-    for (const [key, value] of Object.entries(envVars)) {
-      bwrapArgs.push('--setenv', key, value);
-    }
-
-    // Add the command
-    bwrapArgs.push(command, ...args);
-
-    // Execute bwrap with the seccomp filter passed via fd 9
-    const result = await execWithSeccomp(
-      'bwrap',
-      bwrapArgs,
-      config.timeout,
-      seccompPath,
-      config.abortSignal,
-    );
-    return result;
-  } finally {
-    // Clean up seccomp filter file
-    if (seccompPath) {
-      try {
-        fs.unlinkSync(seccompPath);
-      } catch {
-        // Ignore cleanup errors
+    let effectiveConfig = config;
+    for (let attempt = 0; ; attempt++) {
+      const prepared = prepareBubblewrapInvocation(command, args, effectiveConfig, { seccompFd: '9' });
+      if ('error' in prepared) return brokerRefusal(prepared.error, 'landlock');
+      const result = await execWithSeccomp(
+        'bwrap',
+        prepared.bwrapArgs,
+        effectiveConfig.timeout,
+        seccompPath,
+        effectiveConfig.abortSignal,
+      );
+      if (attempt < 2 && isTransientBwrapMountRace(result, effectiveConfig)) {
+        effectiveConfig = pruneVanishedReadOnlyPaths(effectiveConfig);
+        continue;
       }
+      return result;
     }
+  } finally {
+    try { fs.unlinkSync(seccompPath); } catch { /* best effort */ }
   }
 }
 
 /**
- * Execute bwrap with a seccomp filter file passed via file descriptor.
- * The seccomp BPF data is piped through fd 9 to bwrap's --seccomp option.
+ * Memory ceiling per captured stream. Far above what callers archive for the
+ * model (the bash tool saves the whole output), it only stops a flood.
  */
-function execWithSeccomp(
+const CAPTURE_CEILING_BYTES = 32 * 1024 * 1024;
+
+/** Keeps whole chunks: nothing is copied until the end, whatever the volume. */
+function commandOutput(half = CAPTURE_CEILING_BYTES / 2) {
+  const head: Buffer[] = [];
+  const tail: Buffer[] = [];
+  let headBytes = 0;
+  let tailBytes = 0;
+  let omitted = 0;
+  return {
+    append(chunk: Buffer): void {
+      if (headBytes < half) {
+        head.push(chunk);
+        headBytes += chunk.length;
+        return;
+      }
+      tail.push(chunk);
+      tailBytes += chunk.length;
+      while (tail.length > 1 && tailBytes - tail[0]!.length >= half) {
+        const dropped = tail.shift()!.length;
+        tailBytes -= dropped;
+        omitted += dropped;
+      }
+    },
+    text(): string {
+      if (!omitted) return Buffer.concat([...head, ...tail]).toString();
+      return `${Buffer.concat(head).toString()}\n[... ${omitted} bytes omitted ...]\n${Buffer.concat(tail).toString()}`;
+    },
+  };
+}
+
+async function execWithSeccomp(
   command: string,
   args: string[],
   timeout: number,
   seccompPath: string,
   signal?: AbortSignal,
 ): Promise<OSSandboxResult> {
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-
-    // Verify the seccomp filter file is readable
-    try {
-      fs.accessSync(seccompPath, fs.constants.R_OK);
-    } catch {
-      resolve({
-        exitCode: 1,
-        stdout: '',
-        stderr: 'Failed to read seccomp filter',
-        duration: Date.now() - startTime,
-        timedOut: false,
-        backend: 'landlock',
-        sandboxed: false,
-      });
-      return;
-    }
-
-    // Use a shell wrapper to pass the seccomp filter via fd 9
-    // bwrap --seccomp 9 ... 9< seccompfile
-    const shellCmd = `${command} ${args.map(a => `'${a.replace(/'/g, "'\\''")}'`).join(' ')} 9< '${seccompPath.replace(/'/g, "'\\''")}'`;
-
-    const proc = spawn('sh', ['-c', shellCmd], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      ...(signal ? { signal } : {}),
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-
-    proc.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString();
-    });
-
-    proc.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString();
-    });
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill('SIGKILL');
-    }, timeout);
-
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-        duration: Date.now() - startTime,
-        timedOut,
-        backend: 'landlock',
-        sandboxed: true,
-      });
-    });
-
-    proc.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({
-        exitCode: 1,
-        stdout: '',
-        stderr: err.message,
-        duration: Date.now() - startTime,
-        timedOut: false,
-        backend: 'landlock',
-        sandboxed: false,
-      });
-    });
-  });
+  let fd: number;
+  try {
+    fd = fs.openSync(seccompPath, 'r');
+  } catch {
+    return {
+      exitCode: 1, stdout: '', stderr: 'Failed to read seccomp filter', duration: 0,
+      timedOut: false, backend: 'landlock', sandboxed: false,
+    };
+  }
+  try {
+    return await execWithTimeout(command, args, timeout, 'landlock', signal, { seccomp: fd });
+  } finally { fs.closeSync(fd); }
 }
 
 // ============================================================================
@@ -975,7 +1103,11 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
       // Use specified backend if available
       if (this.config.backend === 'landlock' && capabilities.landlock && capabilities.bubblewrap) {
         this.backend = 'landlock';
-      } else if (this.config.backend === 'bubblewrap' && capabilities.bubblewrap) {
+      } else if (
+        (this.config.backend === 'bubblewrap' ||
+          (this.config.backend === 'landlock' && !capabilities.landlock)) &&
+        capabilities.bubblewrap
+      ) {
         this.backend = 'bubblewrap';
       } else if (this.config.backend === 'seatbelt' && capabilities.seatbelt) {
         this.backend = 'seatbelt';
@@ -1007,19 +1139,24 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
     if (!this.initialized) {
       await this.initialize();
     }
-    return this.backend !== 'none';
+    // Docker is detected here but executed by DockerSandbox: not by this class.
+    return this.backend !== 'none' && this.backend !== 'docker';
   }
 
   /**
    * Execute command in sandbox
    */
-  async exec(command: string, args: string[] = []): Promise<OSSandboxResult> {
-    if (!this.initialized) {
-      await this.initialize();
-    }
+  async exec(
+    command: string,
+    args: string[] = [],
+    config: OSSandboxConfig = this.config,
+  ): Promise<OSSandboxResult> {
+    if (config.abortSignal?.aborted) return beforeLaunch(this.backend);
+    if (!this.initialized) await this.initialize();
 
     const startTime = Date.now();
 
+    if (config.abortSignal?.aborted) return beforeLaunch(this.backend);
     this.emit('exec:start', { command, args, backend: this.backend });
 
     let result: OSSandboxResult;
@@ -1027,27 +1164,24 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
     try {
       switch (this.backend) {
         case 'landlock':
-          result = await execLandlock(command, args, this.config);
+          result = await execLandlock(command, args, config);
           break;
 
         case 'bubblewrap':
-          result = await execBubblewrap(command, args, this.config);
+          result = await execBubblewrap(command, args, config);
           break;
 
         case 'seatbelt':
-          result = await execSeatbelt(command, args, this.config);
+          result = await execSeatbelt(command, args, config);
           break;
 
-        case 'docker':
-          // Fall back to Docker (handled elsewhere)
-          result = await execUnsandboxed(command, args, this.config.timeout, this.config.abortSignal);
-          result.backend = 'docker';
-          result.sandboxed = false; // Mark as not sandboxed by OS
-          break;
-
+        case 'docker': // Actual Docker execution belongs to DockerSandbox.
         case 'none':
         default:
-          result = await execUnsandboxed(command, args, this.config.timeout, this.config.abortSignal);
+          if (!config.allowUnsandboxed) {
+            throw new Error('No native OS sandbox backend is available and unsandboxed fallback is disabled');
+          }
+          result = await execUnsandboxed(command, args, config.timeout, config.abortSignal);
           break;
       }
     } catch (error) {
@@ -1069,10 +1203,12 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
   /**
    * Execute shell command in sandbox
    */
-  async execShell(shellCommand: string): Promise<OSSandboxResult> {
-    const shell = os.platform() === 'win32' ? 'cmd' : 'sh';
-    const shellArg = os.platform() === 'win32' ? '/c' : '-c';
-    return this.exec(shell, [shellArg, shellCommand]);
+  async execShell(
+    shellCommand: string,
+    config: OSSandboxConfig = this.config,
+  ): Promise<OSSandboxResult> {
+    const { executable, argsPrefix } = getShellConfiguration();
+    return this.exec(executable, [...argsPrefix, shellCommand], config);
   }
 
   /**
@@ -1140,21 +1276,15 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
    * Execute a shell command with exclusion and stats tracking
    */
   async execShellTracked(shellCommand: string): Promise<OSSandboxResult> {
+    if (this.config.abortSignal?.aborted) return beforeLaunch(this.backend);
     this.stats.commandsRun++;
 
-    if (this.isCommandExcluded(shellCommand)) {
-      this.stats.commandsBypassed++;
-      const shell = os.platform() === 'win32' ? 'cmd' : 'sh';
-      const shellArg = os.platform() === 'win32' ? '/c' : '-c';
-      return execUnsandboxed(shell, [shellArg, shellCommand], this.config.timeout);
-    }
-
-    if (!(await this.isAvailable())) {
+    const excluded = this.config.allowUnsandboxed && this.isCommandExcluded(shellCommand);
+    if (excluded || !(await this.isAvailable())) {
       if (this.config.allowUnsandboxed) {
         this.stats.commandsBypassed++;
-        const shell = os.platform() === 'win32' ? 'cmd' : 'sh';
-        const shellArg = os.platform() === 'win32' ? '/c' : '-c';
-        return execUnsandboxed(shell, [shellArg, shellCommand], this.config.timeout);
+        const { executable, argsPrefix } = getShellConfiguration();
+        return execUnsandboxed(executable, [...argsPrefix, shellCommand], this.config.timeout, this.config.abortSignal);
       }
       return {
         exitCode: 1,
@@ -1180,20 +1310,15 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
    * Adapts the SandboxExecOptions to the native exec API.
    */
   async execute(command: string, opts?: SandboxExecOptions): Promise<SandboxExecResult> {
-    if (opts?.workDir) {
-      this.updateConfig({ workDir: opts.workDir });
-    }
-    if (opts?.env) {
-      this.updateConfig({ env: opts.env });
-    }
-    if (opts?.timeout) {
-      this.updateConfig({ timeout: opts.timeout });
-    }
-    if (opts?.networkEnabled !== undefined) {
-      this.updateConfig({ allowNetwork: opts.networkEnabled });
-    }
-
-    const result = await this.execShell(command);
+    // Options belong to this call only: never write them into the shared config.
+    const result = await this.execShell(command, {
+      ...this.config,
+      ...(opts?.workDir ? { workDir: opts.workDir } : {}),
+      ...(opts?.env ? { env: opts.env } : {}),
+      ...(opts?.timeout ? { timeout: opts.timeout } : {}),
+      ...(opts?.networkEnabled !== undefined ? { allowNetwork: opts.networkEnabled } : {}),
+      ...(opts?.signal ? { abortSignal: opts.signal } : {}),
+    });
     return {
       success: result.exitCode === 0 && !result.timedOut,
       output: result.stdout,
@@ -1224,6 +1349,68 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
 // Helper Functions
 // ============================================================================
 
+function beforeLaunch(backend: SandboxBackend): OSSandboxResult {
+  return { exitCode: 1, stdout: '', stderr: 'Command aborted by user', duration: 0, timedOut: false, backend, sandboxed: false };
+}
+
+// A private pipe keeps a member of the detached group alive even if the
+// command exits first. Only that member signals its own group (never a saved
+// PID). The command receives the original argv and cannot inherit fd 3.
+const GROUP_GUARD = `
+  name=$1
+  file=$name
+  shift
+  case "$file" in
+    */*) ;;
+    *) search=$PATH:
+       while [ -n "$search" ]; do
+         dir=\${search%%:*}
+         search=\${search#*:}
+         file=\${dir:-.}/$name
+         [ -f "$file" ] && [ -x "$file" ] && break
+       done ;;
+  esac
+  case "$file" in -*) file=./$file ;; esac
+  [ -f "$file" ] && [ -x "$file" ] || exit 127
+  echo ready >&3
+  (IFS= read -r msg <&3 && [ "$msg" = done ] || kill -KILL 0) >/dev/null 2>&1 &
+  exec 3>&-
+  exec "$file" "$@"
+`;
+
+function launchChild(command: string, args: string[], options: SpawnOptions, seccomp?: number) {
+  if (process.platform === 'win32') {
+    const proc = spawnTimed(command, args, options, true);
+    return { proc, stop: () => { void stopTimedOutChild(proc); } };
+  }
+  if (!options.detached) {
+    const proc = spawn(command, args, options);
+    return { proc, stop: () => { if (proc.exitCode == null && proc.signalCode == null) proc.kill('SIGKILL'); } };
+  }
+  const proc = spawn('/bin/sh', ['-c', GROUP_GUARD, 'group-guard', command, ...args], {
+    ...options, stdio: ['ignore', 'pipe', 'pipe', 'pipe', ...(seccomp === undefined ? [] : [null, null, null, null, null, seccomp])],
+  });
+  const control = proc.stdio[3] as import('node:stream').Duplex;
+  let ready = false;
+  control.on('data', () => { ready = true; });
+  control.on('error', () => { /* guard already gone */ });
+  let open = 3;
+  const release = () => {
+    if (!--open && !control.writableEnded) control.end('done\n', () => control.destroy());
+  };
+  proc.once('error', () => control.destroy());
+  proc.once('exit', release);
+  proc.stdout!.once('close', release);
+  proc.stderr!.once('close', release);
+  return {
+    proc, get missing() { return !ready; },
+    stop: () => {
+      if (!control.writableEnded) control.end('stop\n');
+      control.destroy();
+    },
+  };
+}
+
 /**
  * Simple exec wrapper
  */
@@ -1233,16 +1420,14 @@ function execSimple(
   timeoutMs: number = CAPABILITY_PROBE_TIMEOUT_MS,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    // A new process group lets the deadline kill the probe and the children
-    // it spawned (a shell waiting on sleep, a stuck docker helper). Windows
-    // has no POSIX group; the direct kill below is the fallback there.
+    // Use a process group on POSIX and a supervised job on Windows.
     const detached = process.platform !== 'win32';
-    const proc = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached });
+    const { proc, stop } = launchChild(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached });
 
     let stdout = '';
     let stderr = '';
     let settled = false;
-    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const finish = (exitCode: number, out: string, err: string): void => {
       if (settled) return;
@@ -1250,18 +1435,6 @@ function execSimple(
       clearTimeout(timer);
       resolve({ exitCode, stdout: out, stderr: err });
     };
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      const pid = proc.pid;
-      if (detached && typeof pid === 'number' && pid > 0) {
-        try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
-      }
-      try { proc.kill('SIGKILL'); } catch { /* already gone */ }
-      // A probe stuck in uninterruptible sleep must not keep the process alive.
-      proc.unref();
-      finish(1, stdout, 'probe timed out');
-    }, timeoutMs);
 
     proc.stdout?.on('data', (data: Buffer) => {
       stdout += data.toString();
@@ -1272,12 +1445,23 @@ function execSimple(
     });
 
     proc.on('close', (code) => {
-      finish(code ?? 1, stdout, timedOut ? 'probe timed out' : stderr);
+      finish(code ?? 1, stdout, stderr);
     });
 
     proc.on('error', () => {
       finish(1, '', 'Command not found');
     });
+
+    // A failed setup must not leave a timeout referring to an unusable child.
+    if (settled) return;
+    timer = setTimeout(() => {
+      finish(1, stdout, 'probe timed out');
+      stop();
+      proc.stdout?.destroy();
+      proc.stderr?.destroy();
+      // A probe stuck in uninterruptible sleep must not keep the process alive.
+      proc.unref();
+    }, timeoutMs);
   });
 }
 
@@ -1290,136 +1474,94 @@ function execWithTimeout(
   timeout: number,
   backend: SandboxBackend,
   signal?: AbortSignal,
-  spawnOptions: { cwd?: string; env?: Record<string, string> } = {},
+  spawnOptions: { cwd?: string; env?: Record<string, string>; seccomp?: number } = {},
 ): Promise<OSSandboxResult> {
   return new Promise((resolve) => {
     const startTime = Date.now();
 
-    const options: SpawnOptions = {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      ...(signal ? { signal } : {}),
-      ...(spawnOptions.cwd ? { cwd: spawnOptions.cwd } : {}),
-      ...(spawnOptions.env ? { env: spawnOptions.env } : {}),
+    const sandboxed = backend !== 'none';
+    // Direct bwrap already supervises its PID namespace. Keep the group guard for Landlock.
+    const detached = process.platform !== 'win32' && backend !== 'bubblewrap';
+    const stdout = commandOutput();
+    const stderr = commandOutput();
+    let timedOut = false, aborted = false, exited = false;
+    let drain: NodeJS.Timeout | undefined;
+    if (signal?.aborted) return resolve(beforeLaunch(backend));
+    const { seccomp, ...rest } = spawnOptions;
+    const options: SpawnOptions = { stdio: ['ignore', 'pipe', 'pipe'], detached, ...rest };
+    let child: ReturnType<typeof launchChild>;
+    try { child = launchChild(command, args, options, seccomp); }
+    catch (error) {
+      return resolve({ ...beforeLaunch(backend), duration: Date.now() - startTime,
+        stderr: error instanceof Error ? error.message : String(error) });
+    }
+    const { proc } = child;
+    proc.stdout?.on('data', (data: Buffer) => stdout.append(data));
+    proc.stderr?.on('data', (data: Buffer) => stderr.append(data));
+
+    // A descendant can inherit the pipes and outlive its parent. Either
+    // exit or cancellation can arrive first. Allow queued bytes to drain.
+    const drainAfterExit = () => {
+      if (!exited || (!aborted && !timedOut)) return;
+      drain = setTimeout(() => {
+        proc.stdout?.destroy();
+        proc.stderr?.destroy();
+      }, 100);
     };
-
-    const proc = spawn(command, args, options);
-
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-
-    proc.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString();
-    });
-
-    proc.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString();
-    });
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill('SIGKILL');
-    }, timeout);
-
-    proc.on('close', (code, terminationSignal) => {
+    proc.once('exit', () => { exited = true; drainAfterExit(); });
+    const stop = (expired: boolean) => {
+      if (timedOut || aborted) return;
+      timedOut = expired;
+      aborted = !expired;
       clearTimeout(timer);
-      // A signal death (dyld abort, SIGKILL from the sandbox, …) has no exit
-      // code; say so instead of reporting a silent "exit 1".
+      child.stop();
+      drainAfterExit();
+    };
+    const abort = () => stop(false);
+    const timer = setTimeout(() => stop(true), timeout);
+    signal?.addEventListener('abort', abort, { once: true });
+    const cleanup = () => {
+      clearTimeout(timer);
+      clearTimeout(drain);
+      signal?.removeEventListener('abort', abort);
+    };
+    proc.on('close', (code, terminationSignal) => {
+      cleanup();
+      if (code === 127 && child.missing) return resolve(aborted ? beforeLaunch(backend) : {
+        exitCode: 1, stdout: '', stderr: 'Command not found', duration: Date.now() - startTime,
+        timedOut, backend, sandboxed: false,
+      });
+      const errors = stderr.text();
+      if (aborted) return resolve({
+        ...beforeLaunch(backend), stdout: stdout.text(), duration: Date.now() - startTime, sandboxed,
+        stderr: errors + (errors && !errors.endsWith('\n') ? '\n' : '') + 'Command aborted by user',
+      });
       const diagnostic =
         code === null && terminationSignal && !timedOut
-          ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}[sandbox:${backend}] child terminated by ${terminationSignal}`
-          : stderr;
+          ? `${errors}${errors && !errors.endsWith('\n') ? '\n' : ''}[sandbox:${backend}] child terminated by ${terminationSignal}`
+          : errors;
       resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr: diagnostic,
-        duration: Date.now() - startTime,
-        timedOut,
-        backend,
-        sandboxed: true,
+        exitCode: code ?? 1, stdout: stdout.text(), stderr: diagnostic,
+        duration: Date.now() - startTime, timedOut, backend, sandboxed,
       });
     });
-
     proc.on('error', (err) => {
-      clearTimeout(timer);
-      // An AbortSignal cancellation surfaces as an 'error' (AbortError) on the
-      // child: the sandbox did isolate the command, the caller cancelled it.
-      // Reporting `sandboxed: false` here made every abort look like a backend
-      // refusal and escalated it to an approval prompt.
-      const aborted = Boolean(signal?.aborted);
+      // Drain a started child's pipes. A failed spawn has no child to wait for.
+      if ((aborted || timedOut) && proc.pid !== undefined) return;
+      cleanup();
+      if (aborted) return resolve(beforeLaunch(backend));
       resolve({
-        exitCode: 1,
-        stdout: aborted ? stdout : '',
-        stderr: aborted ? 'Command aborted by user' : err.message,
-        duration: Date.now() - startTime,
-        timedOut: false,
-        backend,
-        sandboxed: aborted,
+        exitCode: 1, stdout: '', stderr: err.message, duration: Date.now() - startTime,
+        timedOut, backend, sandboxed: false,
       });
     });
   });
 }
 
-/**
- * Execute without sandbox
- */
 function execUnsandboxed(
-  command: string,
-  args: string[],
-  timeout: number,
-  signal?: AbortSignal,
+  command: string, args: string[], timeout: number, signal?: AbortSignal,
 ): Promise<OSSandboxResult> {
-  return new Promise((resolve) => {
-    const startTime = Date.now();
-
-    const proc = spawn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      ...(signal ? { signal } : {}),
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-
-    proc.stdout?.on('data', (data: Buffer) => {
-      stdout += data.toString();
-    });
-
-    proc.stderr?.on('data', (data: Buffer) => {
-      stderr += data.toString();
-    });
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      proc.kill('SIGKILL');
-    }, timeout);
-
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      resolve({
-        exitCode: code ?? 1,
-        stdout,
-        stderr,
-        duration: Date.now() - startTime,
-        timedOut,
-        backend: 'none',
-        sandboxed: false,
-      });
-    });
-
-    proc.on('error', (err) => {
-      clearTimeout(timer);
-      resolve({
-        exitCode: 1,
-        stdout: '',
-        stderr: err.message,
-        duration: Date.now() - startTime,
-        timedOut: false,
-        backend: 'none',
-        sandboxed: false,
-      });
-    });
-  });
+  return execWithTimeout(command, args, timeout, 'none', signal);
 }
 
 // ============================================================================
@@ -1440,7 +1582,7 @@ export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'
  */
 export async function getWorkspaceRoot(cwd: string = process.cwd()): Promise<string> {
   return new Promise((resolve) => {
-    const proc = spawn('git', ['rev-parse', '--show-toplevel'], {
+    const proc = spawn('git', withGitSafety(['rev-parse', '--show-toplevel'], cwd), {
       cwd,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
@@ -1458,7 +1600,95 @@ export async function getWorkspaceRoot(cwd: string = process.cwd()): Promise<str
  * Paths that are always read-only regardless of SandboxMode.
  * Writing to these directories could break version control, secrets, or the agent itself.
  */
-const ALWAYS_READONLY_SUFFIXES = ['.git', '.codebuddy', '.ssh', '.gnupg', '.aws'];
+const ALWAYS_READONLY_SUFFIXES = ['.git', '.codebuddy', '.agents', '.ssh', '.gnupg', '.aws'];
+
+/**
+ * Existing project metadata, at every depth. Do not follow directory symlinks
+ * or traverse metadata or node_modules itself. Re-scan for each command: caching
+ * would miss a directory added between turns.
+ */
+export function projectMetadataReadOnlyPaths(workspaceRoot: string): string[] {
+  if (!fs.existsSync(workspaceRoot)) return [];
+  const paths: string[] = [];
+  const pending = [workspaceRoot];
+  const realRoot = realPathOf(workspaceRoot);
+  // Never expose an external profile by adding it as a new bind mount.
+  const profile = sandboxProfilePath();
+  if (profile) {
+    const relative = relativeInsideRoot(realRoot, profile);
+    if (relative === '') throw new Error('A profile cannot be a writable workspace root');
+    if (relative !== null) paths.push(path.join(workspaceRoot, relative));
+  }
+  const topGit = path.join(workspaceRoot, '.git');
+  while (pending.length > 0) {
+    const directory = pending.pop()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules') continue;
+      const candidate = path.join(directory, entry.name);
+      if (entry.name === '.codebuddy') {
+        let real: string;
+        try {
+          real = realPathOf(candidate);
+        } catch (err) {
+          // If a sibling process removed a transient directory concurrently between
+          // readdirSync and realpathSync, lstatSync fails with ENOENT as well; skip it.
+          // A dangling symlink still exists per lstatSync and must be refused.
+          try {
+            fs.lstatSync(candidate);
+          } catch {
+            continue;
+          }
+          throw new Error('Project metadata resolves outside the workspace; refusing the sandbox mount', {
+            cause: err,
+          });
+        }
+        const relative = path.relative(realRoot, real);
+        if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+          throw new Error('Project metadata resolves outside the workspace; refusing the sandbox mount');
+        }
+        paths.push(candidate);
+      } else if (entry.name === '.git') {
+        if (candidate !== topGit && !entry.isSymbolicLink()) {
+          let real: string;
+          try {
+            real = realPathOf(candidate);
+          } catch {
+            continue;
+          }
+          const relative = path.relative(realRoot, real);
+          if (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative)) {
+            paths.push(candidate);
+          }
+        }
+      } else if (entry.isDirectory()) {
+        pending.push(candidate);
+      }
+    }
+  }
+  return [...new Set(paths)];
+}
+
+/** Keep an nvm-style Node installation visible without mounting its user HOME. */
+function nodeRuntimeReadOnlyPaths(): string[] {
+  if (process.platform !== 'linux' || path.basename(process.execPath) !== 'node') return [];
+  try {
+    const executable = realPathOf(process.execPath);
+    const bin = path.dirname(executable);
+    if (path.basename(bin) !== 'bin') return [executable];
+    const paths = [bin];
+    const npm = path.join(path.dirname(bin), 'lib', 'node_modules', 'npm');
+    if (fs.existsSync(path.join(npm, 'bin', 'npm-cli.js'))) paths.push(npm);
+    return paths;
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Build an `OSSandboxConfig` appropriate for the given `SandboxMode`.
@@ -1474,14 +1704,26 @@ export async function createSandboxConfigForMode(
   extraReadOnly: string[] = [],
   extraReadWrite: string[] = []
 ): Promise<Partial<OSSandboxConfig>> {
-  const workspaceRoot = await getWorkspaceRoot(cwd);
+  extraReadOnly = [...extraReadOnly, ...protectedUserDataPaths()];
+  const rawWorkspaceRoot = await getWorkspaceRoot(cwd);
+  const workspaceRoot =
+    fs.existsSync(rawWorkspaceRoot)
+      ? tryRealpathSync(rawWorkspaceRoot)
+      : rawWorkspaceRoot;
+  const workDir =
+    fs.existsSync(cwd)
+      ? tryRealpathSync(cwd)
+      : cwd;
 
-  const systemReadOnly = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc'];
+  const systemReadOnly = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', ...nodeRuntimeReadOnlyPaths()];
 
   if (mode === 'read-only') {
+    const roots = resolveWorkspaceReadOnlyRoots(workspaceRoot);
+    if (!Array.isArray(roots)) throw new Error(`Workspace sandbox read access refused: ${roots.error}`);
     return {
-      workDir: cwd,
-      readOnlyPaths: [...systemReadOnly, workspaceRoot, ...extraReadOnly],
+      mode,
+      workDir,
+      readOnlyPaths: [...systemReadOnly, workspaceRoot, ...extraReadOnly, ...roots],
       readWritePaths: [],
       allowNetwork: false,
       allowUnsandboxed: false,
@@ -1489,18 +1731,46 @@ export async function createSandboxConfigForMode(
   }
 
   if (mode === 'workspace-write') {
-    // Start with workspace as read-write, then carve out always-readonly subdirs
-    // by not including them in readWritePaths.
-    // Note: bubblewrap/seatbelt apply mounts in order, so later read-only binds
-    // override earlier read-write ones for the same subtree.
-    const protectedPaths = ALWAYS_READONLY_SUFFIXES.map(suffix =>
-      `${workspaceRoot}/${suffix}`
-    );
+    if (hasUncoveredUserDataLinks()) {
+      throw new Error(`${USER_DATA_REFUSAL} The workspace sandbox cannot verify read-only coverage of every hard link.`);
+    }
+    const linkedGitRoots = resolveLinkedGitReadOnlyRoots(workspaceRoot);
+    if (!Array.isArray(linkedGitRoots)) {
+      throw new Error(`Workspace sandbox read access refused: ${linkedGitRoots.error}`);
+    }
+    const additionalWritable = resolveAdditionalWritableRoots(workspaceRoot);
+    if (!Array.isArray(additionalWritable)) {
+      throw new Error(`Workspace sandbox write access refused: ${additionalWritable.error}`);
+    }
+    const resolvedExtraRw: string[] = [];
+    if (extraReadWrite.length > 0) {
+      const validatedExtra = resolveAdditionalWritableRoots(workspaceRoot, {}, extraReadWrite);
+      if (!Array.isArray(validatedExtra)) {
+        throw new Error(`Workspace sandbox write access refused: ${validatedExtra.error}`);
+      }
+      resolvedExtraRw.push(...validatedExtra);
+    }
+
+    const writableRoots = [...new Set([workspaceRoot, ...additionalWritable, ...resolvedExtraRw])];
+    const protectedPaths: string[] = [];
+    for (const root of writableRoots) {
+      for (const suffix of ALWAYS_READONLY_SUFFIXES) {
+        protectedPaths.push(path.join(root, suffix));
+      }
+      protectedPaths.push(...projectMetadataReadOnlyPaths(root));
+    }
 
     return {
-      workDir: cwd,
-      readOnlyPaths: [...systemReadOnly, ...protectedPaths, ...extraReadOnly],
-      readWritePaths: [workspaceRoot, ...extraReadWrite],
+      mode,
+      workDir,
+      readOnlyPaths: [
+        ...systemReadOnly,
+        ...protectedPaths,
+        ...extraReadOnly,
+        ...linkedGitRoots,
+        ...linkedNodeModulesReadOnlyPaths(workspaceRoot),
+      ],
+      readWritePaths: writableRoots,
       allowNetwork: false,
       allowUnsandboxed: false,
     };
@@ -1508,7 +1778,8 @@ export async function createSandboxConfigForMode(
 
   // danger-full-access — write anywhere, still sandbox network/syscalls
   return {
-    workDir: cwd,
+    mode,
+    workDir,
     readOnlyPaths: [...systemReadOnly, ...extraReadOnly],
     readWritePaths: [workspaceRoot, '/', ...extraReadWrite],
     allowNetwork: true,

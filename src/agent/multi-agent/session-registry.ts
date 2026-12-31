@@ -7,6 +7,7 @@
  * Advanced enterprise architecture for session tools system.
  */
 
+import { runDetachedFromTurn } from '../../utils/turn-cancellation.js';
 import { EventEmitter } from 'events';
 import * as crypto from 'crypto';
 import * as fs from 'fs/promises';
@@ -187,7 +188,7 @@ export class SessionRegistry extends EventEmitter {
     this.sessionsByKey.set(key, id);
     this.messages.set(id, []);
 
-    this.emit('session:created', session);
+    runDetachedFromTurn(() => this.emit('session:created', session));
     return session;
   }
 
@@ -300,7 +301,7 @@ export class SessionRegistry extends EventEmitter {
     session.messageCount++;
     session.lastActivityAt = new Date();
 
-    this.emit('session:message', sessionId, fullMessage);
+    runDetachedFromTurn(() => this.emit('session:message', sessionId, fullMessage));
     return fullMessage;
   }
 
@@ -353,7 +354,7 @@ export class SessionRegistry extends EventEmitter {
 
     // Fire and forget
     if (timeoutSeconds === 0) {
-      this.emit('session:message-sent', sourceSessionId, target.id, message);
+      runDetachedFromTurn(() => this.emit('session:message-sent', sourceSessionId, target.id, message));
       return { success: true, fireAndForget: true };
     }
 
@@ -380,7 +381,7 @@ export class SessionRegistry extends EventEmitter {
         timeout,
       });
 
-      this.emit('session:awaiting-reply', replyId, sourceSessionId, target.id);
+      runDetachedFromTurn(() => this.emit('session:awaiting-reply', replyId, sourceSessionId, target.id));
     });
   }
 
@@ -486,7 +487,8 @@ export class SessionRegistry extends EventEmitter {
       content: `Task: ${params.task}${params.context ? `\n\nContext: ${JSON.stringify(params.context)}` : ''}`,
     });
 
-    this.emit('session:spawn', parent, child);
+    // The session lives on after the turn that spawned it.
+    runDetachedFromTurn(() => this.emit('session:spawn', parent, child));
     return child;
   }
 

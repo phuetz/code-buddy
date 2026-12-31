@@ -1,10 +1,14 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { canonicalSummary, effectsToReread, pathResultProblem, proofSchemaProblems } from './proof-rules.js';
+import { traceShowsEffects } from './trace-reading.js';
 
 export type CatalogState = 'vrai' | 'faux' | 'inconnu';
 export type EntryKind = 'cli' | 'tool' | 'route' | 'channel';
 export const STALE_PROOF_REASON = 'Preuve ancienne ou révision courante inconnue.';
+/** Reason shown by an entry whose only proofs carry no trace digest or no effect to read again. */
+export const UNVERIFIED_PROOF_REASON = 'Preuve non vérifiée (empreinte d’artefact ou effet relu manquant) : à requalifier par l’importeur.';
 
 export interface CatalogProof {
   date: string;
@@ -12,8 +16,13 @@ export interface CatalogProof {
   artifact: string;
   kind: 'integration' | 'field';
   result: 'passed' | 'failed';
+  /** Free text of the author: never published, the catalogue shows the canonical wording of the effects it read again. */
   summary: string;
   sourceDigest?: string;
+  /** SHA-256 of the trace when the proof was recorded; without it, or when the trace no longer matches, the proof is not kept. */
+  artifactSha256?: string;
+  /** Literal excerpts showing the effect; each must appear in an output of the trace. */
+  observed?: string[];
 }
 
 interface FeatureDefinition {
@@ -171,28 +180,47 @@ function isRevision(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value);
 }
 
-function hasTrace(root: string, artifact: unknown): boolean {
+function readProofTrace(root: string, artifact: unknown): Buffer | null {
   if (typeof artifact !== 'string'
-    || !(artifact.startsWith('docs/preuves/') || artifact.startsWith('tests/integration/'))) return false;
+    || !(artifact.startsWith('docs/preuves/') || artifact.startsWith('tests/integration/'))) return null;
   const file = locatedFile(root, artifact);
-  if (!file) return false;
+  if (!file) return null;
   try {
     const stat = statSync(file);
-    return stat.isFile() && stat.size > 0;
-  } catch { return false; }
+    if (!stat.isFile() || stat.size === 0) return null;
+    const trace = readFileSync(file);
+    return trace.length ? trace : null;
+  } catch { return null; }
 }
 
-function isProof(root: string, value: unknown): value is CatalogProof {
-  if (!value || typeof value !== 'object') return false;
-  const proof = value as Partial<CatalogProof>;
-  return (proof.kind === 'integration' || proof.kind === 'field')
-    && (proof.result === 'passed' || proof.result === 'failed')
-    && isRevision(proof.revision)
-    && typeof proof.date === 'string' && /^\d{4}-\d\d-\d\dT/.test(proof.date)
-    && !Number.isNaN(Date.parse(proof.date))
-    && hasTrace(root, proof.artifact)
-    && (proof.sourceDigest === undefined || (typeof proof.sourceDigest === 'string' && /^[0-9a-f]{64}$/i.test(proof.sourceDigest)))
-    && typeof proof.summary === 'string' && proof.summary.length > 0;
+/**
+ * Why the trace of a proof does not attest it, or null when it does:
+ * - `non-montré`: the trace no longer matches its digest or the excerpts are malformed;
+ * - `sans-empreinte`: no digest binds the proof to its trace;
+ * - `sans-effet`: neither `observed` nor the summary names an effect to read again.
+ * The last two are not verified: their state stays unknown and nothing of
+ * them is published (manifests written by hand before the import recipe).
+ */
+type RereadProblem = 'non-montré' | 'sans-empreinte' | 'sans-effet';
+
+function rereadProblem(content: Buffer, proof: Partial<CatalogProof>): RereadProblem | null {
+  if (proof.artifactSha256 === undefined) return 'sans-empreinte';
+  if (typeof proof.artifactSha256 !== 'string'
+    || createHash('sha256').update(content).digest('hex') !== proof.artifactSha256.toLowerCase()) return 'non-montré';
+  if (proof.observed !== undefined && (!Array.isArray(proof.observed) || proof.observed.length === 0
+    || !proof.observed.every((excerpt) => typeof excerpt === 'string' && excerpt.trim().length > 0))) return 'non-montré';
+  // Same rule and reader as the import recipe (proof-qualification.ts): an importable candidate is read identically here.
+  const effects = effectsToReread(typeof proof.summary === 'string' ? proof.summary : '', proof.observed);
+  return effects.length === 0 ? 'sans-effet' : null;
+}
+
+/**
+ * What the catalogue shows of a kept proof: the canonical wording of the
+ * effects read again in its trace. Its free summary may claim more than the
+ * trace shows, so it is never published.
+ */
+function published(proof: CatalogProof): CatalogProof {
+  return { ...proof, summary: canonicalSummary(effectsToReread(proof.summary, proof.observed)) };
 }
 
 function sourceDigest(root: string, feature: FeatureDefinition, legacy = false): string | null {
@@ -227,16 +255,59 @@ export function currentCatalogSourceDigest(root: string, featureId: string): str
   return feature ? sourceDigest(absoluteRoot, feature) : null;
 }
 
-function proofsByFeature(root: string, inventory: Inventory, warnings: string[]): Map<string, CatalogProof[]> {
+interface ProofIndex {
+  proofs: Map<string, CatalogProof[]>;
+  /** Where each kept proof of a feature was read (`docs/preuves/<fichier>` or `inventaire:<id>`). */
+  origins: Map<string, string[]>;
+  /** Features with a well-formed proof left aside because nothing binds it to its trace or no effect can be read again. */
+  unverified: Set<string>;
+}
+
+function proofsByFeature(root: string, inventory: Inventory, warnings: string[]): ProofIndex {
   const result = new Map<string, CatalogProof[]>();
+  const origins = new Map<string, string[]>();
+  const unverified = new Set<string>();
   const add = (id: string, candidate: unknown, origin: string): void => {
-    if (!isProof(root, candidate)) {
+    const partial = candidate && typeof candidate === 'object' ? candidate as Partial<CatalogProof> : {};
+    const trace = readProofTrace(root, partial.artifact);
+    const reread = trace ? rereadProblem(trace, partial) : null;
+    const traceMismatch = `Preuve ignorée (${origin}) : la trace ne montre pas l’effet déclaré ou ne correspond plus à son empreinte.`;
+    if (reread === 'non-montré') {
+      warnings.push(traceMismatch);
+      return;
+    }
+    if (proofSchemaProblems(candidate).length > 0 || !trace) {
       warnings.push(`Preuve ignorée (${origin}) : schéma, date, révision ou trace invalide.`);
       return;
     }
+    // Same schema as the import recipe (proof-rules.ts): a well-formed proof whose trace is not bound to it is not verified.
+    if (reread) {
+      warnings.push(`Preuve non vérifiée (${origin}) : ${reread === 'sans-empreinte' ? 'sans empreinte d’artefact' : 'aucun effet à relire'}, `
+        + 'à requalifier par l’importeur.');
+      unverified.add(id);
+      return;
+    }
+    const proof = candidate as CatalogProof;
+    // A path that was not attempted, whose trace states the other result or does not establish the result of its run,
+    // is neither a success nor a failure: the state stays unknown.
+    const content = trace.toString('utf8');
+    const problem = pathResultProblem(proof.summary, proof.result, content);
+    if (problem) {
+      warnings.push(problem.kind === 'contredit'
+        ? `Preuve ignorée (${origin}) : résultat contredit par la trace, à garder inconnu.`
+        : problem.kind === 'non-établi'
+          ? `Preuve ignorée (${origin}) : résultat du parcours non établi par la trace, à garder inconnu.`
+          : `Preuve ignorée (${origin}) : cas non tenté, à garder inconnu.`);
+      return;
+    }
+    if (!traceShowsEffects(content, effectsToReread(proof.summary, proof.observed))) {
+      warnings.push(traceMismatch);
+      return;
+    }
     const list = result.get(id) ?? [];
-    list.push(candidate);
+    list.push(published(proof));
     result.set(id, list);
+    origins.set(id, [...(origins.get(id) ?? []), origin]);
   };
   for (const feature of inventory.features) {
     for (const candidate of feature.proofs ?? []) add(feature.id, candidate, `inventaire:${feature.id}`);
@@ -254,7 +325,42 @@ function proofsByFeature(root: string, inventory: Inventory, warnings: string[])
     }
   }
   for (const proofs of result.values()) proofs.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
-  return result;
+  return { proofs: result, origins, unverified };
+}
+
+const DISCOVERY_SOURCES = [
+  ['cli', 'src/index.ts'],
+  ['tool', 'src/tools/metadata.ts'],
+] as const;
+
+/** Commands and tools found in the code but absent from the inventory: the catalogue shows them as `<kind>:<name>`. */
+function discoveredEntries(root: string, inventory: Inventory): Array<{ kind: 'cli' | 'tool'; name: string; id: string }> {
+  const declared = new Set(inventory.features.flatMap((feature) => [feature.id, feature.discoveryKey ?? '']));
+  const entries: Array<{ kind: 'cli' | 'tool'; name: string; id: string }> = [];
+  for (const [kind, file] of DISCOVERY_SOURCES) {
+    for (const name of discoveredNames(root, file, kind)) {
+      const id = `${kind}:${name}`;
+      if (!declared.has(id) && !declared.has(name)) entries.push({ kind, name, id });
+    }
+  }
+  return entries;
+}
+
+function readInventory(root: string): Inventory {
+  const inventory = JSON.parse(readFileSync(path.join(root, 'docs/catalog/inventory.json'), 'utf8')) as Inventory;
+  if (inventory.schemaVersion !== 1 || !Array.isArray(inventory.features)) throw new Error('Inventaire du catalogue invalide.');
+  return inventory;
+}
+
+/**
+ * Identifiers of the entries the catalogue shows (curated, then discovered):
+ * a proof filed under any other identifier is ignored with a warning, so the
+ * import recipe refuses it.
+ */
+export function catalogFeatureIds(root: string): Set<string> {
+  const absoluteRoot = path.resolve(root);
+  const inventory = readInventory(absoluteRoot);
+  return new Set([...inventory.features.map((feature) => feature.id), ...discoveredEntries(absoluteRoot, inventory).map((entry) => entry.id)]);
 }
 
 function versionOrder(left: string, right: string): number | null {
@@ -271,10 +377,9 @@ function versionOrder(left: string, right: string): number | null {
 
 export function buildCatalog(options: CatalogOptions): CatalogStatus {
   const root = path.resolve(options.root);
-  const inventory = JSON.parse(readFileSync(path.join(root, 'docs/catalog/inventory.json'), 'utf8')) as Inventory;
-  if (inventory.schemaVersion !== 1 || !Array.isArray(inventory.features)) throw new Error('Inventaire du catalogue invalide.');
+  const inventory = readInventory(root);
   const warnings: string[] = [];
-  const proofs = proofsByFeature(root, inventory, warnings);
+  const { proofs, origins, unverified } = proofsByFeature(root, inventory, warnings);
   const revision = isRevision(options.revision) ? options.revision : null;
   const installed = options.installed?.confirmed === true ? options.installed.version : null;
   const features = inventory.features.map((feature): CatalogFeature => {
@@ -303,35 +408,37 @@ export function buildCatalog(options: CatalogOptions): CatalogStatus {
     if (!latestEvidence) reasons.push('Aucune preuve d’exécution valide.');
     if (testedInSituation === 'faux' && latestEvidence) reasons.push(`Échec observé : ${latestEvidence.summary}`);
     if (testedInSituation !== 'vrai' && feature.verificationLimit) reasons.push(feature.verificationLimit);
+    if (!latestEvidence && unverified.has(feature.id)) reasons.push(UNVERIFIED_PROOF_REASON);
     if (!installed) reasons.push('Version installée non confirmée.');
     return { id: feature.id, title: feature.title, domain: feature.domain ?? null,
       benefit: feature.benefit ?? null, entryKind: feature.entrypoint?.kind ?? null,
       states: { coded, wired, testedInSituation, deployed }, lastProof, latestEvidence, reasons };
   });
-  const declared = new Set(inventory.features.flatMap((feature) => [feature.id, feature.discoveryKey ?? '']));
-  for (const [kind, file] of [
-    ['cli', 'src/index.ts'],
-    ['tool', 'src/tools/metadata.ts'],
-  ] as const) {
-    for (const name of discoveredNames(root, file, kind)) {
-      const id = `${kind}:${name}`;
-      if (declared.has(id) || declared.has(name)) continue;
-      const evidence = proofs.get(id) ?? [];
-      const latestEvidence = evidence[0] ?? null;
-      const lastProof = evidence.find((item) => item.result === 'passed') ?? null;
-      const testedInSituation: CatalogState = latestEvidence && revision && latestEvidence.revision === revision
-        ? latestEvidence.result === 'passed' ? 'vrai' : 'faux' : 'inconnu';
-      features.push({
-        id, title: `${kind === 'cli' ? 'Commande' : 'Outil'} ${name}`,
-        domain: null, benefit: null, entryKind: kind,
-        states: { coded: 'inconnu', wired: kind === 'cli' ? 'vrai' : 'inconnu', testedInSituation,
-          deployed: installed && kind === 'cli' ? 'vrai' : 'inconnu' },
-        lastProof, latestEvidence,
-        reasons: kind === 'cli'
-          ? ['Entrée CLI détectée ; implémentation non suivie dans l’inventaire.']
-          : ['Métadonnée d’outil détectée ; définition et exécuteur non vérifiés.'],
-      });
-    }
+  for (const { kind, name, id } of discoveredEntries(root, inventory)) {
+    const evidence = proofs.get(id) ?? [];
+    const latestEvidence = evidence[0] ?? null;
+    const lastProof = evidence.find((item) => item.result === 'passed') ?? null;
+    const testedInSituation: CatalogState = latestEvidence && revision && latestEvidence.revision === revision
+      ? latestEvidence.result === 'passed' ? 'vrai' : 'faux' : 'inconnu';
+    features.push({
+      id, title: `${kind === 'cli' ? 'Commande' : 'Outil'} ${name}`,
+      domain: null, benefit: null, entryKind: kind,
+      states: { coded: 'inconnu', wired: kind === 'cli' ? 'vrai' : 'inconnu', testedInSituation,
+        deployed: installed && kind === 'cli' ? 'vrai' : 'inconnu' },
+      lastProof, latestEvidence,
+      reasons: [
+        kind === 'cli'
+          ? 'Entrée CLI détectée ; implémentation non suivie dans l’inventaire.'
+          : 'Métadonnée d’outil détectée ; définition et exécuteur non vérifiés.',
+        ...(!latestEvidence && unverified.has(id) ? [UNVERIFIED_PROOF_REASON] : []),
+      ],
+    });
+  }
+  // A proof filed under an identifier the catalogue does not show (a typo, a removed command) is not dropped silently.
+  const shown = new Set(features.map((feature) => feature.id));
+  for (const [id, places] of origins) {
+    if (shown.has(id)) continue;
+    for (const origin of places) warnings.push(`Preuve ignorée (${origin}) : fonctionnalité inconnue du catalogue « ${id} ».`);
   }
   return { schemaVersion: 1, generatedAt: (options.now ?? (() => new Date()))().toISOString(),
     sourceRevision: revision, installedVersion: installed, features, warnings };

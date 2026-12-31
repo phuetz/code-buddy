@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Advanced Configuration
  *
@@ -41,8 +42,15 @@ export class FileSuggestionProvider {
     }
 
     try {
-      const { execSync } = await import('child_process');
-      const output = execSync(`${this.config.script} ${JSON.stringify(query)}`, {
+      const { execFileSync } = await import('child_process');
+      assertHostLaunch();
+      // The shell reads the command of the settings, never the query: it is "$1".
+      // cmd.exe has no such argument, so Windows only splits the command into words.
+      // As for cmd.exe, only a double quote keeps spaces: an apostrophe can be in a path.
+      const [program = '', ...args] = process.platform === 'win32'
+        ? [...this.config.script.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(word => word[0].replace(/"([^"]*)"/g, '$1'))
+        : ['/bin/sh', '-c', this.config.script + ' "$1"', 'sh'];
+      const output = execFileSync(program, [...args, query], {
         encoding: 'utf-8',
         timeout: 5000,
       });
@@ -360,23 +368,22 @@ export class DevcontainerManager {
 
     for (const p of searchPaths) {
       try {
-        if (fs.existsSync(p)) {
-          const raw = fs.readFileSync(p, 'utf-8');
-          const parsed = JSON.parse(raw);
-          this.config = {
-            name: parsed.name ?? 'devcontainer',
-            image: parsed.image,
-            dockerFile: parsed.dockerFile ?? parsed.build?.dockerfile,
-            features: parsed.features ?? {},
-            forwardPorts: parsed.forwardPorts ?? [],
-            postCreateCommand: parsed.postCreateCommand,
-            remoteUser: parsed.remoteUser,
-          };
-          logger.info(`Devcontainer config loaded from: ${p}`);
-          return this.config;
-        }
+        if (!fs.lstatSync(p, { throwIfNoEntry: false })) continue;
+        const raw = fs.readFileSync(p, 'utf-8');
+        const parsed = JSON.parse(raw);
+        this.config = {
+          name: parsed.name ?? 'devcontainer',
+          image: parsed.image,
+          dockerFile: parsed.dockerFile ?? parsed.build?.dockerfile,
+          features: parsed.features ?? {},
+          forwardPorts: parsed.forwardPorts ?? [],
+          postCreateCommand: parsed.postCreateCommand,
+          remoteUser: parsed.remoteUser,
+        };
+        logger.info(`Devcontainer config loaded from: ${p}`);
+        return this.config;
       } catch (error: unknown) {
-        logger.error(`Failed to load devcontainer config from: ${p}`, { error: String(error) });
+        logger.warn(`Failed to load devcontainer config from: ${p}`, { error: String(error) });
       }
     }
     return null;

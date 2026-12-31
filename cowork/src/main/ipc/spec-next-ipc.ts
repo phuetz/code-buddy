@@ -18,6 +18,8 @@
 
 import { ipcMain } from 'electron';
 import { spawn } from 'node:child_process';
+import { redactSecrets } from '../../../../src/security/data-redaction.js';
+import { buildStudioChildEnv } from '../studio/child-env';
 import { logError } from '../utils/logger';
 import { resolveCoreEntry } from '../utils/core-loader';
 import { resolveWorkDir, errorMessage, type ProjectManagerSource } from './ipc-workdir';
@@ -72,18 +74,20 @@ export function registerSpecNextIpcHandlers(projectManagerSource: ProjectManager
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        resolve(r);
+        // A value may straddle two chunks. Redact only after reassembly,
+        // including the timeout and spawn error paths.
+        resolve({ ...r, stdout: redactSecrets(stdout), stderr: redactSecrets(stderr) });
       };
 
       const child = spawn(process.execPath, args, {
         cwd: workDir,
         // Make the Electron binary run as plain node for the core CLI.
-        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        env: buildStudioChildEnv({ ELECTRON_RUN_AS_NODE: '1' }),
       });
 
       const timer = setTimeout(() => {
         child.kill('SIGTERM');
-        finish({ ok: false, error: `spec next exceeded ${MAX_RUN_MS / 1000}s and was stopped`, stdout, stderr });
+        finish({ ok: false, error: `spec next exceeded ${MAX_RUN_MS / 1000}s and was stopped` });
       }, MAX_RUN_MS);
 
       child.stdout?.on('data', (d: Buffer) => {
@@ -93,11 +97,12 @@ export function registerSpecNextIpcHandlers(projectManagerSource: ProjectManager
         stderr += d.toString();
       });
       child.on('error', (err) => {
-        logError('[spec.next] spawn failed:', err);
-        finish({ ok: false, error: errorMessage(err), stdout, stderr });
+        const error = redactSecrets(errorMessage(err));
+        logError('[spec.next] spawn failed:', error);
+        finish({ ok: false, error });
       });
       child.on('close', (code) => {
-        finish({ ok: code === 0, code: code ?? -1, stdout, stderr });
+        finish({ ok: code === 0, code: code ?? -1 });
       });
     });
   });
