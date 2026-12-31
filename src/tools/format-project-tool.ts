@@ -1,4 +1,6 @@
 import { ToolPreview, cleanPreviewValue, maskKeyLines } from './tool-preview.js';
+import { realpathSync } from 'node:fs';
+import { realPathOf, relativeInsideRoot } from '../security/protected-project-paths.js';
 import { workspaceFileRefusal } from '../security/workspace-file-policy.js';
 import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { projectPackage, runProjectTool } from '../security/project-tool.js';
@@ -25,6 +27,9 @@ export class FormatProjectTool {
       const write = input.write === true;
       const timeoutMs = Math.min(Math.max(Number(input.timeoutMs) || DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
       const result = await runProjectTool(root, ['npx', 'prettier', write ? '--write' : '--check', '.'], [], { timeout: timeoutMs });
+      // Only a second spelling (8.3), not a symlink, needs translating.
+      const nativeRoot = realPathOf(root);
+      const secondName = nativeRoot !== root && nativeRoot !== realpathSync(root);
       const files: string[] = [];
       const preview = new ToolPreview();
       if (result.error && !result.timedOut) preview.add(result.error);
@@ -35,7 +40,9 @@ export class FormatProjectTool {
         if (line.startsWith('[warn] Code style issues')) continue;
         const match = write ? /^(.+) \d+ms$/.exec(line) : /^\[warn\]\s+(.+)$/.exec(line);
         const name = match?.[1];
-        if (!name || workspaceFileRefusal(name, 'read', root)) continue;
+        if (!name) continue;
+        const file = secondName && path.isAbsolute(name) ? relativeInsideRoot(nativeRoot, name) ?? name : name;
+        if (workspaceFileRefusal(file, 'read', root)) continue;
         files.push(cleanPreviewValue(name));
         preview.add(name);
       }

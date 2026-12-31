@@ -11,6 +11,9 @@ import { checkUserDenyRules, resetDenyGuardCache } from '../../src/security/bash
 import { importedSkillRoots } from '../../src/security/imported-skill-roots.js';
 import { resolveSessionDirectory } from '../../src/tools/bash/directory-boundary.js';
 import { findImportedScriptHits } from '../../src/tools/bash/imported-skill-guard.js';
+import { LintProjectTool } from '../../src/tools/lint-project-tool.js';
+import { FormatProjectTool } from '../../src/tools/format-project-tool.js';
+import { directoryLink } from '../setup/platform-fixtures.js';
 
 const original = fs.realpathSync.native;
 let base: string;
@@ -79,5 +82,33 @@ describe('a folder opened under its short name', () => {
       const hits = findImportedScriptHits(`bash ${file}`, base, [], env);
       expect(hits.some(hit => !hit.allowed && hit.file.endsWith('run.sh')), `${root} | ${cited}`).toBe(true);
     }
+  });
+});
+
+describe('project diagnostics under a short name', () => {
+  it.each(['eslint', 'prettier'])('checks %s reports against the launch directory', async name => {
+    const pkg = path.join(full, 'node_modules', name);
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ bin: 'cli.cjs' }));
+    for (const dir of [short, full]) {
+      fs.writeFileSync(path.join(dir, 'visible.ts'), '');
+      fs.symlinkSync(base, path.join(dir, 'outside'), directoryLink);
+    }
+    const script = `
+      const names = ['visible.ts', 'prod.env', 'outside/other.ts', '../sibling.ts']
+        .map(file => require('node:path').resolve(file));
+      ${name === 'eslint'
+        ? 'console.log(JSON.stringify(names.map(filePath => ({ filePath, errorCount: 1 }))))'
+        : 'for (const file of names) console.log("[warn] " + file)'}
+      process.exitCode = 1;
+    `;
+    fs.writeFileSync(path.join(pkg, 'cli.cjs'), script);
+    const tool = name === 'eslint' ? new LintProjectTool() : new FormatProjectTool();
+    const result = await tool.execute({ root: short });
+    expect(result.data).toMatchObject({
+      root: short,
+      files: name === 'eslint' ? [{ filePath: 'visible.ts', errors: 1 }] : [path.join(full, 'visible.ts')],
+    });
+    expect(result.output).not.toMatch(/prod\.env|other\.ts|sibling\.ts/);
   });
 });

@@ -1,4 +1,5 @@
 import { ToolPreview, cleanPreviewValue, maskKeyLines } from './tool-preview.js';
+import { realPathOf } from '../security/protected-project-paths.js';
 import { workspaceFileRefusal } from '../security/workspace-file-policy.js';
 import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { projectPackage, runProjectTool } from '../security/project-tool.js';
@@ -86,10 +87,8 @@ export class LintProjectTool {
 
       const timeoutMs = Math.min(Math.max(Number(input.timeoutMs) || DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
       const { stdout, stderr, timedOut, status: exitCode, error } = await runProjectTool(root, ['npx', 'eslint', '.', '--format', 'json'], [], { timeout: timeoutMs });
-      // ESLint reports absolute paths derived from its (canonical) cwd; when the
-      // root was given lexically through a symlink (macOS /var → /private/var),
-      // relativize against the canonical root too so summaries stay project-relative.
-      const rootReal = await fs.realpath(root).catch(() => root);
+      // Match the launcher's cwd, including its fallback on non-native volumes.
+      const rootReal = realPathOf(root);
       const relativize = (filePath: string): string => {
         const rel = path.relative(root, filePath);
         if (!rel) return filePath;
