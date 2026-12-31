@@ -102,7 +102,8 @@ export function resolveWorkspaceConfigPath(
 
   if (repoRoot && projectConfig && fs.existsSync(projectConfig) && allowProjectConfig(repoRoot, '.codebuddy/workspace.json')) return projectConfig;
   if (fs.existsSync(userConfig)) return userConfig;
-  if (options.forWrite && projectConfig) return projectConfig;
+  if (options.forWrite && repoRoot && projectConfig && allowProjectConfig(repoRoot, '.codebuddy/workspace.json')) return projectConfig;
+  if (options.forWrite) return userConfig;
   return null;
 }
 

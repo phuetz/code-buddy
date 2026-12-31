@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { approvedProjectSettings } from '../../src/security/project-settings.js';
-vi.mock('../../src/security/project-trust.js', () => ({ allowProjectConfig: () => false }));
+vi.mock('../../src/security/project-trust-policy.js', () => ({ allowProjectConfig: () => false }));
 
 it.each(['${env:TEST}', '${file:sample}', 'prefix ${exec:sample}', 'op://sample', '${custom:sample}'])(
   'keeps unapproved visual settings free of secret references (%s)', value => {

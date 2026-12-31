@@ -7,6 +7,7 @@
  * are not due yet are dropped before the agent runs.
  */
 
+import { withTurnOriginAsync } from '../security/turn-origin.js';
 import { EventEmitter } from 'events';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
@@ -213,7 +214,7 @@ export class HeartbeatEngine extends EventEmitter {
     let agentResponse: string;
     try {
       signal.throwIfAborted();
-      agentResponse = await this.executeAgentReview(checklistContent, signal);
+      agentResponse = await withTurnOriginAsync('scheduled', () => this.executeAgentReview(checklistContent, signal));
       signal.throwIfAborted();
     } catch (error) {
       logger.error('Heartbeat agent review failed', { error: String(error) });

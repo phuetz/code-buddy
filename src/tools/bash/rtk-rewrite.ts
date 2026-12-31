@@ -6,6 +6,9 @@
  * disabled, times out, or proposes no rewrite, the original command is used.
  */
 
+import { executableCandidates } from '../../utils/command-exists.js';
+import { shellRtkCandidates, trustedRtk } from '../../utils/trusted-rtk.js';
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
 import { spawn } from 'child_process';
 import { getShellEnvPolicy } from '../../security/shell-env-policy.js';
 import { getFilteredEnv } from './command-validator.js';
@@ -34,7 +37,7 @@ export function getRtkRewriteTimeoutMs(env: NodeJS.ProcessEnv = process.env): nu
   return DEFAULT_RTK_TIMEOUT_MS;
 }
 
-export async function rewriteCommandWithRtk(command: string): Promise<RtkRewriteResult> {
+export async function rewriteCommandWithRtk(command: string, cwd = process.cwd()): Promise<RtkRewriteResult> {
   const originalCommand = command;
   // Defensive: a malformed tool call can pass a non-string command.
   if (typeof command !== 'string') {
@@ -42,6 +45,10 @@ export async function rewriteCommandWithRtk(command: string): Promise<RtkRewrite
   }
   if (!isRtkRewriteEnabled()) {
     return { originalCommand, command, rewritten: false, reason: 'disabled' };
+  }
+
+  if (importedHostRefusal()) {
+    return { originalCommand, command, rewritten: false, reason: 'imported-skills' };
   }
 
   const trimmed = command.trim();
@@ -69,7 +76,13 @@ export async function rewriteCommandWithRtk(command: string): Promise<RtkRewrite
       ...CONTROLLED_SUBPROCESS_ENV,
     };
 
-    const proc = spawn('rtk', ['rewrite', command], {
+    const token = process.platform === 'win32' ? 'rtk.exe' : 'rtk';
+    const executable = trustedRtk(cwd, executableCandidates(token, cwd, env), 'direct');
+    if (!executable || importedHostRefusal()) {
+      finish({ originalCommand, command, rewritten: false, reason: 'spawn-error' });
+      return;
+    }
+    const proc = spawn(executable, ['rewrite', command], {
       shell: false,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -110,6 +123,13 @@ export async function rewriteCommandWithRtk(command: string): Promise<RtkRewrite
       }
       if (rewritten.includes('\n')) {
         finish({ originalCommand, command, rewritten: false, reason: 'multiline-rewrite' });
+        return;
+      }
+      // Direct lookup can skip a shim. A shell prefix cannot. Recheck after
+      // the asynchronous rewrite, including the host PATH used by sandboxes.
+      if (/\brtk\b/i.test(rewritten) && [env, process.env].some(source =>
+        trustedRtk(cwd, shellRtkCandidates(cwd, source), 'shell') !== executable)) {
+        finish({ originalCommand, command, rewritten: false, reason: 'untrusted-rtk' });
         return;
       }
       finish({ originalCommand, command: rewritten, rewritten: true });

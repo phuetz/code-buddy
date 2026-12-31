@@ -98,8 +98,42 @@ function persist(metrics: SessionMetrics, cwd: string) {
   });
 }
 
+// Older callers have no executor. Keep their pending failures in memory,
+// scoped like the metrics snapshot and cleared at both session boundaries.
+const pendingByProject = new Map<string, Set<string>>();
+
+// A reused executor must not carry a pending failure across project/session boundaries.
+const sessionEpoch = new Map<string, symbol>();
+const owner = new WeakMap<Set<string>, symbol>();
+
+export function recordSessionToolResult(
+  tool: string, success: boolean, pending?: Set<string> | null, workDir = process.cwd(),
+): void {
+  recordToolCall(workDir);
+  if (pending === null) return; // refused or cancelled
+  const key = path.resolve(workDir);
+  if (pending) {
+    const epoch = sessionEpoch.get(key) ?? Symbol();
+    sessionEpoch.set(key, epoch);
+    if (owner.has(pending) && owner.get(pending) !== epoch) pending.clear();
+    owner.set(pending, epoch);
+  }
+  const failures = pending ?? pendingByProject.get(key) ?? new Set<string>();
+  if (success) {
+    if (failures.delete(tool)) recordRecoveredError(workDir);
+  } else {
+    failures.add(tool);
+  }
+  if (!pending) {
+    if (failures.size) pendingByProject.set(key, failures);
+    else pendingByProject.delete(key);
+  }
+}
+
 /** Start (or reset) metrics for a new session. */
 export function beginSession(sessionId?: string, workDir: string = process.cwd()): SessionMetrics {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const m: SessionMetrics = { ...EMPTY, filesTouched: [], sessionId };
   persist(m, workDir);
   return m;
@@ -142,6 +176,8 @@ export function setSessionSummary(summary: string, workDir: string = process.cwd
  * session starts clean. The snapshot file is kept for the cron hook.
  */
 export function endSession(workDir: string = process.cwd()): SessionMetrics {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const m = loadSessionMetrics(workDir);
   logger.info('Session metrics finalized', { ...m });
   return m;
@@ -164,6 +200,8 @@ export function currentSessionMetricsEnv(workDir: string = process.cwd()): strin
  * Safe no-op in production (tests import it explicitly).
  */
 export function resetSessionMetricsForTests(workDir: string = process.cwd()): void {
+  pendingByProject.delete(path.resolve(workDir));
+  sessionEpoch.delete(path.resolve(workDir));
   const p = metricsPath(workDir);
   try {
     if (fs.existsSync(p)) fs.unlinkSync(p);

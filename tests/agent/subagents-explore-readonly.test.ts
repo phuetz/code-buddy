@@ -1,9 +1,6 @@
 /**
  * Tests for the Explore read-only subagent + disallowedTools field.
  *
- * Implements Phase A + Phase C of the Claude Code subagent audit
- * (the handover repo's `propositions/AUDIT-CLAUDE-CODE-SUBAGENT-2026-05-04.md`).
- *
  * Focus:
  * - The new `Explore` entry in PREDEFINED_SUBAGENTS exists and is read-only
  * - The legacy `explorer` alias keeps working (backward compat) with the
@@ -60,7 +57,7 @@ function makeTool(name: string): CodeBuddyTool {
 
 describe('Explore subagent (read-only enforcement)', () => {
   describe('PREDEFINED_SUBAGENTS registry', () => {
-    it('contains the new "Explore" entry (capital E, alignment with Claude Code)', () => {
+    it('contains the new "Explore" entry (capital E)', () => {
       expect(PREDEFINED_SUBAGENTS.Explore).toBeDefined();
       expect(PREDEFINED_SUBAGENTS.Explore.name).toBe('Explore');
     });
@@ -71,14 +68,12 @@ describe('Explore subagent (read-only enforcement)', () => {
       expect(desc.toLowerCase()).toContain('no-write');
     });
 
-    it('Explore system prompt enforces READ-ONLY MODE prominently', () => {
+    it('Explore system prompt says what it may use and that it changes nothing', () => {
       const prompt = PREDEFINED_SUBAGENTS.Explore.systemPrompt;
-      expect(prompt).toContain('READ-ONLY MODE');
-      expect(prompt).toContain('STRICTLY PROHIBITED');
-      // Specific actions must be listed
-      expect(prompt).toContain('Creating new files');
-      expect(prompt).toContain('Modifying existing files');
-      expect(prompt).toContain('Deleting files');
+      expect(prompt).toContain('`search`');
+      expect(prompt).toContain('`view_file`');
+      expect(prompt).toMatch(/change nothing/i);
+      expect(prompt).toMatch(/did not find/i);
     });
 
     it('Explore whitelist allows ONLY view_file and search (no bash, no edit tools)', () => {
@@ -109,8 +104,8 @@ describe('Explore subagent (read-only enforcement)', () => {
       expect(blacklist).toContain('create_file');
       expect(blacklist).toContain('apply_patch');
       expect(blacklist).toContain('delete_file');
-      // System prompt also reinforced with READ-ONLY MODE statement
-      expect(config.systemPrompt).toContain('READ-ONLY MODE');
+      // The prompt says the same thing as the lists.
+      expect(config.systemPrompt).toMatch(/no way to edit/i);
     });
 
     it('legacy "explorer" alias has the same hardened config (backward-compat)', () => {
@@ -120,7 +115,7 @@ describe('Explore subagent (read-only enforcement)', () => {
       expect(PREDEFINED_SUBAGENTS.explorer).toBeDefined();
       expect(PREDEFINED_SUBAGENTS.explorer.tools).toEqual(['view_file', 'search']);
       expect(PREDEFINED_SUBAGENTS.explorer.disallowedTools).toContain('bash');
-      expect(PREDEFINED_SUBAGENTS.explorer.systemPrompt).toContain('READ-ONLY MODE');
+      expect(PREDEFINED_SUBAGENTS.explorer.systemPrompt).toBe(PREDEFINED_SUBAGENTS.Explore.systemPrompt);
     });
   });
 

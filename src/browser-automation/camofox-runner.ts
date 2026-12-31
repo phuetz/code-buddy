@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Camoufox Runner — Playwright-server protocol (NOT Chrome CDP)
  *
@@ -190,6 +191,7 @@ export async function launchCamofox(options: CamofoxRunnerOptions = {}): Promise
   // group in closeCamofox via `process.kill(-pid)`.
   let proc: ChildProcess;
   try {
+    assertHostLaunch();
     proc = spawn(python, ['-c', script], {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

@@ -7,6 +7,7 @@
  * Inspired by hurry-mode's dependency analysis capabilities.
  */
 
+import { createRequire } from 'node:module';
 import { UnifiedVfsRouter } from "../../services/vfs/unified-vfs-router.js";
 import * as path from "path";
 import {
@@ -163,14 +164,24 @@ export class DependencyAnalyzer {
 
       if (!node) return;
 
-      // Process imports
-      for (const imp of result.imports) {
-        const resolvedPath = await this.resolveImport(imp.source, filePath, rootPath);
+      // The public symbol index has no module strings. Resolve relative
+      // imports locally, retaining only edges between files already in the graph.
+      const hidden = result.imports.some(imp => imp.source === '…');
+      const sources = result.imports.filter(imp => imp.source !== '…').map(imp => imp.source);
+      if (hidden) {
+        const ts = createRequire(import.meta.url)('typescript') as typeof import('typescript');
+        const text = await this.vfs.readFile(filePath, 'utf-8');
+        for (const ref of ts.preProcessFile(text, true, true).importedFiles) {
+          if (ref.fileName.startsWith('.')) sources.push(ref.fileName);
+        }
+      }
+      for (const source of sources) {
+        const resolvedPath = await this.resolveImport(source, filePath, rootPath);
 
         if (resolvedPath) {
-          // Internal dependency
+          if (hidden && !this.graph.has(resolvedPath)) continue;
           node.dependencies.push(resolvedPath);
-          node.imports.push(imp.source);
+          if (!hidden) node.imports.push(source);
 
           // Update dependent's dependents
           const targetNode = this.graph.get(resolvedPath);
@@ -185,13 +196,13 @@ export class DependencyAnalyzer {
             type: "internal",
             weight: 1,
           });
-        } else if (!imp.source.startsWith(".")) {
+        } else if (!hidden && !source.startsWith(".")) {
           // External dependency
-          node.imports.push(imp.source);
+          node.imports.push(source);
 
           this.edges.push({
             source: filePath,
-            target: imp.source,
+            target: source,
             type: "external",
             weight: 0.5,
           });

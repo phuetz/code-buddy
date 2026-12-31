@@ -33,7 +33,11 @@ export async function initUpdater(): Promise<boolean> {
   if (autoUpdater) return true;
   let updater: Updater;
   try {
-    updater = (await import('electron-updater')).autoUpdater as unknown as Updater;
+    // CommonJS getter: in the packaged app Node exposes it only on the default export.
+    const loaded = (await import('electron-updater')) as { autoUpdater?: unknown; default?: { autoUpdater?: unknown } };
+    const found = ('autoUpdater' in loaded ? loaded.autoUpdater : undefined) ?? loaded.default?.autoUpdater;
+    if (!found) throw new Error('electron-updater exposes no autoUpdater');
+    updater = found as Updater;
   } catch (err) {
     log('[Updater] electron-updater not available, skipping auto-update:', err);
     return false;

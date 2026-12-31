@@ -22,6 +22,25 @@ import type { ModelStrength } from './model-strengths.js';
 
 export type ReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
+export function isOfficialOpenAIEndpoint(baseURL: string): boolean {
+  try {
+    const hostname = new URL(baseURL).hostname.toLowerCase();
+    return hostname === 'openai.com' || hostname.endsWith('.openai.com');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * OpenAI `/v1/chat/completions` rejects function tools on GPT-5.6 / GPT-6+
+ * models unless `reasoning_effort` is `'none'` (and `gpt-6.2-sol` rejects
+ * `'none'` altogether). Routing official OpenAI tool calls for those families
+ * to `/v1/responses` preserves reasoning and function calling cleanly.
+ */
+export function requiresOpenAIResponsesForTools(baseURL: string, model: string, useTools: boolean): boolean {
+  return useTools && isOfficialOpenAIEndpoint(baseURL) && /^(?:gpt-5\.6|gpt-(?:[6-9]|\d{2,}))(?:$|[.-])/i.test(model);
+}
+
 /** Native Messages capabilities, documented 2026-10-16. Unknown models fail closed. */
 export function getAnthropicCapabilities(model: string, baseURL?: string): { midConversationSystem: boolean; adaptiveThinking: boolean } {
   const name = bareModelName(model).toLowerCase();

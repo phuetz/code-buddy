@@ -23,16 +23,17 @@
  */
 
 import fs from 'fs';
-import os from 'os';
+import tty from 'node:tty';
 import path from 'path';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
-import { getLessonsTracker } from './lessons-tracker.js';
+import { writeJsonAtomicSync } from '../utils/atomic-write.js';
+import {
+  approvedLessonIds, lessonCandidateFile, LESSON_CANDIDATE_SCHEMA_VERSION, normalizeCategory,
+  readLessonCandidates, type LessonCandidateFile,
+} from './lesson-candidate-store.js';
 import type { LessonCategory, LessonItem } from './lessons-tracker.js';
 
-export const LESSON_CANDIDATE_SCHEMA_VERSION = 1;
-
-const VALID_CATEGORIES: LessonCategory[] = ['PATTERN', 'RULE', 'CONTEXT', 'INSIGHT'];
+export { LESSON_CANDIDATE_SCHEMA_VERSION } from './lesson-candidate-store.js';
 
 export type LessonCandidateStatus = 'pending' | 'approved' | 'discarded';
 
@@ -58,6 +59,8 @@ export interface LessonCandidate {
   /** Who/what proposed it. The agent proposes as `self_observed`. */
   source: 'self_observed' | 'manual';
   provenance?: LessonCandidateProvenance;
+  /** Omitted only for manual terminal proposals without review, or legacy entries. */
+  requiresConfirmation?: true;
   reviewedAt?: number;
   reviewedBy?: string;
   reviewNote?: string;
@@ -104,11 +107,6 @@ export interface LessonCandidateStats {
   byStatus: Record<LessonCandidateStatus, number>;
 }
 
-interface LessonCandidateFile {
-  schemaVersion: typeof LESSON_CANDIDATE_SCHEMA_VERSION;
-  candidates: LessonCandidate[];
-}
-
 // ============================================================================
 // Singleton registry (one queue per working directory)
 // ============================================================================
@@ -136,6 +134,16 @@ export function resetLessonCandidateQueues(): void {
 // LessonCandidateQueue
 // ============================================================================
 
+function reviewEnabled(): boolean {
+  return process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true' ||
+    process.env.CODEBUDDY_LEARNING_PAIRED_REVIEW === 'true';
+}
+
+export function isIndependentLessonTerminal(): boolean {
+  return process.env.CODEBUDDY_TOOL_SUBPROCESS === undefined &&
+    process.env.CODEBUDDY_HEADLESS_ONESHOT !== 'true' && process.env.NO_TTY !== '1' && tty.isatty(0);
+}
+
 export class LessonCandidateQueue {
   private filePath: string;
   private candidates: LessonCandidate[] = [];
@@ -144,7 +152,7 @@ export class LessonCandidateQueue {
   constructor(private workDir: string = process.cwd()) {
     // Mirror LessonsTracker: keep the candidate side-car next to lessons.md so
     // approving a candidate and reading the resulting lesson stay co-located.
-    this.filePath = path.join(workDir, '.codebuddy', 'lesson-candidates.json');
+    this.filePath = lessonCandidateFile(workDir);
   }
 
   /**
@@ -161,6 +169,7 @@ export class LessonCandidateQueue {
     }
 
     const context = input.context?.trim() || undefined;
+    const confirm = reviewEnabled() || input.source !== 'manual' || !isIndependentLessonTerminal();
     const existing = this.candidates.find(
       (candidate) =>
         candidate.status === 'pending' &&
@@ -168,6 +177,10 @@ export class LessonCandidateQueue {
         candidate.content.trim().toLowerCase() === content.toLowerCase(),
     );
     if (existing) {
+      if (confirm && !existing.requiresConfirmation) {
+        existing.requiresConfirmation = true;
+        this.save();
+      }
       return { candidate: existing, deduped: true };
     }
 
@@ -177,6 +190,7 @@ export class LessonCandidateQueue {
       content,
       ...(context ? { context } : {}),
       status: 'pending',
+      ...(confirm && { requiresConfirmation: true }),
       createdAt: Date.now(),
       source: input.source ?? 'self_observed',
       ...(input.provenance && hasProvenance(input.provenance) ? { provenance: input.provenance } : {}),
@@ -226,6 +240,7 @@ export class LessonCandidateQueue {
     }
     const context = input.context !== undefined ? input.context.trim() || undefined : candidate.context;
 
+    const { getLessonsTracker } = await import('./lessons-tracker.js');
     const tracker = getLessonsTracker(this.workDir);
     const lesson = tracker.add(
       category,
@@ -298,27 +313,23 @@ export class LessonCandidateQueue {
   // Persistence
   // --------------------------------------------------------------------------
 
-  private load(): void {
+  /** Check before a decision without repairing or otherwise writing the queue. */
+  static requiresConfirmation(cwd: string, id: string): boolean {
+    if (reviewEnabled()) return true;
+    const queue = new LessonCandidateQueue(cwd);
+    queue.load(false);
+    return queue.get(id)?.requiresConfirmation === true;
+  }
+
+  /** Fresh snapshot for retirement checks, including on read-only surfaces. */
+  static approvedIds(cwd: string) {
+    return approvedLessonIds(cwd);
+  }
+
+  private load(persistRecovery = true): void {
     if (this.loaded) return;
     this.loaded = true;
-    try {
-      const parsed = readJsonAtomicSync<LessonCandidateFile | null>(this.filePath, null, {
-        mode: 0o600,
-        isValid: (value): value is LessonCandidateFile => Boolean(
-          value && typeof value === 'object' && !Array.isArray(value) &&
-          (value as LessonCandidateFile).schemaVersion === LESSON_CANDIDATE_SCHEMA_VERSION &&
-          Array.isArray((value as LessonCandidateFile).candidates),
-        ),
-      });
-      if (!parsed) return;
-      if (Array.isArray(parsed.candidates)) {
-        this.candidates = parsed.candidates.filter(isValidCandidate);
-      }
-    } catch (err) {
-      logger.warn('[lesson-candidates] failed to load queue', {
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
+    this.candidates = readLessonCandidates(this.filePath, persistRecovery);
   }
 
   private save(): void {
@@ -341,26 +352,6 @@ export class LessonCandidateQueue {
 // Helpers
 // ============================================================================
 
-function normalizeCategory(value: LessonCategory | string): LessonCategory {
-  const upper = String(value ?? '').toUpperCase() as LessonCategory;
-  if (!VALID_CATEGORIES.includes(upper)) {
-    throw new Error(`category must be one of: ${VALID_CATEGORIES.join(', ')}`);
-  }
-  return upper;
-}
-
 function hasProvenance(provenance: LessonCandidateProvenance): boolean {
   return Boolean(provenance.runId || provenance.outcomeId || provenance.sagaId || provenance.note);
-}
-
-function isValidCandidate(value: unknown): value is LessonCandidate {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<LessonCandidate>;
-  return (
-    typeof candidate.id === 'string' &&
-    typeof candidate.content === 'string' &&
-    typeof candidate.category === 'string' &&
-    VALID_CATEGORIES.includes(candidate.category as LessonCategory) &&
-    (candidate.status === 'pending' || candidate.status === 'approved' || candidate.status === 'discarded')
-  );
 }

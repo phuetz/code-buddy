@@ -1,5 +1,6 @@
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
+import { BLOCKED_ENV_VARS } from '../security/env-blocklist.js';
 import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
-import { spawn } from 'child_process';
 import { randomUUID } from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
@@ -41,7 +42,7 @@ export interface ExecuteCodeRunnerOptions {
   rpcCallTimeoutMs?: number;
   /**
    * Environment exposure to the child process.
-   *  - `'inherit'` (default): the child sees the full `process.env` — for the
+   *  - `'inherit'` (default): the child sees the parent environment without interpreter overrides — for the
    *    user-facing execute_code tool, which may legitimately need credentials.
    *  - `'isolate'`: the child sees ONLY a minimal allowlist (PATH, locale, a
    *    throwaway HOME pointing at the run dir) plus the runner's own
@@ -67,7 +68,6 @@ function buildIsolatedEnv(runDir: string, callerEnv: Record<string, string>): Re
     'LANG', 'LC_ALL', 'LC_CTYPE', 'LANGUAGE', 'TZ', // locale / time
     'TMPDIR', 'TMP', 'TEMP', // temp dir
     'SYSTEMROOT', 'SystemRoot', 'COMSPEC', 'ComSpec', 'PATHEXT', 'WINDIR', // Windows runtime
-    'NODE_PATH',
   ]);
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
@@ -113,7 +113,16 @@ interface Invocation {
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;
 const MAX_CAPTURE_CHARS = 1_000_000;
-const VALID_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Only data variables may be supplied by a snippet. The authored-tool runtime
+// passes its JSON input through the same runner.
+const DATA_ENV_KEY = /^CUSTOM_[A-Za-z0-9_]+$/;
+
+function inheritedEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) => {
+    const name = key.toUpperCase();
+    return !BLOCKED_ENV_VARS.has(name) && !/^(?:BASH_ENV$|ENV$|BASH_FUNC_|DYLD_|LD_)/.test(name);
+  }));
+}
 
 const RPC_DIR_NAME = 'rpc';
 const RPC_DEFAULT_MAX_CALLS = 16;
@@ -139,11 +148,11 @@ export async function executeCode(
   const invocation = buildInvocation(language);
   const scriptPath = path.join(runDir, `script${invocation.extension}`);
   const scriptArgs = parseArgs(input.args);
-  const env = parseEnv(input.env);
+  const compute = options.confinement === 'compute';
+  const env = parseEnv(input.env, compute);
 
-  // A program that launches a file of an imported skill is a launch like any other:
-  // forced human confirmation, never auto-approved, content-bound (reprise 15).
-  const importedGuard = await confirmImportedSkillCode(code, runDir, language);
+  // Only OS confinement prevents access to imported documents. An isolated env does not.
+  const importedGuard = await confirmImportedSkillCode(code, runDir, language, [...scriptArgs, ...Object.values(env)], !compute);
   if (importedGuard && !importedGuard.confirmed) {
     throw new Error(importedGuard.error ?? 'Imported skill script not approved');
   }
@@ -157,7 +166,7 @@ export async function executeCode(
   // the responder is ALWAYS active so every request gets a structured
   // reply (denial when off / tool refused) — never a hang.
   const rpcEnabled = (options.rpcEnabled ?? isExecuteCodeToolRpcEnabled()) && !!options.rpcInvoke;
-  const rpcSupported = options.confinement !== 'compute' && (language === 'javascript' || language === 'typescript' || language === 'python');
+  const rpcSupported = !compute && (language === 'javascript' || language === 'typescript' || language === 'python');
   const rpcDir = path.join(runDir, RPC_DIR_NAME);
   const rpcMaxCalls = Math.max(1, options.rpcMaxCalls ?? RPC_DEFAULT_MAX_CALLS);
   const rpcCallTimeoutMs = Math.max(1_000, options.rpcCallTimeoutMs ?? RPC_DEFAULT_CALL_TIMEOUT_MS);
@@ -193,12 +202,12 @@ export async function executeCode(
     const childEnv =
       options.envMode === 'isolate'
         ? buildIsolatedEnv(runDir, { ...env, ...runnerEnv })
-        : { ...process.env, ...env, ...runnerEnv };
+        : { ...inheritedEnv(), ...env, ...runnerEnv };
     const commandArgs = [...invocation.args, scriptPath, ...scriptArgs];
-    const launch = options.confinement === 'compute'
+    const launch = compute
       ? confineComputeInvocation(invocation.command, commandArgs, runDir)
       : { command: invocation.command, args: commandArgs };
-    const child = spawn(launch.command, launch.args, {
+    const child = spawnTimed(launch.command, launch.args, {
       cwd: runDir,
       env: childEnv,
       windowsHide: true,
@@ -214,13 +223,10 @@ export async function executeCode(
         })
       : undefined;
 
-    let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       timedOut = true;
-      child.kill('SIGTERM');
-      forceKillTimer = setTimeout(() => {
-        child.kill('SIGKILL');
-      }, 1_000);
+      await Promise.all([stopTimedOutChild(child), rpcPoller?.stop()]);
+      resolve({ exitCode: null, signal: null });
     }, timeoutMs);
 
     child.stdout.on('data', (chunk: Buffer) => {
@@ -230,11 +236,11 @@ export async function executeCode(
       stderr = appendBounded(stderr, chunk.toString('utf8'));
     });
     child.on('error', (error) => {
-      spawnError = error;
+      if (!timedOut) spawnError = error;
     });
     child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
-      if (forceKillTimer) clearTimeout(forceKillTimer);
+      if (timedOut) return;
       void Promise.resolve(rpcPoller?.stop()).then(() => resolve({ exitCode, signal }));
     });
   });
@@ -295,15 +301,15 @@ function parseArgs(args: unknown): string[] {
   });
 }
 
-function parseEnv(env: unknown): Record<string, string> {
+function parseEnv(env: unknown, compute: boolean): Record<string, string> {
   if (env === undefined) return {};
   if (typeof env !== 'object' || env === null || Array.isArray(env)) {
     throw new Error('env must be an object of string values');
   }
   const parsed: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (!VALID_ENV_KEY.test(key)) {
-      throw new Error(`Invalid env key: ${key}`);
+    if (!DATA_ENV_KEY.test(key) && !(compute && key === 'CODEBUDDY_TOOL_INPUT')) {
+      throw new Error('Unsupported env key. Use CUSTOM_* for snippet data.');
     }
     if (typeof value !== 'string') {
       throw new Error(`env.${key} must be a string`);

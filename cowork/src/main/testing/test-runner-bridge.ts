@@ -1,3 +1,6 @@
+import { importedHostRefusal } from '../../../../src/security/imported-skill-host.js';
+import { projectToolCommand, projectToolEnv } from '../../../../src/security/project-tool.js';
+import { trackedSecretShellRefusal } from '../../../../src/security/tracked-secret-shell.js';
 /**
  * TestRunnerBridge — Claude Cowork parity Phase 3 step 12
  *
@@ -268,27 +271,10 @@ function parseFallbackCounts(
   return { passed, failed, skipped, total: passed + failed + skipped };
 }
 
-function quoteWindowsCommandPart(value: string): string {
-  if (/^[a-zA-Z0-9_@%+=:,./\\-]+$/.test(value)) return value;
-  return `"${value.replace(/"/g, '\\"')}"`;
-}
-
-function buildSpawnInvocation(command: string, args: string[]): { command: string; args: string[] } {
-  if (process.platform !== 'win32') return { command, args };
-  const line = [command, ...args].map(quoteWindowsCommandPart).join(' ');
-  return { command: 'cmd.exe', args: ['/d', '/s', '/c', line] };
-}
-
-function buildSpawnEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (!key || key.startsWith('=') || value === undefined) continue;
-    env[key] = value;
-  }
-  for (const [key, value] of Object.entries(extra ?? {})) {
-    env[key] = value;
-  }
-  return env;
+function buildSpawnInvocation(command: string, args: string[], cwd: string, files: string[] = []): { command: string; args: string[] } {
+  // "npx x" is the package x of the project: nothing is downloaded. No cmd.exe reads an argument.
+  const [program, ...rest] = projectToolCommand(cwd, [command, ...args], files);
+  return { command: program, args: rest };
 }
 
 function terminateProcessTree(child: ChildProcess, signal: NodeJS.Signals = 'SIGTERM'): void {
@@ -3456,8 +3442,36 @@ export class TestRunnerBridge extends EventEmitter {
     return null;
   }
 
+  private failRun(
+    message: string, item: { framework: string; label?: string }, startTime: number, audit?: TestAuditRecorder | null,
+  ): TestResult {
+    const result: TestResult = {
+      success: false,
+      passed: 0,
+      failed: 1,
+      skipped: 0,
+      total: 1,
+      duration: Date.now() - startTime,
+      framework: item.framework,
+      tests: [{
+        name: item.label ?? 'Test runner error',
+        suite: '',
+        status: 'failed',
+        duration: 0,
+        error: message,
+      }],
+    };
+    this.lastResult = result;
+    audit?.emit('error', { message });
+    audit?.end('failed', { durationMs: result.duration, toolCallCount: 1 });
+    this.emit('test.complete', result);
+    return result;
+  }
+
   private async runWithCore(files: string[]): Promise<TestResult | null> {
     if (!this.coreManager) return null;
+    const refusal = importedHostRefusal();
+    if (refusal) return this.failRun(refusal.error, { framework: this.framework ?? 'unknown' }, Date.now());
     try {
       this.emit('test.start', { files });
       const result =
@@ -3481,13 +3495,25 @@ export class TestRunnerBridge extends EventEmitter {
     env?: Record<string, string>;
     timeoutMs?: number;
   }): Promise<TestResult> {
-    const invocation = buildSpawnInvocation(item.command, item.args);
+    const startTime = Date.now();
+    const fail = (message: string, audit?: TestAuditRecorder | null) =>
+      this.failRun(message, item, startTime, audit);
+    const refusal = importedHostRefusal()?.error ?? await trackedSecretShellRefusal(item.cwd);
+    if (refusal) return fail(refusal);
+
+    let invocation: { command: string; args: string[] };
+    let env: NodeJS.ProcessEnv;
+    try {
+      invocation = buildSpawnInvocation(item.command, item.args, item.cwd, item.files);
+      env = projectToolEnv(item.cwd, item.env);
+    } catch (error) {
+      return fail(error instanceof Error ? error.message : String(error));
+    }
     const audit = await this.startAuditRun(item, invocation);
     return new Promise((resolve) => {
       this.framework = item.framework;
       this.cancellationRequested = false;
       this.timeoutRequested = false;
-      const startTime = Date.now();
       this.emit('test.start', {
         files: item.files ?? [],
         framework: item.framework,
@@ -3504,11 +3530,14 @@ export class TestRunnerBridge extends EventEmitter {
       });
       audit?.emit('tool_call', {
         toolName: 'test-runner.catalog',
-        command: [item.command, ...item.args].join(' '),
+        command: [item.command, ...item.args, ...(item.files ?? [])].join(' '),
       });
+      // Loading the audit store and notifying listeners may have changed the inventory.
+      const lateRefusal = importedHostRefusal();
+      if (lateRefusal) return resolve(fail(lateRefusal.error, audit));
       const child = spawn(invocation.command, invocation.args, {
         cwd: item.cwd,
-        env: buildSpawnEnv(item.env),
+        env,
         detached: process.platform !== 'win32',
       });
       this.activeProcess = child;
@@ -3587,29 +3616,7 @@ export class TestRunnerBridge extends EventEmitter {
         if (timeout) clearTimeout(timeout);
         if (forceKillTimeout) clearTimeout(forceKillTimeout);
         this.activeProcess = null;
-        const result: TestResult = {
-          success: false,
-          passed: 0,
-          failed: 1,
-          skipped: 0,
-          total: 1,
-          duration: Date.now() - startTime,
-          framework: item.framework,
-          tests: [
-            {
-              name: item.label ?? 'Test runner error',
-              suite: '',
-              status: 'failed',
-              duration: 0,
-              error: err.message,
-            },
-          ],
-        };
-        this.lastResult = result;
-        audit?.emit('error', { message: err.message });
-        audit?.end('failed', { durationMs: result.duration, toolCallCount: 1 });
-        this.emit('test.complete', result);
-        resolve(result);
+        resolve(fail(err.message, audit));
       });
       child.on('close', (code) => {
         if (settled) {
@@ -3809,10 +3816,13 @@ export class TestRunnerBridge extends EventEmitter {
         tests: [],
       });
     }
-    const args = files.length > 0 ? [...fb.args, ...files] : fb.args;
+    if (files.length > 0 && fb.command === 'npm') {
+      return Promise.resolve(this.failRun('The npm test script of this project cannot run one file. Run all the tests.', fb, Date.now()));
+    }
     return this.runCommand({
       command: fb.command,
-      args,
+      // Otherwise Jest reads each path as a regular expression.
+      args: files.length > 0 && fb.framework === 'Jest' ? [...fb.args, '--runTestsByPath'] : fb.args,
       cwd: this.workspaceDir,
       framework: fb.framework,
       files,

@@ -5,7 +5,13 @@ import { expect, it, vi } from 'vitest';
 import { useInputHandler } from '../../src/hooks/use-input-handler.js';
 import type { ChatEntry, CodeBuddyAgent } from '../../src/agent/codebuddy-agent.js';
 
-vi.mock('../../src/utils/confirmation-service.js', () => ({ ConfirmationService: { getInstance: () => ({ getSessionFlags: () => ({ allOperations: false }) }) } }));
+const keyboard = vi.hoisted(() => ({ send: vi.fn() as (text: string, key: { shift: boolean; tab: boolean }) => void }));
+vi.mock('../../src/hooks/use-terminal-input.js', () => ({
+  useTerminalInput: (handler: typeof keyboard.send) => { keyboard.send = handler; },
+}));
+const session = vi.hoisted(() => ({ setSessionFlag: vi.fn(), disabled: false }));
+vi.mock('../../src/config/managed-settings.js', () => ({ isPermissionBypassDisabled: () => session.disabled }));
+vi.mock('../../src/utils/confirmation-service.js', () => ({ ConfirmationService: { getInstance: () => ({ setSessionFlag: session.setSessionFlag, getSessionFlags: () => ({ allOperations: false }) }) } }));
 vi.mock('../../src/commands/slash-commands.js', () => ({ getSlashCommandManager: () => ({ getCommands: () => [] }) }));
 vi.mock('../../src/commands/client-dispatcher.js', () => ({ ClientCommandDispatcher: { dispatch: vi.fn() } }));
 vi.mock('../../src/input/text-to-speech.js', () => ({ getTTSManager: () => ({ getConfig: () => ({ autoSpeak: false }) }) }));
@@ -46,7 +52,18 @@ it.each([
   try {
     await vi.waitFor(() => expect(editor!).toBeDefined());
     expect(editor!.autoEditEnabled).toBe(expected);
+    if (mode === 'default') {
+      session.disabled = true;
+      keyboard.send('', { shift: true, tab: true });
+      expect(editor!.autoEditEnabled).toBe(false);
+      expect(session.setSessionFlag).not.toHaveBeenCalled();
+      session.disabled = false;
+      keyboard.send('', { shift: true, tab: true });
+      await vi.waitFor(() => expect(editor!.autoEditEnabled).toBe(true));
+      expect(session.setSessionFlag).toHaveBeenCalledWith('allOperations', true);
+    }
   } finally {
+    session.disabled = false;
     manager.setMode(previous);
     app.unmount();
     stdin.destroy(); stdout.destroy();

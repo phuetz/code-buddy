@@ -250,13 +250,17 @@ router.post(
         'expiredOnly is not supported: the persistent store has no TTLs (retention is Ebbinghaus-based). Use olderThanDays.'
       );
     }
+    // An age that cannot be read must not fall through to clearing everything.
+    if (olderThanDays !== undefined && !(typeof olderThanDays === 'number' && olderThanDays > 0)) {
+      throw ApiServerError.badRequest('olderThanDays must be a positive number');
+    }
     const scope = parseScope(rawScope);
     const store = await getStore(req);
 
     let cleared = 0;
-    if (typeof olderThanDays === 'number' && olderThanDays > 0) {
+    if (typeof olderThanDays === 'number') {
       for (const s of scope ? [scope] : (['project', 'user'] as MemoryScope[])) {
-        cleared += await store.forgetOlderThan(olderThanDays, s);
+        cleared += await store.forgetOlderThan(olderThanDays, s, category ? String(category) : undefined);
       }
     } else {
       const targets = allEntries(store, scope).filter((e) => !category || e.category === category);

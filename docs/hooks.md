@@ -17,6 +17,94 @@ le reçoivent par POST à leur `url`. Le filtre facultatif `if` compare le nom d
 l'outil (égalité ou sous-chaîne). `timeout` est exprimé en millisecondes,
 avec une valeur par défaut de 10 000.
 
+## Valeurs dans les hooks de commande
+
+**Code Buddy n’insère aucune valeur dans le texte d’une commande.** Un modèle avec un espace
+réservé est refusé avant tout lancement, sur toutes les plateformes, même si l’événement ne
+fournit pas la valeur : `rm -rf ${file}/x` ne doit jamais devenir `rm -rf /x`. Le message dit où
+lire la valeur. Sinon, la commande part telle qu’elle est écrite.
+
+| Moteur | Espaces réservés refusés | Champs de `HOOK_INPUT` |
+|---|---|---|
+| `HooksManager` | `${file}`, `${command}` | `file`, `command` |
+| `HookSystem` | `{file}`, `{files}`, `{command}`, `{oldContent}`, `{newContent}`, `{error}` et toute clé du contexte | `file`, `files`, `command` |
+| `SmartHookRunner` | Les mêmes noms, comme `{{file}}`, et toute clé du contexte | Tout le contexte |
+
+Les autres textes ne changent pas : variables du shell comme `${HOME}`, `${FILE}` ou `${monfichier}`,
+`awk '{print}'`, `{{.Names}}`. Dans `HooksManager`, une variable du shell ne peut donc pas s’appeler
+`${file}` ni `${command}` : donnez-lui un autre nom.
+
+`HOOK_INPUT` est une variable d’environnement qui contient du JSON. Il n’y a pas de liste
+d’outils sûrs : un shell ou un outil peut lire une valeur comme du code, une option, un
+fichier de réponse ou une destination.
+
+### Récrire un hook
+
+Avant, refusé maintenant :
+
+```json
+{ "command": "eslint --fix ${file}" }
+```
+
+Après :
+
+```json
+{ "command": "node .codebuddy/hooks/lint.cjs" }
+```
+
+```js
+// .codebuddy/hooks/lint.cjs
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { file } = JSON.parse(process.env.HOOK_INPUT);
+if (file && /\.tsx?$/.test(file)) {
+  // Le vrai chemin absolu n’est jamais lu comme une option et ne suit aucun lien hors du projet.
+  const root = fs.realpathSync.native('.');
+  const target = fs.realpathSync.native(file);
+  if (!target.startsWith(root + path.sep) || !fs.statSync(target).isFile()) {
+    throw new Error(`Fichier hors du projet : ${file}`);
+  }
+  // Un tableau d’arguments, sans shell.
+  const args = ['node_modules/eslint/bin/eslint.js', '--fix', target];
+  const { status } = spawnSync(process.execPath, args, { stdio: 'inherit' });
+  process.exitCode = status ?? 1;
+}
+```
+
+Gardez ces quatre points dans vos scripts : un tableau d’arguments, pas de `shell: true`, un
+chemin absolu et la vérification que le fichier est dans le projet. Sous Windows, lancez le
+fichier `.js` de l’outil avec Node, pas son `.cmd`.
+
+### Variables sous Windows
+
+`cmd.exe` remplace `%NOM%` et `!NOM!` par leur valeur, puis lit le résultat comme une commande. Un
+accent circonflexe, `call` ou un second `cmd` peut cacher le nom. Sous Windows, les sept moteurs et
+l’essai d’un hook dans Cowork refusent donc **toute commande qui contient `%` ou `!`**, même
+`%USERPROFILE%` ou `--glob "!dist"`. Mettez ce texte dans un script, qui lit les variables avec
+`process.env`.
+
+Un fichier `.cmd` ou `.bat` appelé par votre commande remplace lui aussi `%FILE%` ou
+`%HOOK_INPUT%` : Code Buddy ne lit pas ce fichier. N’y utilisez pas ces variables.
+
+Sous POSIX, un modèle peut écrire lui-même `"$FILE"` ou `"$TOOL_INPUT"`. Code Buddy ne contrôle
+pas cette commande : préférez un script.
+
+### Hooks intégrés
+
+`lint-on-edit`, `format-on-edit` et `test-on-edit` de `HooksManager` sont désactivés par défaut.
+Ils lancent avec Node, sans shell ni npm, ESLint, Prettier ou Jest installé dans le projet ou à la
+racine de son dépôt Git. Ils reçoivent le chemin absolu du fichier. Ils refusent un fichier hors du
+projet, un dossier, un fichier protégé comme `.git/…` ou `.codebuddy/hooks.json`, et un paquet
+installé hors du dépôt, y compris par un lien. Votre configuration ne peut pas définir le champ
+`tool` de ces hooks. `test-on-edit` exécute les tests liés au fichier : c’est son but. Il ne passe
+plus par le script `test` de `package.json` et ne connaît que Jest.
+
+### Scripts
+
+Un hook `script` de `HooksManager` lance avec Node, sans shell, un fichier du projet. Un chemin ou
+un lien qui sort du projet est refusé. La question de confiance affiche ce script comme les commandes.
+
 ## Décisions JSON
 
 Une commande avec code de sortie 0 ou une réponse HTTP réussie peut renvoyer :
@@ -115,6 +203,9 @@ les handlers `prompt`/`agent` n'utilisent pas ce protocole de sortie commande/HT
 - `BeforeScheduledDelivery` : le pont cron refuse la livraison.
 - `PostToolUse`, `PostToolUseFailure`, `SessionStart`, `SessionEnd` et
   `AfterRunComplete` : observation ; l'appelant n'applique pas `allowed`.
+  `buddy autonomous-code` lance ce crochet dans le dépôt du contrat après des
+  éditions autorisées et réussies avec `--apply-edits`. Un refus, un blocage,
+  un retour arrière ou la simple consultation d’un résultat ne le déclenchent pas.
 
 `Stop` est déclaré dans le type de ce manager, sans point d'exécution actuel.
 `UserPromptSubmit` appartient à d'autres systèmes de hooks et n'est pas câblé

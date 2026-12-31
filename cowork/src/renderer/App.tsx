@@ -242,6 +242,8 @@ function App() {
       dispatchChatComposerSubmit({ body: text });
     });
     const offAttach = window.electronAPI?.appshot?.onAttach?.((payload) => {
+      // The active conversation may have changed while the IPC event was in transit.
+      if (payload.sessionId !== useAppStore.getState().activeSessionId) return;
       const base64 = payload.dataUrl.replace(/^data:image\/png;base64,/, '');
       dispatchChatComposerSubmit({
         body: payload.windowName ? `[Appshot: ${payload.windowName}]` : '',

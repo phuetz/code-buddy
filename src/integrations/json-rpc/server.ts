@@ -1,3 +1,5 @@
+import { integrationCommand, integrationSearch } from '../host-command.js';
+import { importedToolRefusal, importedHostRefusal } from '../../security/imported-skill-host.js';
 import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * JSON-RPC Server for code-buddy
@@ -427,12 +429,10 @@ export class JsonRpcServer {
   }
 
   private async handleToolsCall(params: ToolsCallParams): Promise<ToolsCallResult> {
+    const refusal = importedToolRefusal(params.name);
+    if (refusal) return refusal;
     const fs = await import('fs/promises');
     const path = await import('path');
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     try {
       switch (params.name) {
         case 'read_file': {
@@ -462,15 +462,14 @@ export class JsonRpcServer {
         case 'search_files': {
           const pattern = params.arguments.pattern as string;
           const searchPath = (params.arguments.path as string) || '.';
-          const { stdout } = await execAsync(`grep -r -l "${pattern}" "${searchPath}" 2>/dev/null || true`);
-          const files = stdout.trim().split('\n').filter(Boolean);
+          const files = await integrationSearch(pattern, searchPath, true);
           return { success: true, result: files };
         }
 
         case 'execute_command': {
           const command = params.arguments.command as string;
           const cwd = (params.arguments.cwd as string) || this.options.workdir || process.cwd();
-          const { stdout, stderr } = await execAsync(command, { cwd });
+          const { stdout, stderr } = await integrationCommand(command, { cwd });
           return { success: true, result: { stdout, stderr } };
         }
 
@@ -486,6 +485,8 @@ export class JsonRpcServer {
   }
 
   private async handleFcsExecute(params: FcsExecuteParams): Promise<FcsExecuteResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return { ...refusal, output: [], duration: 0 };
     // Lazy load FCS runtime
     if (!fcsRuntime) {
       const { FCSRuntime } = await import('../../scripting/runtime.js');
@@ -595,14 +596,10 @@ export class JsonRpcServer {
   }
 
   private async handleGitStatus(): Promise<{ status: string; branch: string }> {
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     const cwd = this.options.workdir || process.cwd();
 
-    const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
-    const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
+    const { stdout: status } = await integrationCommand(safeGitCommand('git status --porcelain'), { cwd });
+    const { stdout: branch } = await integrationCommand(safeGitCommand('git branch --show-current'), { cwd });
 
     return {
       status: status.trim(),
@@ -611,14 +608,10 @@ export class JsonRpcServer {
   }
 
   private async handleGitDiff(params: { staged?: boolean }): Promise<{ diff: string }> {
-    const { exec } = await import('child_process');
-    const { promisify } = await import('util');
-    const execAsync = promisify(exec);
-
     const cwd = this.options.workdir || process.cwd();
     const cmd = params.staged ? 'git diff --staged' : 'git diff';
 
-    const { stdout } = await execAsync(safeGitCommand(cmd), { cwd });
+    const { stdout } = await integrationCommand(safeGitCommand(cmd), { cwd });
     return { diff: stdout };
   }
 

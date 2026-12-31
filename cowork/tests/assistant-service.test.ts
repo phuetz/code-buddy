@@ -1,6 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantService } from '../src/main/assistant/assistant-service.js';
 
+describe('AssistantService asynchronous failures', () => {
+  const fail = async (): Promise<never> => { throw new Error('unavailable'); };
+  it('reports preview rejection', async () => {
+    const service = new AssistantService(async () => ({ previewVoice: fail }));
+    await expect(service.preview('demo')).resolves.toEqual({ ok: false, error: 'unavailable' });
+  });
+
+  it('reports restart rejection', async () => {
+    const service = new AssistantService(async () => ({ restartAssistantServices: fail }));
+    await expect(service.restart()).resolves.toEqual({ ok: false, error: 'unavailable' });
+  });
+});
+
 describe('AssistantService.playPreview', () => {
   it('returns success only after the core confirms playback', async () => {
     const playVoicePreview = vi.fn(async () => ({

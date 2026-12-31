@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Isolated Plugin Runner
  * Manages Worker Thread lifecycle for isolated plugin execution
@@ -63,6 +64,9 @@ interface WorkerMessage {
   payload?: unknown;
 }
 
+
+// Tool and command names arrive namespaced by the worker: `<pluginId>:<name>`.
+const REGISTERED_NAME = /^[a-zA-Z0-9_-]+(:[a-zA-Z0-9_-]+)?$/;
 /**
  * Validate a message received from the worker
  * Prevents malformed or malicious messages from being processed
@@ -110,7 +114,7 @@ function validateWorkerMessage(message: unknown): message is WorkerMessage {
   if (m.type === 'register-tool' && m.payload) {
     // Validate tool registration payload
     const p = m.payload as Record<string, unknown>;
-    if (typeof p.name !== 'string' || !p.name.match(/^[a-zA-Z0-9_-]+$/)) {
+    if (typeof p.name !== 'string' || !REGISTERED_NAME.test(p.name)) {
       return false;
     }
     if (typeof p.description !== 'string') {
@@ -121,7 +125,7 @@ function validateWorkerMessage(message: unknown): message is WorkerMessage {
   if (m.type === 'register-command' && m.payload) {
     // Validate command registration payload
     const p = m.payload as Record<string, unknown>;
-    if (typeof p.name !== 'string' || !p.name.match(/^[a-zA-Z0-9_-]+$/)) {
+    if (typeof p.name !== 'string' || !REGISTERED_NAME.test(p.name)) {
       return false;
     }
   }
@@ -394,6 +398,7 @@ export class IsolatedPluginRunner extends EventEmitter {
 
     return new Promise((resolve, reject) => {
       try {
+        assertHostLaunch();
         this.worker = new Worker(workerPath, {
           // Worker options for isolation
           // Only pass through env if permission granted, and only safe subset

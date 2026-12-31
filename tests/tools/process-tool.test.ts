@@ -258,6 +258,20 @@ describe('ProcessTool', () => {
       expect(result.error).toContain('Process 1234 is not a managed process');
     });
 
+    it('tracks key state across split chunks, buffer eviction and distinct output streams', async () => {
+      const proc = createMockChildProcess();
+      tool.trackProcess(100, 'fixture', proc);
+      proc.stdout!.emit('data', Buffer.from('-----BE'));
+      proc.stdout!.emit('data', Buffer.from('GIN PRIVATE KEY-----\n' + 'fixture-marker\n'.repeat(1002)));
+      proc.stderr!.emit('data', Buffer.from('public\npassword=fixture-marker\n'));
+      expect((await tool.log(100, { lines: 1 })).output).toBe('[REDACTED:private_key]');
+      expect((await tool.log(100, { stderr: true })).output).toBe('public\npassword=[REDACTED]');
+      proc.stdout!.emit('data', Buffer.from('-----END ' + 'PRIVATE KEY-----\nafter'));
+      proc.stdout!.emit('end');
+      expect((await tool.log(100, { lines: 1 })).output).toBe('after');
+      expect(tool.getManagedProcesses().get(100)!.stdoutLines.join('')).not.toContain('marker');
+    });
+
     it('should return stdout lines by default', async () => {
       const mockProc = createMockChildProcess();
       tool.trackProcess(100, 'node app.js', mockProc);

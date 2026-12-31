@@ -7,6 +7,10 @@
     "actions": ["write", "kill"],
     "groups": ["group:runtime", "group:runtime:process", "group:dangerous"]
   },
+  "js_repl": {
+    "actions": null,
+    "groups": ["group:runtime", "group:runtime:shell", "group:dangerous"]
+  },
   "execute_code": {
     "actions": null,
     "groups": ["group:runtime", "group:runtime:shell", "group:dangerous"]

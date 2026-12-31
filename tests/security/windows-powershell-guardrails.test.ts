@@ -79,7 +79,9 @@ describe('PowerShell and Windows destructive commands', () => {
     expect(
       BLOCKED_PATTERNS.filter((pattern) => pattern.test(command)).map((pattern) => pattern.source),
     ).toEqual([]);
-    expect(validateCommand(command).valid).toBe(true);
+    const result = validateCommand(command);
+    if (command.startsWith('npm ') || (process.platform !== 'win32' && command.startsWith('grep '))) expect(result.valid).toBe(true);
+    else expect(result).toMatchObject({ valid: false, unknown: true });
   });
 
   it.each([

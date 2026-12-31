@@ -1,8 +1,8 @@
+import { cleanPreviewValue, previewPrefix } from './tool-preview.js';
 import { matchGlob } from '../utils/glob-matcher.js';
-import { diagnoseEmptySearch, missingSearchDirectory, searchFilterArgs } from './search-diagnostics.js';
+import { diagnoseEmptySearch, missingSearchDirectory, searchFilterArgs, searchPatterns, searchPreview } from './search-diagnostics.js';
 import { spawn } from "child_process";
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
-import { classifySecretPath, isSecretFileReadAllowedByOperator } from '../security/secret-files.js';
 import { ToolResult } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
 import * as path from "path";
@@ -130,15 +130,17 @@ export class SearchTool {
 
       const results: UnifiedSearchResult[] = [];
       let textTruncated = false;
+      let textError = false;
       let namesCapped = false;
 
       // Search for text content if requested
       if (searchType === "text" || searchType === "both") {
         // Cache the captured matches; paginate at format time without rerunning
         // ripgrep. Incomplete captures remain explicitly flagged on every page.
-        const capture = { truncated: false };
+        const capture = { truncated: false, failed: false };
         const textResults = await this.executeRipgrep(query, { ...options, maxResults: undefined }, capture);
         textTruncated = capture.truncated;
+        textError = capture.failed || (capture.truncated && !textResults.length);
         results.push(
           ...textResults.map((r) => ({
             type: "text" as const,
@@ -183,7 +185,7 @@ export class SearchTool {
         namesCapped,
         namesLimit: outputConfig.fileNameLimit,
       };
-      this.searchCache.set(cacheKey, cached);
+      if (!textError) this.searchCache.set(cacheKey, cached);
 
       const formattedOutput = this.formatUnifiedResults(
         cached,
@@ -194,8 +196,9 @@ export class SearchTool {
       );
 
       return {
-        success: true,
-        output: formattedOutput,
+        success: !textError,
+        ...(textError ? { error: 'Incomplete search. Check file access or narrow the query.' } : {}),
+        output: textError ? 'Incomplete search.\n' + formattedOutput : formattedOutput,
       };
     } catch (error: unknown) {
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -211,7 +214,11 @@ export class SearchTool {
    * This is the reusable primitive for bounded callers such as multi-repo search.
    */
   async searchText(query: string, options: TextSearchOptions = {}): Promise<SearchResult[]> {
-    const results = await this.executeRipgrep(query, options);
+    const capture = { truncated: false, failed: false };
+    const results = await this.executeRipgrep(query, options, capture);
+    // Structured callers have no place to carry a warning alongside the matches.
+    if (capture.failed) throw new Error('Incomplete search. Check file access.');
+    if (capture.truncated) throw new Error('Search exceeded the capture limit. Narrow the search.');
     return options.maxResults === undefined
       ? results
       : results.slice(0, Math.max(0, options.maxResults));
@@ -223,7 +230,7 @@ export class SearchTool {
   private async executeRipgrep(
     query: string,
     options: TextSearchOptions,
-    capture?: { truncated: boolean },
+    capture: { truncated: boolean; failed: boolean },
   ): Promise<SearchResult[]> {
     return new Promise((resolve, reject) => {
       const args = [
@@ -262,17 +269,13 @@ export class SearchTool {
         args.push("--fixed-strings");
       }
 
-      // Add max results limit
-      if (options.maxResults) {
-        args.push("--max-count", options.maxResults.toString());
-      }
-
-      // Add query and search directory
-      args.push('--', pattern, this.currentDirectory);
+      // Anchor globs at the child cwd even when its spelling contains a symlink.
+      const directory = path.resolve(this.currentDirectory);
+      args.push(...searchPatterns(pattern));
 
       // Use bundled ripgrep binary from @vscode/ripgrep
-      const rgBinary = getRipgrepPath().replace(/\.asar([\\/])/, '.asar.unpacked$1');
-      const rg = spawn(rgBinary, args);
+      const rgBinary = path.resolve(getRipgrepPath()).replace(/\.asar([\\/])/, '.asar.unpacked$1');
+      const rg = spawn(rgBinary, args, { cwd: directory });
       let output = "";
       let errorOutput = "";
       let timedOut = false;
@@ -295,11 +298,12 @@ export class SearchTool {
         options.signal?.removeEventListener('abort', onAbort);
       };
 
+      rg.stdout.setEncoding?.('utf8');
       rg.stdout.on("data", (data) => {
         const chunk = data.toString();
         const remaining = Math.max(0, 5_000_000 - output.length);
         output += chunk.slice(0, remaining);
-        if (chunk.length > remaining && capture) capture.truncated = true;
+        if (chunk.length > remaining) capture.truncated = true;
       });
 
       rg.stderr.on("data", (data) => {
@@ -314,13 +318,14 @@ export class SearchTool {
           reject(new Error(`Search timed out after ${SEARCH_TIMEOUT / 1000} seconds`));
         } else if (code === 0 || code === 1) {
           // 0 = found, 1 = not found
-          const results = this.parseRipgrepOutput(output);
+          const results = this.parseRipgrepOutput(output, directory, options);
           resolve(results);
         } else if (code === 2) {
           // 2 = an error occurred (e.g. an unreadable file) but ripgrep still
           // reports every match it found: keep them instead of losing them all.
-          const results = this.parseRipgrepOutput(output);
+          const results = this.parseRipgrepOutput(output, directory, options);
           if (results.length > 0) {
+            capture.failed = true;
             logger.warn(`Ripgrep reported errors, returning partial results: ${errorOutput.trim()}`);
             resolve(results);
           } else {
@@ -341,7 +346,8 @@ export class SearchTool {
   /**
    * Parse ripgrep JSON output into SearchResult objects
    */
-  private parseRipgrepOutput(output: string): SearchResult[] {
+  private parseRipgrepOutput(output: string, directory: string, options: TextSearchOptions): SearchResult[] {
+    const preview = searchPreview(directory);
     const results: SearchResult[] = [];
     const lines = output
       .trim()
@@ -351,23 +357,18 @@ export class SearchTool {
     for (const line of lines) {
       try {
         const parsed = JSON.parse(line);
+        if (parsed.type === 'end') preview.end(parsed.data.path.text);
         if (parsed.type === "match") {
           const data = parsed.data;
-          // Second barrier: drop any match inside a credential file (covers
-          // names only a credential root makes secret, and symlinked files).
-          if (
-            !isSecretFileReadAllowedByOperator() &&
-            classifySecretPath(String(data.path.text), this.currentDirectory).secret
-          ) {
-            continue;
-          }
-          results.push({
-            file: data.path.text,
+          const hit = {
+            file: path.resolve(directory, data.path.text),
             line: data.line_number,
             column: data.submatches[0]?.start || 0,
-            text: data.lines.text.trim(),
+            text: data.lines.text ?? Buffer.from(data.lines.bytes, 'base64').toString('utf8'),
             match: data.submatches[0]?.match?.text || "",
-          });
+          };
+          if (preview.accept(hit)) results.push(hit);
+          if (options.maxResults && results.length >= options.maxResults) break;
         }
       } catch (_e) {
         // Skip invalid JSON lines
@@ -519,7 +520,7 @@ export class SearchTool {
     }
 
     // Text matches first (file:line: excerpt), then name-only matches. Paths
-    // are compared in absolute form: ripgrep reports absolute paths, the name
+    // are compared in absolute form: text results use absolute paths, the name
     // walk reports relative ones.
     const absolute = (file: string) => path.resolve(this.currentDirectory, file);
     const textResults = results.filter((r) => r.type === "text");
@@ -582,8 +583,8 @@ export class SearchTool {
   }
 
   private excerpt(text: string, max: number): string {
-    const flat = text.replace(/\s+/g, " ").trim();
-    return flat.length > max ? `${flat.slice(0, max)}…` : flat;
+    const flat = cleanPreviewValue(text).replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${previewPrefix(flat, max)}…` : flat;
   }
 
   private displayPath(file: string): string {
@@ -835,7 +836,8 @@ export class SearchTool {
     for (const [file, fileRefs] of byFile) {
       output += `${file}:\n`;
       for (const ref of fileRefs.slice(0, 5)) {
-        output += `  L${ref.line}: ${ref.text.substring(0, 80)}${ref.text.length > 80 ? '...' : ''}\n`;
+        const safe = cleanPreviewValue(ref.text);
+        output += `  L${ref.line}: ${previewPrefix(safe, 80)}${safe.length > 80 ? '...' : ''}\n`;
       }
       if (fileRefs.length > 5) {
         output += `  ... +${fileRefs.length - 5} more in this file\n`;

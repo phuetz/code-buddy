@@ -355,6 +355,7 @@ describe('Pack Contents Policy - Intégration réelle npm pack & .npmignore', ()
     const packedFiles: string[] = packData[0].files.map((f: { path: string }) => f.path);
     expect(packedFiles.length).toBeGreaterThan(0);
     expect(packedFiles).toContain('CHANGELOG.md');
+    expect(packedFiles).toContain('fix-pty-helper.cjs');
     expect(packedFiles).toContain('LICENSE');
     expect(packedFiles).toContain('NOTICE');
     expect(packedFiles).toContain('THIRD_PARTY_NOTICES.md');

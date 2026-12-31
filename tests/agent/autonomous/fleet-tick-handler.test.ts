@@ -15,6 +15,7 @@
  *   - JSON parser robustness
  */
 
+import { getTurnOrigin } from '../../../src/security/turn-origin.js';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import * as fs from 'fs/promises';
 import {
@@ -392,9 +393,13 @@ describe('runFleetTick — outcomes', () => {
       repoPath: '/fake',
       host: 'test/grok-cli',
       gitRun: gitRunFromMock(git),
-      agentRun,
+      agentRun: async () => {
+        expect(getTurnOrigin()).toBe('scheduled');
+        return agentRun();
+      },
     });
 
+    expect(getTurnOrigin()).toBeUndefined();
     expect(result.kind).toBe('completed');
     if (result.kind === 'completed') {
       expect(result.taskId).toBe('task-happy');

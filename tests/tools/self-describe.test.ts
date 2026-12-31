@@ -485,4 +485,25 @@ describe('SelfDescribeTool', () => {
     expect(result.output).toContain('Auto-inspection technique');
     expect(result.output).toContain('ne constitue pas une conscience subjective');
   });
+
+  it.each([
+    ['read', 'revue statique correctif static review mutation'],
+    ['search', 'static review mutation checker validation'],
+  ])('answers a %s call carrying a question from the feature inventory', async (operation, query) => {
+    const result = await new SelfDescribeTool().execute({ operation, query });
+    expect(result.success, result.error).toBe(true);
+    const output = JSON.parse(result.output!) as { features: string; guidance: string };
+    expect(output.features).toContain('CODEBUDDY_DIFF_REVIEW=static');
+    expect(output.guidance).toContain('does not prove');
+  });
+
+  it('returns source matches alone when the literal text exists, and no unrelated feature otherwise', async () => {
+    const tool = new SelfDescribeTool();
+    const found = await tool.execute({ operation: 'search', path: 'src/tools', query: 'export function inspectCoreCode' });
+    expect(JSON.parse(found.output!)).not.toHaveProperty('features');
+    const none = await tool.execute({ operation: 'search', path: 'src/tools', query: 'zzz' + 'qqq introuvable' });
+    expect(JSON.parse(none.output!)).not.toHaveProperty('features');
+    // Without a query, a read of a directory remains an explicit error.
+    expect((await tool.execute({ operation: 'read' })).success).toBe(false);
+  });
 });

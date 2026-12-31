@@ -1,5 +1,5 @@
 import { writeSync } from 'node:fs';
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useInput, useStdin, useStdout } from 'ink';
 import type { Key } from './use-enhanced-input.js';
 import { BracketedPaste } from './bracketed-paste.js';
@@ -44,7 +44,9 @@ export function useTerminalInput(handler: (text: string, key: Key) => void, isAc
     try { emitter?.emit('input', chunk); }
     finally { replaying.current = false; }
   }
-  useInput((text, key) => {
+  // Ink subscribes in a passive effect. Keep its listener installed while
+  // switching the editor/menu routing as soon as the render commits.
+  const read: Parameters<typeof useInput>[0] = (text, key) => {
     const chunk = raw.current;
     if (!enabled || !emitter || replaying.current) {
       handler(text, enabled ? { ...key, sequence: chunk } : key);
@@ -59,5 +61,9 @@ export function useTerminalInput(handler: (text: string, key: Key) => void, isAc
     }
     // A standalone Escape is indistinguishable from the start of an ANSI frame.
     if (parser.current.waitingForStart) timer.current = setTimeout(() => replay(parser.current.takePrefix()), 60);
-  }, { isActive });
+  };
+  const latest = useRef(read);
+  useLayoutEffect(() => { latest.current = read; });
+  const listener = useCallback<Parameters<typeof useInput>[0]>((text, key) => latest.current(text, key), []);
+  useInput(listener, { isActive });
 }

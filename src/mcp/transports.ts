@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { guardStdioStart } from './guard-stdio-start.js';
 import { checkRequestAddress, isLoopbackHostOrAddress } from '../providers/model-egress.js';
 import { Transport, TransportSendOptions } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { SSEClientTransport as SDKSSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -42,6 +44,7 @@ export class StdioTransport implements MCPTransport {
   }
 
   async connect(): Promise<Transport> {
+    assertHostLaunch();
     // Create transport with environment variables to suppress verbose output
     const env = { 
       ...(this.config.inheritEnv === false ? getDefaultEnvironment() : process.env),
@@ -77,7 +80,7 @@ export class StdioTransport implements MCPTransport {
       }
     }
 
-    return this.transport;
+    return guardStdioStart(this.transport);
   }
 
   async disconnect(): Promise<void> {

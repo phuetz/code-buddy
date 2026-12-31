@@ -16,7 +16,25 @@ import {
   type AgenticCodingTaskContract,
   type AgenticCodingWorkflowBuilderProposal,
 } from './agentic-coding-contract.js';
-import { runVerificationAndSelfCorrectionLoop } from './verification-loop.js';
+import {
+  applyNewProposal,
+  editedRepositories,
+  hasPendingProposal,
+  preservedEditReport,
+  ProposalRollbackError,
+  restoreAppliedProposal,
+  resumeProposal,
+  runVerificationAndSelfCorrectionLoop,
+  type RollbackBaseline,
+} from './verification-loop.js';
+import {
+  countWrittenEdits,
+  findUnappliedEdits,
+  fingerprintProposal,
+  readEditTargets,
+  ScopedEditsError,
+  type EditFingerprints,
+} from './edit-fingerprints.js';
 import { buildHermesAgentProfile } from '../hermes-agent-profile.js';
 import { HERMES_HOOK_STAGE_DEFINITIONS } from '../../hooks/hermes-lifecycle-hooks.js';
 import { shouldDecompose, decomposeTask } from './task-decomposer.js';
@@ -24,6 +42,7 @@ import { saveCheckpoint, loadCheckpoint, type AgenticCodingCheckpoint } from './
 import {
   normalizeGitPath,
   isPathAllowedByContract,
+  isSameDirectory,
   resolveRepoPath,
 } from './agentic-coding-paths.js';
 import { renderCodexAutonomyDirective } from './codex-autonomy-directive.js';
@@ -72,14 +91,32 @@ const TRANSIENT_CODEBUDDY_PATHS = new Set([
 ]);
 
 async function getOriginalBranch(repoPath: string): Promise<string> {
-  const { stdout } = await execAsync(safeGitCommand('git rev-parse --abbrev-ref HEAD'), { cwd: repoPath });
-  return stdout.trim();
+  // The full name: a short one is ambiguous when a tag has the same name.
+  const { stdout } = await execAsync(safeGitCommand('git rev-parse HEAD --symbolic-full-name HEAD'), { cwd: repoPath });
+  const [commit = '', branch = ''] = stdout.trim().split(/\r?\n/);
+  // Detached: the name HEAD would follow the sandbox branch, the commit does not move.
+  return branch.startsWith('refs/heads/') ? branch.slice('refs/heads/'.length) : commit;
 }
 
-async function getGitDiff(repoPath: string, baseBranch?: string): Promise<string> {
+/** Goes back to the original branch, or fails: a folder or a tag may have the same name. */
+async function returnToOriginalBranch(repoPath: string, originalBranch: string): Promise<void> {
+  await execFileAsync('git', withGitSafety(['checkout', '-f', '--no-guess', originalBranch, '--'], repoPath), { cwd: repoPath });
+  if (await getOriginalBranch(repoPath) !== originalBranch) throw new Error(`the original branch ${originalBranch} no longer exists`);
+}
+
+/** A sandbox left by an earlier run may hold the only copy of its result: take another name. */
+async function pickSandboxBranch(repoPath: string, runId: string): Promise<string> {
+  const { stdout } = await execFileAsync('git', withGitSafety(['for-each-ref', '--format=%(refname)', 'refs/heads'], repoPath), { cwd: repoPath });
+  const taken = new Set(stdout.split(/\r?\n/));
+  const name = `tmp-self-improve-${runId}`;
+  let free = name;
+  for (let i = 2; taken.has(`refs/heads/${free}`); i++) free = `${name}-${i}`;
+  return free;
+}
+
+async function getGitDiff(repoPath: string): Promise<string> {
   try {
-    const cmd = baseBranch ? `git diff ${baseBranch}` : 'git diff HEAD';
-    const { stdout } = await execAsync(cmd, { cwd: repoPath });
+    const { stdout } = await execFileAsync('git', withGitSafety(['diff', 'HEAD'], repoPath), { cwd: repoPath });
     return stdout;
   } catch {
     return '';
@@ -87,18 +124,19 @@ async function getGitDiff(repoPath: string, baseBranch?: string): Promise<string
 }
 
 async function stashWorkingTree(repoPath: string, runId: string): Promise<string | undefined> {
-  const { stdout } = await execFileAsync(
-    'git',
-    withGitSafety(['stash', 'push', '--include-untracked', '--message', `codebuddy-self-improve-${runId}`], repoPath),
-    { cwd: repoPath },
-  );
-  if (stdout.toLowerCase().includes('no local changes to save')) return undefined;
-  const { stdout: stashOid } = await execFileAsync(
-    'git',
-    withGitSafety(['rev-parse', '--verify', 'refs/stash'], repoPath),
-    { cwd: repoPath },
-  );
-  return stashOid.trim() || undefined;
+  // Git's "nothing to save" diagnostic is localized. An unchanged stash
+  // must never become this run's work to apply and drop.
+  const latest = async () => (await execFileAsync(
+    'git', withGitSafety(['stash', 'list', '-1', '--format=%H%x09%s'], repoPath), { cwd: repoPath },
+  )).stdout.trim();
+  const before = await latest();
+  const name = `codebuddy-self-improve-${runId}`;
+  await execFileAsync('git', withGitSafety(['stash', 'push', '--include-untracked', '--message', name], repoPath), { cwd: repoPath });
+  const after = await latest();
+  if (!after || after === before) return undefined;
+  const [oid, subject] = after.split('\t');
+  if (!subject?.endsWith(': ' + name)) throw new Error('Stash changed during setup. Inspect git stash list.');
+  return oid;
 }
 
 async function restoreStashedWorkingTree(repoPath: string, stashOid: string): Promise<void> {
@@ -120,6 +158,7 @@ export type AgenticCodingRunStatus =
   | 'verification_failed';
 
 export interface AgenticCodingRunOptions {
+  [editedRepositories]?: Set<string>;
   applyEdits?: boolean;
   approvalDecisionFile?: string;
   editProposalFile?: string;
@@ -133,6 +172,7 @@ export interface AgenticCodingRunOptions {
   workflowBuilderProposalFile?: string;
   runId?: string;
   resume?: string;
+  resumeStoryId?: string;
   skipDecomposition?: boolean;
   contract?: AgenticCodingTaskContract;
   maxCostUsd?: number;
@@ -141,6 +181,8 @@ export interface AgenticCodingRunOptions {
   recursiveDepth?: number;
   recursiveMaxDepth?: number;
   recursiveParentRunId?: string;
+  /** Checks written by the operator, word for word. Default: those of the task contract. */
+  operatorVerification?: string[];
 }
 
 export interface AgenticCodingRulesFile {
@@ -1824,6 +1866,8 @@ export interface AgenticCodingProposalLoopArtifactBundle {
 }
 
 export interface AgenticCodingRunReport {
+  rollback?: 'restored' | 'failed';
+  interruptedBranch?: string;
   approval: AgenticCodingApprovalReport;
   approvalDecision?: AgenticCodingApprovalDecisionReport;
   autoExecutable: boolean;
@@ -1978,7 +2022,13 @@ function startAgenticCodingObservability(
   const runId = ownsRun
     ? store.startRun(contract?.task ?? `Agentic coding cell${taskFile ? `: ${taskFile}` : ''}`, {
       channel: 'autonomous-code',
+      cwd: contract?.repo,
       sessionId: options.runId,
+      // Only the contract may change the repository. A learning file there would also
+      // count as a change outside allowedPaths and block every later run.
+      projectLearning: false,
+      // A hook of the project runs any command: like an edit, it needs this call's permission.
+      ...(options.applyEdits === true ? {} : { projectHooks: false }),
       tags: ['autonomous-code', 'agentic-coding'],
     })
     : activeRunId;
@@ -2017,12 +2067,16 @@ function startAgenticCodingObservability(
         },
       });
       if (ownsRun) {
+        // Reports can replay earlier successes. Only the writer can attest to an edit now.
+        const hookRepo = options.applyEdits === true && contract && options[editedRepositories]?.has(contract.repo)
+          && !report.rollback && (report.status === 'edited' || report.status === 'verified')
+          && report.editResults.some(result => result.status === 'applied') ? contract.repo : undefined;
         store.endRun(runId, reportWithRecursiveImprovement.status === 'verified'
           || reportWithRecursiveImprovement.status === 'edited'
           || reportWithRecursiveImprovement.status === 'previewed'
           || reportWithRecursiveImprovement.status === 'ready'
           ? 'completed'
-          : 'failed');
+          : 'failed', undefined, undefined, hookRepo);
         // The cell owns this store: release its SQLite artifact index and event
         // streams now. A leaked handle keeps `runs/artifact-index.sqlite` locked
         // on Windows (EBUSY on cleanup) and leaks a descriptor everywhere else.
@@ -4301,7 +4355,7 @@ export function deriveAgenticCodingProposalLoopArtifacts(
   };
 }
 
-function deriveAgenticCodingProposalLoopArtifactBundlePaths(
+export function deriveAgenticCodingProposalLoopArtifactBundlePaths(
   proposalLoopArtifactsDir: string,
 ): AgenticCodingProposalLoopArtifactBundlePaths {
   const baseDir = path.resolve(proposalLoopArtifactsDir);
@@ -5137,8 +5191,10 @@ export function aggregateReports(
   reports: AgenticCodingRunReport[],
   originalContract: AgenticCodingTaskContract,
   options: AgenticCodingRunOptions,
-  status: AgenticCodingRunStatus
+  status: AgenticCodingRunStatus,
+  requestedPreviews?: AgenticCodingEditPreview[],
 ): AgenticCodingRunReport {
+  const editPreviewRequested = requestedPreviews !== undefined;
   const mergedContract: AgenticCodingTaskContract = {
     ...originalContract,
     edits: [],
@@ -5147,7 +5203,7 @@ export function aggregateReports(
   const blockedReasons: string[] = [];
   const validationErrors: string[] = [];
   const dirtyFilesMap = new Map<string, AgenticCodingDirtyFile>();
-  const editPreviews: AgenticCodingEditPreview[] = [];
+  const editPreviews: AgenticCodingEditPreview[] = [...requestedPreviews ?? []];
   const editResults: AgenticCodingEditResult[] = [];
   const verification: AgenticCodingVerificationResult[] = [];
   const rulesFilesMap = new Map<string, AgenticCodingRulesFile>();
@@ -5165,7 +5221,7 @@ export function aggregateReports(
     for (const r of report.rulesFiles) {
       rulesFilesMap.set(r.path, r);
     }
-    editPreviews.push(...report.editPreviews);
+    if (!requestedPreviews) editPreviews.push(...report.editPreviews);
     editResults.push(...report.editResults);
     verification.push(...report.verification);
     if (report.gitStatus) {
@@ -5186,7 +5242,7 @@ export function aggregateReports(
     dirtyFiles: Array.from(dirtyFilesMap.values()),
     editProposal: undefined,
     editPreviewRequired: false,
-    editPreviewRequested: false,
+    editPreviewRequested,
     editPreviews,
     editRequested: Boolean(options.applyEdits),
     editResults,
@@ -5211,7 +5267,7 @@ export function aggregateReports(
     contract: mergedContract,
     dirtyFiles: Array.from(dirtyFilesMap.values()),
     editPreviewRequired: false,
-    editPreviewRequested: false,
+    editPreviewRequested,
     editPreviews,
     editRequested: Boolean(options.applyEdits),
     editResults,
@@ -5249,7 +5305,19 @@ export function deriveAggregateRunStatus(statuses: readonly AgenticCodingRunStat
   return 'ready';
 }
 
-export function buildFinalReport(checkpoint: AgenticCodingCheckpoint): AgenticCodingRunReport {
+/** Edits already on disk: nothing is left to show, but the preview still lists them. */
+function previewWrittenEdits(edits: AgenticCodingTaskContract['edits'], reason: string): AgenticCodingEditPreview[] {
+  return edits.map(edit => ({
+    path: edit.path, status: 'previewed' as const, before: '', after: '', occurrences: edit.expectedOccurrences, reason,
+  }));
+}
+
+export function buildFinalReport(
+  checkpoint: AgenticCodingCheckpoint,
+  requestedPreviews?: AgenticCodingEditPreview[],
+): AgenticCodingRunReport {
+  const editPreviewRequested = requestedPreviews !== undefined;
+  const editPreviews = requestedPreviews ?? [];
   const contract = checkpoint.contract;
   const options = checkpoint.options;
   const isBlockedCheckpoint = checkpoint.step === 'blocked';
@@ -5265,6 +5333,7 @@ export function buildFinalReport(checkpoint: AgenticCodingCheckpoint): AgenticCo
       contract,
       options,
       isBlockedCheckpoint ? 'blocked' : deriveAggregateRunStatus(checkpoint.reports.map((report) => report.status)),
+      requestedPreviews,
     );
   }
 
@@ -5280,8 +5349,8 @@ export function buildFinalReport(checkpoint: AgenticCodingCheckpoint): AgenticCo
     dirtyFiles: [],
     editProposal: undefined,
     editPreviewRequired: false,
-    editPreviewRequested: false,
-    editPreviews: [],
+    editPreviewRequested,
+    editPreviews,
     editRequested: Boolean(options.applyEdits),
     editResults,
     rulesFiles: [],
@@ -5296,7 +5365,7 @@ export function buildFinalReport(checkpoint: AgenticCodingCheckpoint): AgenticCo
       blockedReasons,
       contract,
       editPreviewRequired: false,
-      editPreviews: [],
+      editPreviews,
       editResults,
       validationErrors: [],
     }),
@@ -5305,8 +5374,8 @@ export function buildFinalReport(checkpoint: AgenticCodingCheckpoint): AgenticCo
     contract,
     dirtyFiles: [],
     editPreviewRequired: false,
-    editPreviewRequested: false,
-    editPreviews: [],
+    editPreviewRequested,
+    editPreviews,
     editRequested: Boolean(options.applyEdits),
     editResults,
     fleet: buildAgenticCodingFleetCollaborationPlan({
@@ -5336,11 +5405,21 @@ export async function runDecomposedSubtasks(
   options: AgenticCodingRunOptions,
   subtasks: AgenticCodingTaskContract[],
   startIndex = 0,
-  existingReports: AgenticCodingRunReport[] = []
+  existingReports: AgenticCodingRunReport[] = [],
+  resumed?: AgenticCodingCheckpoint,
 ): Promise<AgenticCodingRunReport> {
-  const reports = [...existingReports];
+  // Advancing even an empty subtask would replace the checkpoint.
+  if (options.applyEdits !== true) {
+    return buildFinalReport({
+      runId: options.runId ?? '', contract, options, step: 'blocked', timestamp: new Date().toISOString(),
+      blockedReasons: ['Continuing subtasks requires --apply-edits.'],
+    });
+  }
+  // On resume, the subtask at startIndex reports again.
+  const reports = existingReports.slice(0, startIndex);
   const runId = options.runId ?? `run-${Date.now()}`;
-  const checkpointOptions = { ...options, resume: undefined };
+  // The checks of a subtask come from the model: only those of the whole task may run.
+  const checkpointOptions = { ...options, resume: undefined, operatorVerification: options.operatorVerification ?? contract.verification };
   const updatedOptions = {
     ...checkpointOptions,
     recordObservability: false,
@@ -5348,8 +5427,46 @@ export async function runDecomposedSubtasks(
     skipDecomposition: true,
   };
 
+  const startedAt = Date.now();
+  // Last known content of every file written by the finished subtasks.
+  const proposalHashes: EditFingerprints = { ...resumed?.proposalHashes };
+  const writtenEdits = () => reports.flatMap(report => report.contract?.edits ?? []);
+  const block = async (reason: string): Promise<AgenticCodingRunReport> => {
+    const aggregated = aggregateReports(reports, contract, options, 'blocked');
+    const blockedReasons = [...aggregated.blockedReasons, reason];
+    await saveCheckpoint({
+      runId,
+      options: checkpointOptions,
+      contract: aggregated.contract ?? contract,
+      step: 'blocked',
+      blockedReasons,
+      verification: aggregated.verification,
+      timestamp: new Date().toISOString(),
+    });
+    return { ...aggregated, autoExecutable: false, blockedReasons };
+  };
+
+  if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex >= subtasks.length
+    || reports.length !== startIndex || reports.some(report => !report.contract)) {
+    return block('Incomplete subtask history: cannot prove the preceding steps.');
+  }
   for (let i = startIndex; i < subtasks.length; i++) {
     const subtask = subtasks[i];
+    const interrupted = i === startIndex && resumed?.subtaskRunId ? await loadCheckpoint(resumed.subtaskRunId) : null;
+    const subtaskRunId = interrupted?.runId ?? `${runId}-subtask-${i + 1}-${startedAt}`;
+    if (resumed && i === startIndex) {
+      // The interrupted subtask proves its own files; the others must not have moved.
+      const previous = { ...contract, edits: writtenEdits() };
+      const targets = await readEditTargets(previous).catch(() => undefined);
+      if (!targets) return block('Cannot read the files of a finished subtask.');
+      const edits = previous.edits.filter(edit => {
+        const key = targets.get(edit.path)!.key;
+        const next = interrupted?.proposalHashes?.[key];
+        return !next || !proposalHashes[key] || next[0] !== proposalHashes[key]!.at(-1);
+      });
+      const unapplied = await findUnappliedEdits({ ...contract, edits }, proposalHashes);
+      if (unapplied) return block(`${unapplied}; the files of a finished subtask changed`);
+    }
     await saveCheckpoint({
       runId,
       options: checkpointOptions,
@@ -5357,6 +5474,8 @@ export async function runDecomposedSubtasks(
       step: 'decomposed',
       subtasks,
       currentSubtaskIndex: i,
+      subtaskRunId,
+      proposalHashes,
       reports,
       timestamp: new Date().toISOString(),
     });
@@ -5364,6 +5483,8 @@ export async function runDecomposedSubtasks(
     const subReport = await runAgenticCodingCell({
       ...updatedOptions,
       contract: subtask,
+      runId: subtaskRunId,
+      ...(interrupted ? { resume: subtaskRunId } : {}),
     });
 
     reports.push(subReport);
@@ -5377,24 +5498,35 @@ export async function runDecomposedSubtasks(
         step: 'decomposed',
         subtasks,
         currentSubtaskIndex: i,
+        subtaskRunId,
+        proposalHashes,
         reports,
         timestamp: new Date().toISOString(),
       });
       return aggregated;
     }
+    const child = await loadCheckpoint(subtaskRunId);
+    for (const [key, states] of Object.entries(child?.proposalHashes ?? {})) {
+      const prior = Object.hasOwn(proposalHashes, key) ? proposalHashes[key] : undefined;
+      if (prior && prior.at(-1) !== states[0]) return block('Discontinuous subtask edit history.');
+      proposalHashes[key] = prior ? [...prior, ...states.slice(1)] : states;
+    }
   }
 
-  const finalReport = aggregateReports(
-    reports,
-    contract,
-    options,
-    deriveAggregateRunStatus(reports.map((report) => report.status)),
-  );
+  const status = deriveAggregateRunStatus(reports.map((report) => report.status));
+  if (status === 'verified' || status === 'edited') {
+    const unapplied = await findUnappliedEdits({ ...contract, edits: writtenEdits() }, proposalHashes);
+    if (unapplied) return block(`${unapplied}; a later subtask or change replaced it`);
+  }
+  const finalReport = aggregateReports(reports, contract, options, status);
   await saveCheckpoint({
     runId,
     options: checkpointOptions,
     contract: finalReport.contract ?? contract,
     step: 'verified',
+    // Without them, a run that was only edited or ready would be reread as verified.
+    reports,
+    proposalHashes,
     timestamp: new Date().toISOString(),
     verification: finalReport.verification,
   });
@@ -5403,29 +5535,76 @@ export async function runDecomposedSubtasks(
 }
 
 export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Promise<AgenticCodingRunReport> {
+  // Start fresh at every observable entry. Only internal subtasks inherit the set.
+  if (options.applyEdits === true && options.recordObservability !== false) {
+    options = { ...options, [editedRepositories]: new Set<string>() };
+  }
   let checkpointToResume: AgenticCodingCheckpoint | null = null;
   const initialTaskFile = options.taskFile ? path.resolve(options.taskFile) : '';
-  if (options.resume) {
-    checkpointToResume = await loadCheckpoint(options.resume);
+  // A resume writes only when this call says so, whatever the checkpoint allowed.
+  const resumedRunId = options.resume;
+  let mismatchedRunId = false;
+  if (resumedRunId) {
+    options = { ...options, applyEdits: options.applyEdits === true };
+    // Asking only for a preview runs no command either.
+    if (options.previewEdits && !options.applyEdits) options.runVerification ??= false;
+    checkpointToResume = await loadCheckpoint(resumedRunId);
+    if (checkpointToResume && checkpointToResume.runId !== resumedRunId) {
+      mismatchedRunId = true;
+      checkpointToResume = null;
+    }
     if (checkpointToResume) {
-      if (checkpointToResume.step === 'verified' || checkpointToResume.step === 'blocked') {
-        const observability = startAgenticCodingObservability(
-          options,
-          initialTaskFile,
-          checkpointToResume.contract,
-        );
+      const { step, options: saved } = checkpointToResume;
+      const finished = step === 'verified' || step === 'blocked';
+      const unfinished = !finished && !options.applyEdits && (
+        // Continuing subtasks replaces the checkpoint, even without writing files.
+        step === 'decomposed'
+        // The verification loop refuses pending edits itself, with the state of the files.
+        || (hasPendingProposal(checkpointToResume) && saved.applyEdits && !options.previewEdits && !options.runVerification)
+      );
+      // The saved commands can write too: only this call can ask for them.
+      const unrequestedChecks = !finished && !options.applyEdits && !options.previewEdits
+        && Boolean(saved.runVerification) && options.runVerification === undefined;
+      if (finished || unfinished || unrequestedChecks) {
+        const observability = startAgenticCodingObservability(options, initialTaskFile, checkpointToResume.contract);
         observability.stepStart('resume-checkpoint', { checkpointStep: checkpointToResume.step });
-        const report = buildFinalReport(checkpointToResume);
+        // A past success is announced again only if its edits are still there.
+        const unapplied = checkpointToResume.step === 'verified'
+          ? await findUnappliedEdits(checkpointToResume.contract, checkpointToResume.proposalHashes)
+          : undefined;
+        const reason = unfinished
+          ? `The ${step === 'decomposed' ? 'decomposed ' : ''}run is unfinished. To continue it, resume with --apply-edits.`
+          : unrequestedChecks
+            ? 'The saved verification commands did not run. Resume with --run-verification to run them, or with --apply-edits to continue the run.'
+            : unapplied && `${unapplied}; the files changed since the verification`;
+        // The report describes this call, not the permission given to an earlier one.
+        // Replaying a terminal report never schedules the checks saved with it.
+        const runVerification = options.runVerification === true;
+        const current = { ...checkpointToResume, options: { ...saved, applyEdits: options.applyEdits, runVerification } };
+        const report = buildFinalReport(
+          reason ? { ...current, step: 'blocked', reports: undefined, blockedReasons: [reason] } : current,
+          options.previewEdits
+            ? previewWrittenEdits(!reason && step === 'verified' ? current.contract.edits : [], 'already written and confirmed')
+            : undefined,
+        );
         observability.stepEnd('resume-checkpoint', { status: report.status });
         return observability.end(report);
       }
+      // An option passed as undefined was not chosen: it must not erase a saved guard.
       options = {
-        ...checkpointToResume.options,
-        ...options,
+        ...saved,
+        runId: resumedRunId,
+        ...Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)),
+        // Object.entries skips symbols, including the writer shared with this call's subtasks.
+        [editedRepositories]: options[editedRepositories],
       };
     }
   }
 
+  // Absolute, so that a resume finds and recognizes the file whatever the way it is written.
+  for (const key of ['editProposalFile', 'approvalDecisionFile', 'workflowBuilderProposalFile'] as const) {
+    if (options[key]) options = { ...options, [key]: path.resolve(options[key]) };
+  }
   const taskFile = options.taskFile ? path.resolve(options.taskFile) : '';
   const generatedAt = options.generatedAt ?? new Date().toISOString();
   const approvalDecisionRequired = Boolean(options.requireApproval && options.applyEdits);
@@ -5440,22 +5619,34 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
   let editProposal: AgenticCodingEditProposalReport | undefined;
   let workflowBuilderProposal: AgenticCodingWorkflowBuilderProposalReport | undefined;
 
-  if (options.contract) {
-    contract = options.contract;
-  } else if (checkpointToResume) {
-    contract = checkpointToResume.contract;
-    if (checkpointToResume.step === 'decomposed' && checkpointToResume.subtasks && checkpointToResume.subtasks.length > 0) {
+  // The checkpoint knows the current edits; saved options only hold the initial contract.
+  if (options.resume && !checkpointToResume) {
+    validationErrors.push(mismatchedRunId
+      ? 'The checkpoint runId does not match the requested run.'
+      : 'The requested checkpoint is missing or unreadable. Cannot resume from the task alone.');
+  } else if (checkpointToResume || options.contract) {
+    const validation = validateAgenticCodingTaskContract(checkpointToResume?.contract ?? options.contract);
+    if (validation.success) {
+      contract = validation.contract;
+      if (checkpointToResume) checkpointToResume.contract = { ...contract };
+    } else validationErrors.push(...validation.errors);
+
+    if (contract && checkpointToResume?.step === 'decomposed' && await isSameDirectory(contract.repo, process.cwd())) {
+      // Each subtask would hide the edits of the previous one in its own sandbox.
+      blockedReasons.push('a self-improvement split into subtasks cannot be resumed; start a new run');
+    } else if (contract && checkpointToResume?.step === 'decomposed' && checkpointToResume.subtasks?.length) {
       const observability = startAgenticCodingObservability(options, taskFile, contract);
       observability.stepStart('resume-decomposed-checkpoint', {
         currentSubtaskIndex: checkpointToResume.currentSubtaskIndex ?? 0,
         subtaskCount: checkpointToResume.subtasks.length,
       });
       const report = await runDecomposedSubtasks(
-        checkpointToResume.contract,
+        contract,
         options,
         checkpointToResume.subtasks,
         checkpointToResume.currentSubtaskIndex ?? 0,
-        checkpointToResume.reports ?? []
+        checkpointToResume.reports ?? [],
+        checkpointToResume
       );
       observability.stepEnd('resume-decomposed-checkpoint', { status: report.status });
       return observability.end(report);
@@ -5483,7 +5674,13 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
     validationErrorCount: validationErrors.length,
   });
 
-  if (contract && options.editProposalFile) {
+  // A checkpoint with edits already contains the proposal it was started with.
+  const resumedEdits = Boolean(checkpointToResume?.contract.edits.length);
+  const savedProposalFile = checkpointToResume?.options.editProposalFile;
+  if (resumedEdits && options.editProposalFile
+    && options.editProposalFile !== (savedProposalFile && path.resolve(savedProposalFile))) {
+    blockedReasons.push('a new edit proposal cannot be added to a resumed run that already has edits; start a new run');
+  } else if (contract && options.editProposalFile && !resumedEdits) {
     observability.stepStart('edit-proposal-load', { file: path.resolve(options.editProposalFile) });
     const proposalFile = path.resolve(options.editProposalFile);
     try {
@@ -5492,6 +5689,9 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
       if (validation.success) {
         contract = mergeEditProposal(contract, validation.proposal);
         editProposal = summarizeEditProposal(validation.proposal, proposalFile);
+        if (checkpointToResume && contract.edits.length && !options.applyEdits && !options.previewEdits && !options.runVerification) {
+          blockedReasons.push('The external proposal is pending. Resume with --preview-edits or --apply-edits.');
+        }
       } else {
         validationErrors.push(...validation.errors.map((error) => `editProposalFile: ${error}`));
       }
@@ -5546,7 +5746,7 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
     });
   }
 
-  const isSelfImprovement = contract && path.resolve(contract.repo) === path.resolve(process.cwd());
+  const isSelfImprovement = contract && await isSameDirectory(contract.repo, process.cwd());
   if (isSelfImprovement && contract) {
     process.env.CODEBUDDY_SELF_IMPROVEMENT = 'true';
     contract.riskLevel = 'high';
@@ -5638,7 +5838,12 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
 
   let finalContract = contract;
 
-  if (shouldDecompose(finalContract) && !options.skipDecomposition) {
+  // The decomposer returns empty edit lists. It must never replace a saved plan
+  // or discard an explicit proposal, even if the task mentions several steps.
+  // Splitting calls the model and saves a plan: only a run allowed to write needs it.
+  // A self-improvement stays whole: one approval and one sandbox for the task.
+  if (options.applyEdits && !checkpointToResume && !isSelfImprovement
+    && !finalContract.edits.length && !options.skipDecomposition && shouldDecompose(finalContract)) {
     let subtasks: AgenticCodingTaskContract[] = [];
     observability.stepStart('task-decomposition', { task: finalContract.task });
     try {
@@ -5659,13 +5864,19 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
     }
   }
 
-  if (options.runId && !options.resume && validationErrors.length === 0) {
+  // A run ID is not permission to create or replace state.
+  if (options.applyEdits === true && options.runId && !options.resume && validationErrors.length === 0) {
     observability.stepStart('checkpoint-save', { checkpointStep: 'initialized', runId: options.runId });
+    // Edits that cannot be fingerprinted cannot be applied either: refused below.
+    const proposalHashes = finalContract.edits.length
+      ? await readEditTargets(finalContract).then(targets => fingerprintProposal(finalContract, targets)).catch(() => undefined)
+      : undefined;
     await saveCheckpoint({
       runId: options.runId,
       options,
       contract: finalContract,
       step: 'initialized',
+      proposalHashes,
       timestamp: new Date().toISOString(),
       codeexplorerEvidence,
       worldModelInvariants,
@@ -5686,6 +5897,18 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
   gitStatus = git.gitStatus;
   if (git.reason) {
     blockedReasons.push(git.reason);
+  }
+
+  // Inspect the interrupted sandbox before any automatic stash or checkout.
+  const branch = gitStatus?.split('\n', 1)[0]?.match(/^## ([^ ]+)/)?.[1];
+  const interruptedBranch = options.resumeStoryId && dirtyFiles.length &&
+    branch?.startsWith(`tmp-self-improve-spec-${options.resumeStoryId}-`) ? branch : undefined;
+  if (interruptedBranch) {
+    blockedReasons.push(
+      `Changes from the interrupted run are still on branch ${interruptedBranch}. ` +
+      'Inspect git status, git diff and git stash list. Continue on this branch and run the checks manually, ' +
+      'or save the changes with git stash push, switch back to your original branch and retry the same command.'
+    );
   }
 
   const dirtyOutsideScope = dirtyFiles.filter((file) => !file.allowed);
@@ -5740,15 +5963,25 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
 
   if (editPreviewRequested && validationErrors.length === 0 && blockedReasons.length === 0) {
     observability.stepStart('edit-preview', { editCount: finalContract.edits.length });
-    const alreadyPreviewed = checkpointToResume && (
-      checkpointToResume.step === 'applied' ||
-      checkpointToResume.step === 'proposal_generated' ||
-      checkpointToResume.step === 'verified'
-    );
-    if (alreadyPreviewed) {
-      editPreviews.push(...finalContract.edits.map(e => ({ path: e.path, status: 'previewed' as const, before: '', after: '', occurrences: 1 })));
+    if (checkpointToResume?.step === 'applied') {
+      const unapplied = await findUnappliedEdits(finalContract, checkpointToResume.proposalHashes);
+      if (unapplied) blockedReasons.push(unapplied);
+      else editPreviews.push(...previewWrittenEdits(finalContract.edits, 'already written and confirmed'));
     } else {
-      editPreviews.push(...await previewDeclaredEdits(finalContract));
+      let written = 0;
+      if (checkpointToResume && hasPendingProposal(checkpointToResume)) {
+        try {
+          written = countWrittenEdits(finalContract, await readEditTargets(finalContract), checkpointToResume.proposalHashes);
+        } catch (error) {
+          blockedReasons.push(error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (blockedReasons.length === 0) {
+        editPreviews.push(
+          ...previewWrittenEdits(finalContract.edits.slice(0, written), 'already written before the interruption'),
+          ...await previewDeclaredEdits({ ...finalContract, edits: finalContract.edits.slice(written) }),
+        );
+      }
       const failedPreviews = editPreviews.filter((preview) => preview.status !== 'previewed');
       if (failedPreviews.length > 0) {
         blockedReasons.push(
@@ -5770,9 +6003,17 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
 
   let originalBranch: string | undefined;
   let sandboxBranch: string | undefined;
+  let rollback: AgenticCodingRunReport['rollback'];
   let sandboxInitialized = false;
   let selfImprovementApproved = false;
   let selfImprovementWipStash: string | undefined;
+  // Edits of the interrupted run may be on disk: moving the tree would hide them.
+  // The verification loop restores them itself, from their fingerprints.
+  const resumesInPlace = Boolean(checkpointToResume?.contract.edits.length
+    && (hasPendingProposal(checkpointToResume) || checkpointToResume.step === 'applied'));
+  if (isSelfImprovement && resumesInPlace && options.applyEdits && !options.runVerification && hasPendingProposal(checkpointToResume)) {
+    blockedReasons.push('resuming the edits of a self-improvement requires --run-verification: nothing else would undo them');
+  }
 
   if (isSelfImprovement && (options.applyEdits || options.runVerification) && validationErrors.length === 0 && blockedReasons.length === 0) {
     const approvedByDecisionFile = Boolean(options.requireApproval && approvalDecision?.decision === 'approved');
@@ -5799,13 +6040,14 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
       }
     }
 
-    if (selfImprovementApproved) {
+    // Without permission to write, the checks run on the tree as it is.
+    if (selfImprovementApproved && options.applyEdits && !resumesInPlace) {
       try {
         originalBranch = await getOriginalBranch(finalContract.repo);
         const runId = options.runId || 'default';
-        sandboxBranch = `tmp-self-improve-${runId}`;
+        sandboxBranch = await pickSandboxBranch(finalContract.repo, runId);
         selfImprovementWipStash = await stashWorkingTree(finalContract.repo, runId);
-        await execFileAsync('git', withGitSafety(['checkout', '-B', sandboxBranch], finalContract.repo), { cwd: finalContract.repo });
+        await execFileAsync('git', withGitSafety(['checkout', '-b', sandboxBranch], finalContract.repo), { cwd: finalContract.repo });
         sandboxInitialized = true;
       } catch (error) {
         blockedReasons.push(`Failed to initialize sandbox branch for self-improvement: ${error instanceof Error ? error.message : String(error)}`);
@@ -5821,30 +6063,77 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
   }
 
   let executionCompleted = false;
+  const applyResumedProposalInVerification = options.runVerification
+    && (hasPendingProposal(checkpointToResume) || checkpointToResume?.step === 'applied');
+  let applied: { proposalHashes: EditFingerprints; baseline: RollbackBaseline } | undefined;
 
+  const saveBlockedCheckpoint = async (): Promise<void> => {
+    // A read-only run never replaces the checkpoint of an earlier one.
+    if (!options.runId || options.applyEdits !== true) return;
+    try {
+      await saveCheckpoint({
+        runId: options.runId, options, contract: finalContract, step: 'blocked',
+        blockedReasons, verification, timestamp: new Date().toISOString(),
+      });
+    } catch (saveError) {
+      blockedReasons.push(`Failed to save blocked checkpoint: ${saveError instanceof Error ? saveError.message : String(saveError)}`);
+    }
+  };
+
+  const blockEditApplication = async (error: unknown, resuming = false): Promise<void> => {
+    if (error instanceof ProposalRollbackError || (!resuming && error instanceof ScopedEditsError)) {
+      editResults.push(...error.results);
+    }
+    blockedReasons.push(error instanceof Error ? error.message : String(error));
+    await saveBlockedCheckpoint();
+  };
+
+  // A proposal checkpoint precedes the first write. Even a prefix may be on disk.
+  const refusedBeforeApply = blockedReasons.length > 0;
   try {
-    if (options.applyEdits && validationErrors.length === 0 && blockedReasons.length === 0) {
+    if (options.applyEdits && !applyResumedProposalInVerification && validationErrors.length === 0 && blockedReasons.length === 0) {
       observability.stepStart('apply-edits', { editCount: finalContract.edits.length });
-      const alreadyApplied = checkpointToResume && (
-        checkpointToResume.step === 'applied' ||
-        checkpointToResume.step === 'proposal_generated' ||
-        checkpointToResume.step === 'verified'
-      );
-      if (alreadyApplied) {
-        editResults.push(...finalContract.edits.map(e => ({ path: e.path, status: 'applied' as const, occurrences: 1 })));
-      } else {
-        editResults.push(...await applyDeclaredEdits(finalContract));
-        const failedEdits = editResults.filter((result) => result.status !== 'applied');
-        if (failedEdits.length > 0) {
-          blockedReasons.push(
-            `scoped edits failed: ${failedEdits.map((result) => `${result.path} (${result.reason ?? result.status})`).join(', ')}`
-          );
+      if (checkpointToResume && (hasPendingProposal(checkpointToResume) || checkpointToResume.step === 'applied')) {
+        try {
+          if (checkpointToResume.step === 'applied') {
+            const unapplied = await findUnappliedEdits(checkpointToResume.contract, checkpointToResume.proposalHashes);
+            if (unapplied) throw new Error(unapplied);
+          } else {
+            await resumeProposal(checkpointToResume, options);
+          }
+          editResults.push(...checkpointToResume.contract.edits.map(edit => ({
+            path: edit.path, status: 'applied' as const, occurrences: edit.expectedOccurrences,
+          })));
+        } catch (error) {
+          // A failed check of earlier writes must leave their checkpoint resumable.
+          if (checkpointToResume.step === 'applied') {
+            blockedReasons.push(error instanceof Error ? error.message : String(error));
+          } else {
+            await blockEditApplication(error, true);
+          }
+        }
+      } else if (finalContract.edits.length > 0) {
+        try {
+          const baseline: RollbackBaseline = new Map();
+          applied = { proposalHashes: await applyNewProposal(finalContract, options, baseline), baseline };
+          editResults.push(...finalContract.edits.map(edit => ({
+            path: edit.path, status: 'applied' as const, occurrences: edit.expectedOccurrences,
+          })));
+        } catch (error) {
+          await blockEditApplication(error);
         }
       }
       observability.stepEnd('apply-edits', {
         appliedCount: editResults.filter((result) => result.status === 'applied').length,
         blockedReasonCount: blockedReasons.length,
       });
+    }
+
+    if (options.applyEdits && blockedReasons.length && (checkpointToResume?.step === 'applied'
+      || (checkpointToResume?.step === 'proposal_generated' && refusedBeforeApply))) {
+      const preserved = preservedEditReport(checkpointToResume.contract);
+      if (preserved.reason) blockedReasons.push(preserved.reason);
+      editResults.push(...preserved.editResults);
     }
 
     if (options.runVerification && validationErrors.length === 0 && blockedReasons.length === 0 && finalContract) {
@@ -5904,12 +6193,31 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
       // Self-correction proposes and writes edits: only with an explicit --apply-edits.
       const loopResult = await runVerificationAndSelfCorrectionLoop(
         finalContract,
-        { ...options, applyEdits: options.applyEdits === true },
-        dispatch
+        {
+          ...options, applyEdits: options.applyEdits === true,
+          // A fresh proposal was saved under the destination run, even when resuming another task.
+          resume: applied && options.resume ? options.runId ?? options.resume : options.resume,
+        },
+        dispatch,
+        undefined,
+        undefined,
+        applied,
       );
 
+      applied = undefined;
       finalContract = loopResult.contract;
       verification.push(...loopResult.verification);
+      if (options.applyEdits) {
+        // The loop owns the final state of the proposal.
+        editResults.length = 0;
+        if (loopResult.status === 'verified') {
+          editResults.push(...finalContract.edits.map(edit => ({
+            path: edit.path, status: 'applied' as const, occurrences: edit.expectedOccurrences,
+          })));
+        } else {
+          editResults.push(...loopResult.editResults ?? []);
+        }
+      }
       if (loopResult.status === 'blocked') {
         blockedReasons.push(loopResult.reason ?? 'Verification loop blocked: safety, cost budget, or max iterations reached');
       }
@@ -5922,7 +6230,13 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
 
     executionCompleted = true;
   } catch (error) {
-    blockedReasons.push(`Self-improvement execution failed with error: ${error instanceof Error ? error.message : String(error)}`);
+    if (applied && options.runVerification) {
+      const failures = await restoreAppliedProposal(finalContract, applied.proposalHashes, applied.baseline);
+      editResults.length = 0;
+      await blockEditApplication(failures.length ? new ProposalRollbackError(error, failures) : error);
+    } else {
+      blockedReasons.push(`Agentic coding execution failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
     observability.stepEnd('execution-error', {
       message: error instanceof Error ? error.message : String(error),
     });
@@ -5953,7 +6267,9 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
           });
         } catch (restoreError) {
           const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
-          blockedReasons.push(`Failed to restore pre-existing work after self-improvement: ${detail}`);
+          blockedReasons.push(`Failed to restore pre-existing work after self-improvement: ${detail}. The stash was retained.`);
+          rollback = 'failed';
+          await saveBlockedCheckpoint();
           auditLogger.log({
             action: 'self_improvement',
             decision: 'block',
@@ -5964,11 +6280,13 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
         }
       } else {
         let rollbackError: unknown;
+        let originalBranchRestored = false;
         try {
           const diff = await getGitDiff(finalContract.repo);
           await execFileAsync('git', withGitSafety(['reset', '--hard'], finalContract.repo), { cwd: finalContract.repo });
           await execFileAsync('git', withGitSafety(['clean', '-fd'], finalContract.repo), { cwd: finalContract.repo });
-          await execFileAsync('git', withGitSafety(['checkout', '-f', originalBranch], finalContract.repo), { cwd: finalContract.repo });
+          await returnToOriginalBranch(finalContract.repo, originalBranch);
+          originalBranchRestored = true;
           await execFileAsync('git', withGitSafety(['branch', '-D', sandboxBranch], finalContract.repo), { cwd: finalContract.repo });
           auditLogger.log({
             action: 'self_improvement',
@@ -5982,12 +6300,13 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
         }
 
         try {
-          if (selfImprovementWipStash) {
+          if (selfImprovementWipStash && originalBranchRestored) {
             await restoreStashedWorkingTree(finalContract.repo, selfImprovementWipStash);
             selfImprovementWipStash = undefined;
           }
         } catch (restoreError) {
           const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
+          rollbackError ??= restoreError;
           blockedReasons.push(`Failed to restore pre-existing work after rollback: ${detail}`);
           auditLogger.log({
             action: 'self_improvement',
@@ -5998,13 +6317,19 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
           });
         }
 
+        rollback = rollbackError ? 'failed' : 'restored';
         if (rollbackError) {
+          const detail = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          const retained = selfImprovementWipStash ? ' The stash was retained.' : '';
+          const reason = `Self-improvement rollback failed: ${detail}${retained}`;
+          blockedReasons.push(reason);
+          await saveBlockedCheckpoint();
           auditLogger.log({
             action: 'self_improvement',
             decision: 'block',
             source: 'runAgenticCodingCell',
             target: finalContract.repo,
-            details: `Self-improvement rollback failed: ${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)}`
+            details: reason
           });
         }
       }
@@ -6014,7 +6339,9 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
         selfImprovementWipStash = undefined;
       } catch (restoreError) {
         const detail = restoreError instanceof Error ? restoreError.message : String(restoreError);
-        blockedReasons.push(`Failed to restore pre-existing work after sandbox initialization failure: ${detail}`);
+        blockedReasons.push(`Failed to restore pre-existing work after sandbox initialization failure: ${detail}. The stash was retained.`);
+        rollback = 'failed';
+        await saveBlockedCheckpoint();
         auditLogger.log({
           action: 'self_improvement',
           decision: 'block',
@@ -6057,6 +6384,8 @@ export async function runAgenticCodingCell(options: AgenticCodingRunOptions): Pr
   });
 
   return observability.end({
+    ...(rollback ? { rollback } : {}),
+    ...(interruptedBranch ? { interruptedBranch } : {}),
     approval: buildApprovalReport({
       approvalDecision,
       blockedReasons,
@@ -6283,6 +6612,7 @@ export function buildAgenticCodingEditProposalReviewSnapshot(
 export function renderAgenticCodingRunReport(report: AgenticCodingRunReport): string {
   const lines: string[] = [];
   lines.push(`Agentic Coding Cell: ${report.status}`);
+  if (report.rollback) lines.push(`Rollback: ${report.rollback}`);
   lines.push(`Task file: ${report.taskFile}`);
   if (report.observability) {
     lines.push(`Run: ${report.observability.runId}`);

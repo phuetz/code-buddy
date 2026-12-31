@@ -19,7 +19,8 @@
  * silently disable a schedule forever.
  */
 
-import { spawn } from 'child_process';
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -145,6 +146,9 @@ function evaluateFileChanged(preCheck: CronPreCheck): CronPreCheckResult {
 }
 
 async function evaluateCommand(preCheck: CronPreCheck): Promise<CronPreCheckResult> {
+  // Ordinary probe errors fail open. A policy refusal must skip the job.
+  const refusal = importedHostRefusal();
+  if (refusal) return { shouldRun: false, reason: refusal.error, evidence: { type: 'command', error: 'host_refused' } };
   const command = preCheck.command;
   if (!command || typeof command.executable !== 'string' || command.executable.length === 0) {
     return runAnyway('command pre-check has no executable', { error: 'no_executable' });
@@ -300,16 +304,18 @@ function spawnPreCheck(
   timeoutMs: number,
 ): Promise<{ exitCode: number | null; stdout: string; timedOut: boolean; signal: NodeJS.Signals | null }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command.executable, command.args ?? [], {
+    assertHostLaunch();
+    const child = spawnTimed(command.executable, command.args ?? [], {
       cwd: command.cwd,
       shell: false,
       windowsHide: true,
     });
     let stdout = '';
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       timedOut = true;
-      child.kill('SIGTERM');
+      await stopTimedOutChild(child);
+      resolve({ exitCode: null, stdout, timedOut, signal: null });
     }, timeoutMs);
 
     child.stdout.setEncoding('utf8');
@@ -321,10 +327,12 @@ function spawnPreCheck(
     // Drain stderr to avoid back-pressure; we don't gate on it.
     child.stderr.on('data', () => {});
     child.on('error', (error) => {
+      if (timedOut) return;
       clearTimeout(timer);
       reject(error);
     });
     child.on('close', (exitCode, signal) => {
+      if (timedOut) return;
       clearTimeout(timer);
       resolve({ exitCode, stdout, timedOut, signal });
     });

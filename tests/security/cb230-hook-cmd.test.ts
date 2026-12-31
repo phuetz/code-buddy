@@ -22,6 +22,8 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); spawnMock.mockReset(
 describe('F4 cmd command preparation (simulated Windows, no cmd execution)', () => {
   it.each([undefined, 'C:\\Windows\\System32\\cmd.exe'])('transmet l’entrée hostile par l’environnement et stdin, sans l’insérer dans cmd (ComSpec=%s)', async (comSpec) => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    // Exercise the same compiler-free Windows path on every host.
+    vi.stubEnv('SystemRoot', os.homedir());
     vi.stubEnv('ComSpec', comSpec);
     vi.stubEnv('OPENAI_API_KEY', 'audit-fixture-key');
     const dir = path.join(os.homedir(), '.codebuddy');
@@ -38,7 +40,7 @@ describe('F4 cmd command preparation (simulated Windows, no cmd execution)', () 
     expect(spawnMock).toHaveBeenCalledOnce();
     const [shell, argv, options] = spawnMock.mock.calls[0]!;
     expect(shell).toBe(comSpec ?? 'cmd.exe');
-    expect(argv).toEqual(['/d', '/s', '/c', `"${command}"`]);
+    expect(argv).toEqual(['/d', '/v:off', '/s', '/c', `"${command}"`]);
     expect(options.windowsVerbatimArguments).toBe(true);
     expect(argv.join(' ')).not.toContain('injected');
     expect(options.env.TOOL_INPUT).toBe(JSON.stringify(toolInput));

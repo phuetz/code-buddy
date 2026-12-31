@@ -1,4 +1,5 @@
 import '../security/local-network.js';
+import { importedToolRefusal } from '../security/imported-skill-host.js';
 import { runDetached } from '../providers/session-llm-route.js';
 /**
  * MCP Server - expose Code Buddy's real tool registry over stdio.
@@ -464,7 +465,24 @@ export class CodeBuddyMCPServer {
       { name: 'code-buddy', version: readPackageVersion() },
       { capabilities: { tools: {}, resources: {}, prompts: {} } },
     );
-    this.toolRegistrar = this.compact?.registrar(this.mcpServer) ?? this.mcpServer;
+    // Wrap before compact discovery captures the handlers. Both SDK registration
+    // forms take their callback last. Check at invocation, never at registration.
+    const registrar = this.compact?.registrar(this.mcpServer) ?? this.mcpServer;
+    this.toolRegistrar = new Proxy(registrar, {
+      get: (target, key, receiver) => {
+        if (key !== 'tool' && key !== 'registerTool') return Reflect.get(target, key, receiver);
+        return (...args: unknown[]) => {
+          const name = String(args[0]);
+          const handler = args.at(-1);
+          if (typeof handler !== 'function') throw new TypeError('Expected an MCP tool handler');
+          args[args.length - 1] = (...input: unknown[]) => {
+            const refusal = importedToolRefusal(name);
+            return refusal ? this.formatResult(refusal) : Reflect.apply(handler, undefined, input);
+          };
+          return Reflect.apply(target[key], target, args);
+        };
+      },
+    });
 
     this.registerTools();
     this.registerAgentLayer();
@@ -720,6 +738,8 @@ export class CodeBuddyMCPServer {
             }
 
             const context: IToolExecutionContext = { cwd: this.workingDirectory };
+            const refusal = importedToolRefusal(definition.name);
+            if (refusal) return this.formatResult(refusal);
             return this.formatResult(await adapter.execute(args, context));
           } catch (error) {
             return this.formatResult({

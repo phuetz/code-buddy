@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "builtFrom": {
-    "commit": "76b513ccf",
+    "commit": "273e8d13e4c4d703887a719ab7880b707037f199",
     "inventory": "docs/INVENTAIRE-FONCTIONNALITES.md",
     "codeExplorerIndexedAt": "2026-09-24T07:27:30Z"
   },
@@ -356,12 +356,19 @@
         "tests/agent/codebuddy-agent.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "agent-executor",
+        "when": "Conduire une tâche en plusieurs tours avec appels d’outils.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:runTurnLoop"
+        ]
+      }
     },
     {
       "id": "catalogue-outils",
       "section": "1. Le socle : un agent qui exécute",
-      "name": "230 outils",
+      "name": "Catalogue des outils",
       "proof": [
         "tests"
       ],
@@ -379,12 +386,20 @@
         "tests/tools/self-describe.test.ts"
       ],
       "papers": [],
-      "notes": "Aucun test ne vérifie le chiffre de 230 outils ; les tests couvrent le registre, pas le décompte."
+      "notes": "Inventaire produit à partir du registre et des définitions par scripts/generate-catalog.ts.",
+      "wiring": {
+        "domain": "tool-execution",
+        "when": "Trouver un outil ou vérifier son schéma avant usage.",
+        "entries": [
+          "tool:tool_search",
+          "slash:tools"
+        ]
+      }
     },
     {
       "id": "fournisseurs",
       "section": "1. Le socle : un agent qui exécute",
-      "name": "15 fournisseurs",
+      "name": "Fournisseurs de modèles",
       "proof": [
         "tests"
       ],
@@ -403,7 +418,15 @@
         "tests/codebuddy/providers/provider-chatgpt-responses.test.ts"
       ],
       "papers": [],
-      "notes": "Les 15 fournisseurs passent surtout par la route OpenAI-compatible ; pas de test par fournisseur réel (Bedrock, Azure, Copilot…)."
+      "notes": "Le catalogue inclut les alias et stratégies locales. Une déclaration ne garantit pas une connexion opérationnelle.",
+      "wiring": {
+        "domain": "model-routing",
+        "when": "Choisir un modèle et une connexion compatibles.",
+        "entries": [
+          "cli:src/index.ts:models",
+          "cli:src/index.ts:provider"
+        ]
+      }
     },
     {
       "id": "selection-outils-rag",
@@ -431,7 +454,14 @@
           "evidence": "src/agent/execution/tool-selection-strategy.ts:15"
         }
       ],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "tool-selection",
+        "when": "Limiter les schémas proposés aux besoins du tour.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:selectToolsForQuery"
+        ]
+      }
     },
     {
       "id": "bascule-fournisseur",
@@ -455,7 +485,15 @@
         "tests/codebuddy/provider-failover-http.test.ts"
       ],
       "papers": [],
-      "notes": "Preuve marquée ⚠️ (hors légende) : exécution réelle du 24/09 avec défaut connu (sortie JSON annonce le modèle en panne, coût fictif) ; des tests existent aussi."
+      "notes": "Preuve marquée ⚠️ (hors légende) : exécution réelle du 24/09 avec défaut connu (sortie JSON annonce le modèle en panne, coût fictif) ; des tests existent aussi.",
+      "wiring": {
+        "domain": "model-routing",
+        "when": "Prévoir un fournisseur de secours en cas de panne.",
+        "entries": [
+          "auto:src/codebuddy/client.ts:isDeclaredProviderFallbackEnabled"
+        ],
+        "gateSource": "src/providers/provider-failover-policy.ts"
+      }
     },
     {
       "id": "modes-autorisation",
@@ -476,7 +514,14 @@
         "tests/commands/apply-permission-mode.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Régler les confirmations et la portée des opérations.",
+        "entries": [
+          "slash:permissions"
+        ]
+      }
     },
     {
       "id": "bac-a-sable-noyau",
@@ -495,7 +540,15 @@
         "tests/security/native-sandbox.test.ts"
       ],
       "papers": [],
-      "notes": "Un seul fichier de test direct ; tests/sandbox/landlock-sandbox.test.ts et seatbelt-profile.test.ts visent l'ancien module src/sandbox, pas native-sandbox."
+      "notes": "Un seul fichier de test direct ; tests/sandbox/landlock-sandbox.test.ts et seatbelt-profile.test.ts visent l'ancien module src/sandbox, pas native-sandbox.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Isoler une commande au niveau du système si le noyau le permet.",
+        "entries": [
+          "tool:bash"
+        ],
+        "gateSource": "src/security/native-sandbox.ts"
+      }
     },
     {
       "id": "memoire-travail",
@@ -527,7 +580,14 @@
           "evidence": "src/context/context-manager-v2.ts:1022"
         }
       ],
-      "notes": "Le code se réclame de ces articles ; la fidélité du mécanisme (compression récurrente) n'a pas été vérifiée, d'où « cited »."
+      "notes": "Le code se réclame de ces articles ; la fidélité du mécanisme (compression récurrente) n'a pas été vérifiée, d'où « cited ».",
+      "wiring": {
+        "domain": "context-rag",
+        "when": "Conserver le fil quand la conversation devient longue.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:compactTurnMessagesInPlace"
+        ]
+      }
     },
     {
       "id": "memoire-travail-etendue",
@@ -549,7 +609,15 @@
         "tests/context/revue-gemini-segment-archive-hash.test.ts"
       ],
       "papers": [],
-      "notes": "Non marqué 💤 dans l'inventaire mais opt-in par CODEBUDDY_CONTEXT_ZOOM dans le code ; des tests existent malgré le ❓."
+      "notes": "Non marqué 💤 dans l'inventaire mais opt-in par CODEBUDDY_CONTEXT_ZOOM dans le code ; des tests existent malgré le ❓.",
+      "wiring": {
+        "domain": "context-rag",
+        "when": "Relire un segment archivé après compaction du contexte.",
+        "entries": [
+          "tool:context_expand"
+        ],
+        "gateSource": "src/context/segment-archive.ts"
+      }
     },
     {
       "id": "memoire-episodique",
@@ -559,7 +627,7 @@
         "unproven"
       ],
       "offByDefault": true,
-      "gate": "CODEBUDDY_EPISODE_JOURNAL / CODEBUDDY_TIMELINE",
+      "gate": "CODEBUDDY_EPISODE_JOURNAL",
       "code": [
         "src/sensory/episodic-journal.ts",
         "src/sessions/timeline.ts",
@@ -572,12 +640,23 @@
         "tests/commands/replay.test.ts"
       ],
       "papers": [],
-      "notes": "Deux mécanismes distincts sous un même nom (journal d'épisodes du robot, chronologie de session), tous deux opt-in bien que non marqués 💤."
+      "notes": "Journal du serveur sensoriel. La chronologie de session est décrite séparément dans sessions-voyage-temps.",
+      "wiring": {
+        "domain": "persistent-memory",
+        "when": "Consolider les échanges entendus en épisodes consultables.",
+        "entries": [
+          "auto:src/server/index.ts:runEpisodeConsolidation"
+        ],
+        "gateSource": "src/server/index.ts",
+        "requires": [
+          "CODEBUDDY_SENSORY"
+        ]
+      }
     },
     {
       "id": "memoire-semantique-ckg",
       "section": "2. Mémoire — les cinq couches",
-      "name": "Sémantique — ce qu'il sait",
+      "name": "Injection du graphe collectif",
       "proof": [
         "executed"
       ],
@@ -596,7 +675,15 @@
         "tests/memory/ckg-fact-reconciliation.test.ts"
       ],
       "papers": [],
-      "notes": "La barrière ne gouverne que l'injection dans le contexte ; le stockage (buddy research) fonctionne sans. Tests Rust dans buddy-memory/ non listés."
+      "notes": "La barrière ne gouverne que l'injection dans le contexte ; le stockage (buddy research) fonctionne sans. Tests Rust dans buddy-memory/ non listés.",
+      "wiring": {
+        "domain": "collective-memory-ckg",
+        "when": "Injecter des connaissances partagées du graphe dans le contexte.",
+        "entries": [
+          "auto:src/agent/execution/context-pipeline.ts:formatCollectiveContext"
+        ],
+        "gateSource": "src/agent/execution/context-pipeline.ts"
+      }
     },
     {
       "id": "memoire-procedurale",
@@ -631,7 +718,15 @@
           "evidence": "src/agent/self-improvement/paired-gate.ts:8"
         }
       ],
-      "notes": "empirical-gate.ts:4 dit « Inspired by the Darwin Gödel Machine » sans l'identifiant. paired-gate.ts:8 renvoie à une note de recherche qui n'est pas dans l'arbre public (arXiv 2503.01747). Opt-in non marqué 💤."
+      "notes": "empirical-gate.ts:4 dit « Inspired by the Darwin Gödel Machine » sans l'identifiant. paired-gate.ts:8 renvoie à une note de recherche qui n'est pas dans l'arbre public (arXiv 2503.01747). Opt-in non marqué 💤.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Appliquer des améliorations de procédures après validation.",
+        "entries": [
+          "cli:src/commands/cli/improve-command.ts:cycle"
+        ],
+        "gateSource": "src/commands/cli/improve-command.ts"
+      }
     },
     {
       "id": "oubli-ebbinghaus",
@@ -652,7 +747,18 @@
         "tests/memory/revue-gemini-forgetting-pinned.test.ts"
       ],
       "papers": [],
-      "notes": "Opt-in (CODEBUDDY_MEMORY_FORGET) bien que non marqué 💤 ; déclenché via le rêve (dreaming.ts)."
+      "notes": "Opt-in (CODEBUDDY_MEMORY_FORGET) bien que non marqué 💤 ; déclenché via le rêve (dreaming.ts).",
+      "wiring": {
+        "domain": "persistent-memory",
+        "when": "Archiver les souvenirs devenus peu pertinents pendant le rêve.",
+        "entries": [
+          "auto:src/sensory/dreaming.ts:applyForgetting"
+        ],
+        "gateSource": "src/sensory/dreaming.ts",
+        "requires": [
+          "CODEBUDDY_SENSORY"
+        ]
+      }
     },
     {
       "id": "verifier-independant",
@@ -671,7 +777,14 @@
         "tests/agents/verifier-delegation.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "developer-workflows",
+        "when": "Demander une vérification indépendante des modifications.",
+        "entries": [
+          "tool:verify"
+        ]
+      }
     },
     {
       "id": "porte-preuves-buts",
@@ -693,7 +806,15 @@
         "tests/goals/goal-loop.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "autonomy",
+        "when": "Vérifier les preuves avant de déclarer un objectif atteint.",
+        "entries": [
+          "slash:goal",
+          "auto:src/goals/goal-judge.ts:applyEvidenceGate"
+        ]
+      }
     },
     {
       "id": "buddy-loop",
@@ -714,7 +835,14 @@
         "tests/commands/loop-cli-options.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "autonomy",
+        "when": "Itérer sur un objectif de développement avec budget et vérification.",
+        "entries": [
+          "cli:src/index.ts:loop"
+        ]
+      }
     },
     {
       "id": "porte-revue-diff",
@@ -738,7 +866,15 @@
         "tests/review/static-gate.test.ts"
       ],
       "papers": [],
-      "notes": "Défaut `off` dans le code (CODEBUDDY_DIFF_REVIEW) alors que l'inventaire ne marque pas 💤 et dit « toute écriture passe par une revue »."
+      "notes": "Défaut `off` dans le code (CODEBUDDY_DIFF_REVIEW) alors que l'inventaire ne marque pas 💤 et dit « toute écriture passe par une revue ».",
+      "wiring": {
+        "domain": "developer-workflows",
+        "when": "Examiner un correctif avant écriture par revue statique ou complète.",
+        "entries": [
+          "tool:apply_patch"
+        ],
+        "gateSource": "src/review/review-engine.ts"
+      }
     },
     {
       "id": "espace-fantome",
@@ -759,7 +895,15 @@
         "tests/speculative/gk29-shadow-list-clean.test.ts"
       ],
       "papers": [],
-      "notes": "Opt-in (CODEBUDDY_SHADOW_WORKSPACE) non marqué 💤."
+      "notes": "Opt-in (CODEBUDDY_SHADOW_WORKSPACE) non marqué 💤.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Valider des changements dans une copie isolée avant écriture.",
+        "entries": [
+          "tool:apply_patch"
+        ],
+        "gateSource": "src/tools/review-gate-helper.ts"
+      }
     },
     {
       "id": "registre-intentions",
@@ -783,7 +927,15 @@
         "tests/intents/intents-cli.test.ts"
       ],
       "papers": [],
-      "notes": "Opt-in (CODEBUDDY_INTENTS) non marqué 💤."
+      "notes": "Opt-in (CODEBUDDY_INTENTS) non marqué 💤.",
+      "wiring": {
+        "domain": "developer-workflows",
+        "when": "Enregistrer et rejouer les intentions de développement.",
+        "entries": [
+          "cli:src/index.ts:intents"
+        ],
+        "gateSource": "src/commands/intents.ts"
+      }
     },
     {
       "id": "flotte-peer-chat",
@@ -805,7 +957,15 @@
         "tests/fleet/peer-chat-client-factory.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "fleet",
+        "when": "Confier une question à un pair de la flotte.",
+        "entries": [
+          "tool:peer_delegate",
+          "slash:fleet"
+        ]
+      }
     },
     {
       "id": "outils-distants",
@@ -825,12 +985,21 @@
         "tests/agent/execution/peer-tool-always-include.test.ts"
       ],
       "papers": [],
-      "notes": "Fermé par défaut dans les faits (échoue sans CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT) bien que non marqué 💤."
+      "notes": "Fermé par défaut dans les faits (échoue sans CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT) bien que non marqué 💤.",
+      "wiring": {
+        "domain": "fleet",
+        "when": "Autoriser côté destinataire la lecture distante dans une racine confinée.",
+        "entries": [
+          "tool:peer_tool_invoke",
+          "auto:src/server/index.ts:wirePeerToolBridge"
+        ],
+        "gateSource": "src/fleet/peer-tool-bridge.ts"
+      }
     },
     {
       "id": "conseil-modeles",
       "section": "4. Plusieurs cerveaux",
-      "name": "Conseil de modèles",
+      "name": "Routage appris du conseil de modèles",
       "proof": [
         "tests"
       ],
@@ -895,7 +1064,15 @@
           "evidence": "docs/research/council-scientific-notes.md:31"
         }
       ],
-      "notes": "La barrière ne concerne que l'entraînement du routage principal ; `buddy council` lui-même se lance à la demande. Les articles sont cités dans une note de conception, pas dans src/."
+      "notes": "La barrière ne concerne que l'entraînement du routage principal ; `buddy council` lui-même se lance à la demande. Les articles sont cités dans une note de conception, pas dans src/.",
+      "wiring": {
+        "domain": "model-routing",
+        "when": "Départager deux modèles de routage selon les résultats du conseil.",
+        "entries": [
+          "auto:src/agent/facades/model-routing-facade.ts:applyScoreboardTieBreak"
+        ],
+        "gateSource": "src/agent/facades/model-routing-facade.ts"
+      }
     },
     {
       "id": "batch-swarm-team",
@@ -919,7 +1096,16 @@
         "tests/agent/team-manager.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "fleet",
+        "when": "Distribuer plusieurs tâches ou organiser une équipe.",
+        "entries": [
+          "slash:batch",
+          "slash:swarm",
+          "slash:team"
+        ]
+      }
     },
     {
       "id": "federation-graphes",
@@ -937,7 +1123,15 @@
         "tests/fleet/peer-ckg-bridge.test.ts"
       ],
       "papers": [],
-      "notes": "Un test unitaire existe malgré le ❓ ; jamais éprouvé entre deux vrais pairs."
+      "notes": "Un test unitaire existe malgré le ❓ ; jamais éprouvé entre deux vrais pairs.",
+      "wiring": {
+        "domain": "collective-memory-ckg",
+        "when": "Recevoir une synchronisation du graphe entre pairs autorisés.",
+        "entries": [
+          "auto:src/server/index.ts:wirePeerCkgBridge"
+        ],
+        "gateSource": "src/fleet/peer-ckg-bridge.ts"
+      }
     },
     {
       "id": "si-lecons",
@@ -967,7 +1161,15 @@
           "evidence": "src/agent/self-improvement/empirical-gate.ts:4"
         }
       ],
-      "notes": "Le code nomme DGM sans numéro arXiv. paired-gate.ts:9 renvoie à docs/self-improvement-research-2026.md, absent du dépôt."
+      "notes": "Le code nomme DGM sans numéro arXiv. paired-gate.ts:9 renvoie à docs/self-improvement-research-2026.md, absent du dépôt.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Appliquer les leçons validées d’un cycle d’amélioration.",
+        "entries": [
+          "cli:src/commands/cli/improve-command.ts:cycle"
+        ],
+        "gateSource": "src/commands/cli/improve-command.ts"
+      }
     },
     {
       "id": "si-outils",
@@ -991,7 +1193,15 @@
         "tests/tools/register-tool-handler.test.ts"
       ],
       "papers": [],
-      "notes": "L'audit DGM2 (ligne 78) situe la défense par cas cachés face au reward hacking sans l'attribuer à un article précis ; aucun lien posé."
+      "notes": "L'audit DGM2 (ligne 78) situe la défense par cas cachés face au reward hacking sans l'attribuer à un article précis ; aucun lien posé.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Conserver un outil créé et validé par le cycle.",
+        "entries": [
+          "cli:src/commands/cli/improve-command.ts:tools"
+        ],
+        "gateSource": "src/commands/cli/improve-command.ts"
+      }
     },
     {
       "id": "si-savoir-faire",
@@ -1015,7 +1225,15 @@
         "tests/agent/self-improvement/skills-dgm-regressions.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "skills",
+        "when": "Installer un savoir-faire éprouvé par le cycle.",
+        "entries": [
+          "cli:src/commands/cli/improve-command.ts:skills"
+        ],
+        "gateSource": "src/commands/cli/improve-command.ts"
+      }
     },
     {
       "id": "si-strategies",
@@ -1045,17 +1263,26 @@
           "evidence": "src/agent/self-improvement/strategy-gate.ts:8"
         }
       ],
-      "notes": "La génération par l'engine suppose aussi CODEBUDDY_SELF_IMPROVE ; le lien 2503.01747 passe par pairedBayesianDecision (paired-gate). L'audit interne qui proposait cette surface n'est pas dans l'arbre public."
+      "notes": "La génération par l'engine suppose aussi CODEBUDDY_SELF_IMPROVE ; le lien 2503.01747 passe par pairedBayesianDecision (paired-gate). L'audit interne qui proposait cette surface n'est pas dans l'arbre public.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Utiliser une stratégie déjà validée pour adapter les prochains tours.",
+        "entries": [
+          "auto:src/index.ts:resolveStrategyOverlay",
+          "cli:src/commands/cli/improve-command.ts:strategies"
+        ],
+        "gateSource": "src/agent/self-improvement/strategy-runtime.ts"
+      }
     },
     {
       "id": "perception-systeme-nerveux",
       "section": "6. Perception — le robot",
-      "name": "Système nerveux (Rust)",
+      "name": "Passerelle vers le système nerveux Rust",
       "proof": [
         "tests"
       ],
-      "offByDefault": false,
-      "gate": null,
+      "offByDefault": true,
+      "gate": "CODEBUDDY_SENSORY",
       "code": [
         "buddy-sense/src/main.rs",
         "buddy-sense/src/bus.rs",
@@ -1066,7 +1293,15 @@
         "tests/sensory/sensory-bridge.test.ts"
       ],
       "papers": [],
-      "notes": "Les 20 tests Rust sont en ligne (#[cfg(test)] dans bus.rs, bridge.rs, senses/*.rs), pas sous tests/ ; le test listé couvre le côté TS du pont ; côté Code Buddy le pont exige CODEBUDDY_SENSORY=true."
+      "notes": "Les 20 tests Rust sont en ligne (#[cfg(test)] dans bus.rs, bridge.rs, senses/*.rs), pas sous tests/ ; le test listé couvre le côté TS du pont ; côté Code Buddy le pont exige CODEBUDDY_SENSORY=true.",
+      "wiring": {
+        "domain": "vision-sensory",
+        "when": "Recevoir sur le serveur les événements du processus buddy-sense.",
+        "entries": [
+          "auto:src/server/index.ts:startSensoryBridge"
+        ],
+        "gateSource": "src/server/index.ts"
+      }
     },
     {
       "id": "perception-yeux",
@@ -1088,7 +1323,19 @@
         "tests/sensory/arrival-greeting.test.ts"
       ],
       "papers": [],
-      "notes": "Tests Python des détecteurs hors tests/ : buddy-vision/test_watch.py ; la passerelle d'alerte Telegram (alert.ts) dépend de CODEBUDDY_SENSORY_ALERT_TOKEN."
+      "notes": "Tests Python des détecteurs hors tests/ : buddy-vision/test_watch.py ; la passerelle d'alerte Telegram (alert.ts) dépend de CODEBUDDY_SENSORY_ALERT_TOKEN.",
+      "wiring": {
+        "domain": "vision-sensory",
+        "when": "Réagir aux mouvements détectés par la caméra autorisée.",
+        "entries": [
+          "auto:src/server/index.ts:wireVisionReaction"
+        ],
+        "gateSource": "src/server/index.ts",
+        "requires": [
+          "CODEBUDDY_SENSORY",
+          "CODEBUDDY_SENSORY_TOKEN"
+        ]
+      }
     },
     {
       "id": "perception-voix",
@@ -1118,7 +1365,20 @@
           "evidence": "docs/research/voice-realtime-notes.md:9"
         }
       ],
-      "notes": "Preuve ⚠️ (usage quotidien, audit 24/09 à 25 constats) codée executed ; pas de 💤 dans l'inventaire mais la boucle parlée est opt-in (CODEBUDDY_SENSORY_SPEAK, interruption CODEBUDDY_SENSORY_BARGE_IN)."
+      "notes": "Preuve ⚠️ (usage quotidien, audit 24/09 à 25 constats) codée executed ; pas de 💤 dans l'inventaire mais la boucle parlée est opt-in (CODEBUDDY_SENSORY_SPEAK, interruption CODEBUDDY_SENSORY_BARGE_IN).",
+      "wiring": {
+        "domain": "voice-loop",
+        "when": "Répondre à voix haute aux paroles captées par le serveur.",
+        "entries": [
+          "auto:src/server/index.ts:wireSpeechReaction"
+        ],
+        "gateSource": "src/server/index.ts",
+        "requires": [
+          "CODEBUDDY_SENSORY",
+          "CODEBUDDY_SENSORY_SPEECH",
+          "CODEBUDDY_SENSORY_TOKEN"
+        ]
+      }
     },
     {
       "id": "perception-reve",
@@ -1141,12 +1401,20 @@
         "tests/sensory/sensory-memory.test.ts"
       ],
       "papers": [],
-      "notes": "Câblé dans src/server/index.ts:1956 sous CODEBUDDY_SENSORY ; cadence CODEBUDDY_DREAM_EVERY."
+      "notes": "Câblé dans src/server/index.ts:1956 sous CODEBUDDY_SENSORY ; cadence CODEBUDDY_DREAM_EVERY.",
+      "wiring": {
+        "domain": "vision-sensory",
+        "when": "Consolider périodiquement les perceptions du serveur.",
+        "entries": [
+          "auto:src/server/index.ts:runDreamingPass"
+        ],
+        "gateSource": "src/server/index.ts"
+      }
     },
     {
       "id": "perception-rappels",
       "section": "6. Perception — le robot",
-      "name": "Rappels",
+      "name": "Diffusion des rappels",
       "proof": [
         "executed"
       ],
@@ -1164,7 +1432,16 @@
         "tests/companion/reminders-address-gate.test.ts"
       ],
       "papers": [],
-      "notes": "Preuve ⚠️ (en usage) codée executed ; opt-in malgré l'absence de 💤."
+      "notes": "Preuve ⚠️ (en usage) codée executed ; opt-in malgré l'absence de 💤.",
+      "wiring": {
+        "domain": "companion",
+        "when": "Faire annoncer par le serveur les rappels arrivés à échéance.",
+        "entries": [
+          "auto:src/server/index.ts:wireReminderRunner",
+          "tool:remind"
+        ],
+        "gateSource": "src/server/index.ts"
+      }
     },
     {
       "id": "perception-regles-sensorielles",
@@ -1187,7 +1464,19 @@
         "tests/sensory/gk20-rules-contracts.test.ts"
       ],
       "papers": [],
-      "notes": "Preuve ⚠️ codée executed : l'exécution du 24/09 a INFIRMÉ la promesse (5 commandes destructrices sur 10 acceptées) ; exige aussi CODEBUDDY_SENSORY_TOKEN."
+      "notes": "Preuve ⚠️ codée executed : l'exécution du 24/09 a INFIRMÉ la promesse (5 commandes destructrices sur 10 acceptées) ; exige aussi CODEBUDDY_SENSORY_TOKEN.",
+      "wiring": {
+        "domain": "vision-sensory",
+        "when": "Déclencher des actions configurées sur événement sensoriel autorisé.",
+        "entries": [
+          "auto:src/server/index.ts:wireSensoryRules"
+        ],
+        "gateSource": "src/server/index.ts",
+        "requires": [
+          "CODEBUDDY_SENSORY",
+          "CODEBUDDY_SENSORY_TOKEN"
+        ]
+      }
     },
     {
       "id": "media-film-long",
@@ -1211,7 +1500,15 @@
         "tests/tools/video/narration.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "multimodal",
+        "when": "Préparer un film long découpé en scènes.",
+        "entries": [
+          "cli:src/index.ts:film",
+          "tool:video_long_form_plan"
+        ]
+      }
     },
     {
       "id": "media-prompt-video",
@@ -1235,7 +1532,14 @@
         "tests/tools/video/subtitles.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "multimodal",
+        "when": "Produire une séquence vidéo à partir d’une description.",
+        "entries": [
+          "tool:video_generate"
+        ]
+      }
     },
     {
       "id": "media-images",
@@ -1255,7 +1559,14 @@
         "tests/tools/comfyui-image-real.test.ts"
       ],
       "papers": [],
-      "notes": "Fournisseur choisi par CODEBUDDY_IMAGE_PROVIDER / COMFYUI_URL, repli par CODEBUDDY_COMFYUI_FALLBACK_URLS."
+      "notes": "Fournisseur choisi par CODEBUDDY_IMAGE_PROVIDER / COMFYUI_URL, repli par CODEBUDDY_COMFYUI_FALLBACK_URLS.",
+      "wiring": {
+        "domain": "multimodal",
+        "when": "Créer une illustration avec un fournisseur configuré.",
+        "entries": [
+          "tool:image_generate"
+        ]
+      }
     },
     {
       "id": "media-entrainement-perception",
@@ -1285,7 +1596,15 @@
           "evidence": "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:315"
         }
       ],
-      "notes": "Opt-in (fail-closed) malgré l'absence de 💤 ; domain randomization dans curriculum.ts:3, rattachée à vision-train par ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:89 ; pas de test dédié à curriculum.ts."
+      "notes": "Opt-in (fail-closed) malgré l'absence de 💤 ; domain randomization dans curriculum.ts:3, rattachée à vision-train par ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:89 ; pas de test dédié à curriculum.ts.",
+      "wiring": {
+        "domain": "model-training",
+        "when": "Évaluer la perception visuelle sur des scènes étiquetées.",
+        "entries": [
+          "cli:src/index.ts:vision-train"
+        ],
+        "gateSource": "src/commands/vision-train.ts"
+      }
     },
     {
       "id": "cli-ink",
@@ -1308,7 +1627,14 @@
         "tests/themes/theme-manager.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "cli-interface",
+        "when": "Dialoguer dans le terminal interactif.",
+        "entries": [
+          "auto:src/index.ts:render"
+        ]
+      }
     },
     {
       "id": "cowork-gui",
@@ -1329,7 +1655,15 @@
         "cowork/e2e/chat-flow.spec.ts"
       ],
       "papers": [],
-      "notes": "Tests sous cowork/ (602 fichiers de test Vitest + e2e Playwright), pas sous tests/."
+      "notes": "Tests sous cowork/ (602 fichiers de test Vitest + e2e Playwright), pas sous tests/.",
+      "wiring": {
+        "domain": "cowork-gui",
+        "when": "Ouvrir l’interface de bureau Cowork.",
+        "entries": [
+          "cli:src/index.ts:desktop",
+          "auto:cowork/src/main/index.ts:createWindow"
+        ]
+      }
     },
     {
       "id": "pwa-mobile",
@@ -1353,7 +1687,15 @@
         "tests/server/mobile-ws-resume.test.ts"
       ],
       "papers": [],
-      "notes": "Non marquée 💤 mais la route n'est montée que sous CODEBUDDY_MOBILE_PWA=true (src/server/mobile/index.ts:380), éteinte par défaut dans le code."
+      "notes": "Non marquée 💤 mais la route n'est montée que sous CODEBUDDY_MOBILE_PWA=true (src/server/mobile/index.ts:380), éteinte par défaut dans le code.",
+      "wiring": {
+        "domain": "http-api",
+        "when": "Accéder à la supervision mobile depuis le navigateur.",
+        "entries": [
+          "auto:src/server/index.ts:isMobilePwaEnabled"
+        ],
+        "gateSource": "src/server/mobile/index.ts"
+      }
     },
     {
       "id": "serveur-http",
@@ -1377,7 +1719,14 @@
         "tests/server/catalogue-routes-http-a.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "http-api",
+        "when": "Héberger les routes HTTP et WebSocket.",
+        "entries": [
+          "cli:src/index.ts:server"
+        ]
+      }
     },
     {
       "id": "serveur-mcp",
@@ -1397,7 +1746,14 @@
         "tests/server/mcp/mcp-server-approval.test.ts"
       ],
       "papers": [],
-      "notes": "Tests unitaires présents malgré le ❓ ; un second serveur existe (src/integrations/mcp/mcp-server.ts) — le point d'entrée `buddy mcp serve` charge src/mcp/mcp-server.ts."
+      "notes": "Tests unitaires présents malgré le ❓ ; un second serveur existe (src/integrations/mcp/mcp-server.ts) — le point d'entrée `buddy mcp serve` charge src/mcp/mcp-server.ts.",
+      "wiring": {
+        "domain": "integrations-mcp",
+        "when": "Exposer des outils autorisés à un client MCP.",
+        "entries": [
+          "cli:src/index.ts:mcp-server"
+        ]
+      }
     },
     {
       "id": "pare-feu-competences",
@@ -1418,7 +1774,14 @@
         "tests/security/audit-secaudit-skill-firewall-obfuscation.test.ts"
       ],
       "papers": [],
-      "notes": "Dé-obfuscation étendue à toutes les capacités par défaut ; CODEBUDDY_SKILL_FIREWALL_DEOB_ALL=false la restreint."
+      "notes": "Dé-obfuscation étendue à toutes les capacités par défaut ; CODEBUDDY_SKILL_FIREWALL_DEOB_ALL=false la restreint.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Contrôler les compétences avant leur utilisation.",
+        "entries": [
+          "cli:src/index.ts:skills"
+        ]
+      }
     },
     {
       "id": "validateur-commandes",
@@ -1441,7 +1804,14 @@
         "tests/sandbox/execpolicy.test.ts"
       ],
       "papers": [],
-      "notes": "Défaut connu 24/09 : `rm -rf src` passe tous les validateurs statiques ; seule la classification ExecPolicy distingue lecture et écriture."
+      "notes": "Défaut connu 24/09 : `rm -rf src` passe tous les validateurs statiques ; seule la classification ExecPolicy distingue lecture et écriture.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Vérifier une commande avant son exécution.",
+        "entries": [
+          "tool:bash"
+        ]
+      }
     },
     {
       "id": "garde-secrets",
@@ -1463,7 +1833,15 @@
         "tests/config/secret-sources.test.ts"
       ],
       "papers": [],
-      "notes": "Aucun hook local ne bloque un commit (.husky/pre-commit = lint-staged seul) ; le scan des fichiers suivis est fait en CI par trufflehog (.github/workflows/security.yml:34) ; le code liste détecte/masque, il n'empêche pas l'écriture."
+      "notes": "Aucun hook local ne bloque un commit (.husky/pre-commit = lint-staged seul) ; le scan des fichiers suivis est fait en CI par trufflehog (.github/workflows/security.yml:34) ; le code liste détecte/masque, il n'empêche pas l'écriture.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Repérer des identifiants exposés dans les sources.",
+        "entries": [
+          "tool:scan_secrets",
+          "slash:secrets-scan"
+        ]
+      }
     },
     {
       "id": "garde-deploiement",
@@ -1483,7 +1861,14 @@
         "tests/fleet/audit-secaudit-peer-needs-approval.test.ts"
       ],
       "papers": [],
-      "notes": "Détection par mots-clés (deploy/publish/release/prod/docker… dans la commande, policy-engine.ts:177) : grossière, un chemin de worktree contenant « release » déclenche la garde."
+      "notes": "Détection par mots-clés (deploy/publish/release/prod/docker… dans la commande, policy-engine.ts:177) : grossière, un chemin de worktree contenant « release » déclenche la garde.",
+      "wiring": {
+        "domain": "security-sandbox",
+        "when": "Appliquer les règles de confirmation lors du déploiement.",
+        "entries": [
+          "tool:deploy"
+        ]
+      }
     },
     {
       "id": "nettoyage-sortie",
@@ -1502,7 +1887,14 @@
         "tests/agent/streaming/output-sanitization.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "output-sanitization",
+        "when": "Nettoyer les marqueurs parasites avant affichage.",
+        "entries": [
+          "auto:src/agent/execution/context-pipeline.ts:sanitizeModelOutput"
+        ]
+      }
     },
     {
       "id": "reparation-transcript",
@@ -1522,7 +1914,14 @@
         "tests/context/transcript-repair-hardening.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "context-rag",
+        "when": "Réparer les paires appel et résultat avant reprise du contexte.",
+        "entries": [
+          "auto:src/agent/execution/context-pipeline.ts:repairToolCallPairs"
+        ]
+      }
     },
     {
       "id": "echange-competences-signees",
@@ -1544,7 +1943,15 @@
         "tests/skills/skill-exchange-command-lifecycle.test.ts"
       ],
       "papers": [],
-      "notes": "Défaut 24/09 : l'export ne trouve qu'une compétence fournie sur 8 (fichiers plats `.skill.md`) ; la vérification d'intégrité SHA-256 fonctionne."
+      "notes": "Défaut 24/09 : l'export ne trouve qu'une compétence fournie sur 8 (fichiers plats `.skill.md`) ; la vérification d'intégrité SHA-256 fonctionne.",
+      "wiring": {
+        "domain": "skills",
+        "when": "Échanger et vérifier des compétences signées entre installations.",
+        "entries": [
+          "cli:src/commands/skills-cli/index.ts:exchange"
+        ],
+        "gateSource": "src/skills/skill-exchange.ts"
+      }
     },
     {
       "id": "espace-multi-depots",
@@ -1566,7 +1973,16 @@
         "tests/workspace/ws-cli.test.ts"
       ],
       "papers": [],
-      "notes": ""
+      "notes": "",
+      "wiring": {
+        "domain": "tool-execution",
+        "when": "Lire et chercher dans plusieurs dépôts déclarés.",
+        "entries": [
+          "tool:workspace_search",
+          "tool:workspace_read"
+        ],
+        "gateSource": "src/workspace/workspace-config.ts"
+      }
     },
     {
       "id": "sessions-voyage-temps",
@@ -1588,7 +2004,15 @@
         "tests/commands/replay.test.ts"
       ],
       "papers": [],
-      "notes": "Défaut 24/09 : `replay --at`, décrit comme « inspecter », propose une restauration et bloque sans terminal."
+      "notes": "Défaut 24/09 : `replay --at`, décrit comme « inspecter », propose une restauration et bloque sans terminal.",
+      "wiring": {
+        "domain": "sessions-checkpoints",
+        "when": "Explorer la chronologie d’une session et ses états antérieurs.",
+        "entries": [
+          "slash:timeline"
+        ],
+        "gateSource": "src/commands/handlers/slash-session-handlers.ts"
+      }
     },
     {
       "id": "auto-banc-capacites",
@@ -1609,7 +2033,15 @@
         "tests/agent/self-improvement/capability-benchmark.test.ts"
       ],
       "papers": [],
-      "notes": "Échec 24/09 : ne mesure pas la capacité (consignes sans contexte, réponses attendues propres au dépôt) et recommande un modèle à 0 %."
+      "notes": "Échec 24/09 : ne mesure pas la capacité (consignes sans contexte, réponses attendues propres au dépôt) et recommande un modèle à 0 %.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Mesurer les régressions de capacités sur un banc local.",
+        "entries": [
+          "cli:src/commands/cli/improve-command.ts:bench"
+        ],
+        "gateSource": "src/agent/self-improvement/continuous-benchmark.ts"
+      }
     },
     {
       "id": "configuration-fichier",
@@ -1631,7 +2063,252 @@
         "tests/config/middleware-facades.test.ts"
       ],
       "papers": [],
-      "notes": "Défaut du 24/09 corrigé par fix/config-facades-2026-09-24 : `[middleware]` est branché sur le pipeline (middleware-limits.ts), relu à chaque changement de projet, au profil actif et à la reprise d'une session. Le rechargement à chaud, jamais démarré, est retiré."
+      "notes": "Défaut du 24/09 corrigé par fix/config-facades-2026-09-24 : `[middleware]` est branché sur le pipeline (middleware-limits.ts), relu à chaque changement de projet, au profil actif et à la reprise d'une session. Le rechargement à chaud, jamais démarré, est retiré.",
+      "wiring": {
+        "domain": "configuration",
+        "when": "Consulter ou régler la configuration et les profils.",
+        "entries": [
+          "cli:src/index.ts:config"
+        ]
+      }
+    },
+    {
+      "id": "tool-selection-feedback",
+      "section": "Apprentissage du 26/12",
+      "name": "Mesure des outils manqués",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_TOOL_SELECTION_FEEDBACK",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/execution/tool-selection-strategy.ts"
+      ],
+      "tests": [
+        "tests/agent/execution/agent-executor-loop-guard.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true. Aucun appel de modèle supplémentaire.",
+      "wiring": {
+        "domain": "tool-selection",
+        "when": "Compter les outils demandés absents de la première sélection et les récupérations après tool_search.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:observeSelection"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
+    },
+    {
+      "id": "learning-finalize",
+      "section": "Apprentissage du 26/12",
+      "name": "Finalisation de l’apprentissage",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_LEARNING_FINALIZE",
+      "code": [
+        "src/observability/run-store.ts",
+        "src/agent/learning-agent.ts",
+        "src/index.ts",
+        "src/desktop/codebuddy-engine-adapter.ts",
+        "src/commands/loop-cli.ts"
+      ],
+      "tests": [
+        "tests/agent/learning-finalize.test.ts",
+        "tests/desktop/codebuddy-engine-adapter-workspace.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true. Aucun appel de modèle supplémentaire.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Attendre la rétrospective du projet et compter chaque exécution une fois, sans valider une simple fermeture.",
+        "entries": [
+          "auto:src/index.ts:finalizeRun"
+        ],
+        "gateSource": "src/observability/run-store.ts"
+      }
+    },
+    {
+      "id": "lesson-error-recall",
+      "section": "Apprentissage du 26/12",
+      "name": "Rappel après erreur d’outil",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_LESSON_ERROR_RECALL",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/execution/context-pipeline.ts",
+        "src/agent/lessons-tracker.ts"
+      ],
+      "tests": [
+        "tests/agent/execution/agent-executor-loop-guard.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true. Aucun appel de modèle supplémentaire.",
+      "wiring": {
+        "domain": "context-rag",
+        "when": "Classer les leçons selon la dernière erreur expurgée, une fois par problème et dans le budget habituel.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:lessonErrorQuery"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
+    },
+    {
+      "id": "lesson-outcomes",
+      "section": "Apprentissage du 26/12",
+      "name": "Résultats liés aux leçons",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_LESSON_OUTCOMES",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/lessons-tracker.ts",
+        "src/agent/lesson-provenance.ts",
+        "src/observability/run-store.ts",
+        "src/commands/loop-cli.ts",
+        "src/commands/lessons.ts"
+      ],
+      "tests": [
+        "tests/agent/lesson-provenance.test.ts",
+        "tests/agent/execution/agent-executor-loop-guard.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true. Aucun appel de modèle supplémentaire.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Relier les leçons présentées à une exécution et distinguer application probable et tâche prouvée.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:lessonObserver"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
+    },
+    {
+      "id": "tool-reliability-ranking",
+      "section": "Apprentissage du 26/12",
+      "name": "Fiabilité des outils",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_TOOL_RELIABILITY_RANKING",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/execution/tool-reliability.ts",
+        "src/agent/execution/tool-selection-strategy.ts",
+        "src/codebuddy/tools.ts",
+        "src/tools/tool-selector.ts"
+      ],
+      "tests": [
+        "tests/agent/execution/agent-executor-loop-guard.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true.",
+      "wiring": {
+        "domain": "tool-selection",
+        "when": "Départager les outils de pertinence comparable selon les résultats récents du projet.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:openToolReliability"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
+    },
+    {
+      "id": "capability-hints",
+      "section": "Apprentissage du 26/12",
+      "name": "Suggestions après difficulté",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_CAPABILITY_HINTS",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/execution/capability-hints.ts"
+      ],
+      "tests": [
+        "tests/agent/execution/agent-executor-loop-guard.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true.",
+      "wiring": {
+        "domain": "tool-selection",
+        "when": "Retrouver une fonctionnalité disponible après deux tours en échec sur un même outil.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:suggest"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
+    },
+    {
+      "id": "learning-paired-review",
+      "section": "Apprentissage du 26/12",
+      "name": "Comparaison des propositions de leçons",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_LEARNING_PAIRED_REVIEW",
+      "code": [
+        "src/commands/lessons.ts",
+        "src/agent/lesson-paired-review.ts",
+        "src/agent/lesson-candidate-queue.ts",
+        "src/agent/self-improvement/paired-gate.ts",
+        "src/agent/self-improvement/paired-runner.ts"
+      ],
+      "tests": [
+        "tests/commands/lesson-paired-review.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Comparer les réponses obtenues avec et sans un conseil sur des cas vérifiables.",
+        "entries": [
+          "auto:src/commands/lessons.ts:reviewLessonCandidate"
+        ],
+        "gateSource": "src/commands/lessons.ts"
+      }
+    },
+    {
+      "id": "lesson-retirement-review",
+      "section": "Apprentissage du 26/12",
+      "name": "Revue des retraits de leçons",
+      "proof": [
+        "tests"
+      ],
+      "offByDefault": true,
+      "gate": "CODEBUDDY_LESSON_RETIREMENT_REVIEW",
+      "code": [
+        "src/agent/execution/agent-executor.ts",
+        "src/agent/lesson-retirement.ts",
+        "src/agent/lessons-tracker.ts",
+        "src/observability/run-store.ts",
+        "src/agent/economizer/runtime.ts",
+        "src/commands/lessons.ts",
+        "src/curator/curator.ts"
+      ],
+      "tests": [
+        "tests/agent/execution/agent-executor-loop-guard.test.ts",
+        "tests/agent/economizer/runtime.test.ts"
+      ],
+      "papers": [],
+      "notes": "Activation explicite avec true.",
+      "wiring": {
+        "domain": "self-improvement",
+        "when": "Signaler au curateur les conseils contredits dans plusieurs sessions pour une décision humaine réversible.",
+        "entries": [
+          "auto:src/agent/execution/agent-executor.ts:openLessonRetirement"
+        ],
+        "gateSource": "src/agent/execution/agent-executor.ts"
+      }
     }
   ]
 }

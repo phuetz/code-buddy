@@ -3,6 +3,7 @@ import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 import { checkSecretFileAccess, classifySecretPath, getHomeCredentialRoots, scanTrackedNames } from '../../src/security/secret-files.js';
+import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
 
 const shellHome = 'D:\\AgentHome';
 const userProfile = 'C:\\Users\\Operator';
@@ -37,6 +38,19 @@ describe('classification commune des lecteurs sous Windows', () => {
     vi.stubEnv('HOME', shellHome);
     vi.stubEnv('USERPROFILE', userProfile);
     expect(checkSecretFileAccess(file, 'read', win32).secret).toBe(true);
+  });
+
+  it.each([
+    ['secrets\\{env,key}', true],
+    ['SECRETS/{notes,KEY}', true],
+    ['config\\service.{txt,env}', true],
+    ['secrets\\{notes,public}', false],
+    ['sources\\{env,key}', false],
+    ['config\\service.{ts,js}', false],
+    ['secrets\\.env.example', false],
+  ] as const)('classe le motif Windows %s sans ouvrir de fichier', (pattern, secret) => {
+    expect(checkSecretFileAccess(pattern, 'read', win32).secret).toBe(secret);
+    expect(findCredentialPathInCommand('Get-Content ' + pattern, 'win32') !== null).toBe(secret);
   });
 
   it('garde lisibles les fichiers de configuration publics', () => {

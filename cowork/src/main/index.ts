@@ -30,6 +30,7 @@ import {
   desktopCapturer,
   nativeImage,
   screen,
+  Notification,
 } from 'electron';
 import { join, resolve, dirname, isAbsolute, basename } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -37,6 +38,7 @@ import * as fs from 'fs';
 import { resolveAppVersion } from './app-version';
 import { execFileSync } from 'child_process';
 import { config } from 'dotenv';
+import { createSessionPruner } from './session/session-pruner';
 import { registerProjectIpcHandlers } from './ipc/project-ipc';
 import { registerSubAgentIpcHandlers } from './ipc/subagent-ipc';
 import { registerOrchestratorIpcHandlers } from './ipc/orchestrator-ipc';
@@ -49,6 +51,8 @@ import { wireFleetAggregator } from './fleet/aggregator-wiring';
 import { registerOsIpcHandlers } from './ipc/os-ipc';
 import { setMainWindow, setTray, getMainWindow } from './window-management';
 import { initUpdater } from './updater';
+import { boundQuit } from './quit-deadline';
+import { closeCompanionJournal } from './companion/companion-shutdown';
 import {
   activeSessionIdFromMainWindow,
   registerQuickAskAppshot,
@@ -310,6 +314,7 @@ import {
   controlAutonomyServiceForReview,
   installAutonomyServiceForReview,
   uninstallAutonomyServiceForReview,
+  stopAutonomyTicks,
   runAutonomyTickForReview,
   getAutonomyModelTierForReview,
   getAutonomyServiceLogsForReview,
@@ -407,6 +412,7 @@ moduleWithResolver._resolveFilename = function (
 };
 
 const APP_NAME = 'Code Buddy Studio';
+const COMPANION_RESUME_DELAY_MS = 10_000;
 
 app.setName(APP_NAME);
 
@@ -486,6 +492,7 @@ let configExportService: ConfigExportService | null = null;
 let knowledgeService: KnowledgeService | null = null;
 let projectMemoryServiceRef: ProjectMemoryService | null = null;
 let notificationBridge: NotificationBridge | null = null;
+let browserOperatorBridge: ReturnType<typeof registerBrowserOperatorRuntimeIpcHandlers> | null = null;
 let liveLauncherBridge: ReturnType<typeof registerLiveLauncherIpcHandlers> | null = null;
 let icmIntegration: ICMIntegration | null = null;
 let taskDispatch: TaskDispatch | null = null;
@@ -1780,6 +1787,11 @@ app
     // Boundary approvals are cached only for the exact argv + cwd key.
     log('[main] Embedded engine: workspace sandbox + scoped permission dialog enabled');
 
+    // Turns left aside by the previous exit. Late, so that loading the core does not slow the start.
+    setTimeout(() => {
+      sessionManager?.companionJournal?.resume().catch((error) => logError('[App] Companion journal resume failed:', error));
+    }, COMPANION_RESUME_DELAY_MS).unref();
+
     const recovery = sessionManager.recoverFromTurnJournals();
     if (recovery.sessionsChanged > 0 || recovery.errors > 0) {
       log('[main] Turn journal startup recovery:', recovery);
@@ -2273,7 +2285,7 @@ app
     // warning at every boot. initUpdater drives the in-app UpdateNotification
     // banner (download and restart on the user's click).
     if (app.isPackaged && !isE2E) {
-      void initUpdater();
+      initUpdater().catch((error) => logError('[Updater] Could not start:', error));
     }
 
     if (!isE2E) {
@@ -2445,6 +2457,8 @@ app
 
 // Flag to prevent double cleanup
 let isCleaningUp = false;
+let cleanupFinished = false;
+let lastWindowClosed = false;
 
 // (W6) Wiring — periodic peer discovery via Tailscale + manual YAML.
 // Diffs against the FleetBridge's current peer registry and surfaces
@@ -2495,6 +2509,45 @@ function withTimeout<T>(operation: Promise<T>, timeoutMs: number, label: string)
   }) as Promise<T>;
 }
 
+function quitStep(label: string, stop: () => void): void {
+  try {
+    stop();
+  } catch (error) {
+    logError(`[App] Error stopping ${label}:`, error);
+  }
+}
+
+/** Past this, a closing application that shows nothing looks frozen. */
+const SLOW_QUIT_MS = 3_000;
+
+/** Shown by the system: the windows and the tray icon may already be gone. */
+function tellWhileQuitting(french: string, english: string): void {
+  const body = app.getLocale().startsWith('fr') ? french : english;
+  if (Notification.isSupported()) {
+    new Notification({ title: APP_NAME, body }).show();
+  } else {
+    void dialog.showMessageBox({ type: 'warning', title: APP_NAME, message: body })
+      .catch(error => logError('[App] Quit warning failed:', error));
+  }
+}
+
+/** Synchronous: after it, the process can end at any moment without losing a companion turn. */
+function keepCompanionTurns(): number {
+  return sessionManager?.companionJournal?.prepareToClose() ?? 0;
+}
+
+function checkCompanionTurns(): void {
+  quitStep('companion journal', () => {
+    const lost = keepCompanionTurns();
+    if (lost === 0) return;
+    logError(`[App] ${lost} companion turn(s) neither written nor kept for the next start`);
+    tellWhileQuitting(
+      `La conversation partagée n'a pas pu enregistrer ${lost} message(s). Vérifiez l'espace disque.`,
+      `The shared conversation could not save ${lost} message(s). Check the disk space.`,
+    );
+  });
+}
+
 /**
  * Cleanup all sandbox resources
  * Called on app quit (both Windows and macOS)
@@ -2506,17 +2559,19 @@ async function cleanupSandboxResources(): Promise<void> {
   }
   isCleaningUp = true;
 
-  stopNavServer();
-  skillsManager?.stopStorageMonitoring();
-  scheduledTaskManager?.stop();
-  tray?.destroy();
+  quitStep('navigation server', () => { stopNavServer(); });
+  quitStep('skill monitoring', () => { skillsManager?.stopStorageMonitoring(); });
+  quitStep('scheduled tasks', () => { scheduledTaskManager?.stop(); });
+  quitStep('tray', () => { tray?.destroy(); });
   tray = null;
-  liveLauncherBridge?.shutdown();
+  quitStep('launcher', () => { liveLauncherBridge?.shutdown(); });
   // No Tailscale probe or discovery push while quitting.
-  fleetDiscovery.stop();
+  quitStep('fleet discovery', () => { fleetDiscovery.stop(); });
   // Disarm fleet reconnection now (the sandbox steps below can take tens of
   // seconds) and let the peer sockets close alongside them; awaited, bounded, below.
   const fleetBridgeClosing = shutdownFleetBridgeForQuit(fleetBridge);
+  const companionJournal = sessionManager?.companionJournal;
+  const companionClosing = companionJournal && closeCompanionJournal(companionJournal);
   // No workflow task, confirmation or tool starts while quitting; runs are refused.
   try {
     workflowBridge?.shutdown();
@@ -2539,14 +2594,18 @@ async function cleanupSandboxResources(): Promise<void> {
 
     // Cleanup WSL sessions
     await withTimeout(SandboxSync.cleanupAllSessions(), 30000, 'WSL session cleanup');
+  } catch (error) {
+    logError('[App] Error cleaning up WSL sessions:', error);
+  }
 
+  try {
     // Cleanup Lima sessions
     const { LimaSync } = await import('./sandbox/lima-sync');
     await withTimeout(LimaSync.cleanupAllSessions(), 30000, 'Lima session cleanup');
 
-    log('[App] Sandbox sessions cleanup complete');
+    log('[App] Lima sessions cleanup complete');
   } catch (error) {
-    logError('[App] Error cleaning up sandbox sessions:', error);
+    logError('[App] Error cleaning up Lima sessions:', error);
   }
 
   // Shutdown sandbox adapter
@@ -2557,17 +2616,9 @@ async function cleanupSandboxResources(): Promise<void> {
     logError('[App] Error shutting down sandbox:', error);
   }
 
-  // Flush cross-channel companion turns before database/process teardown.
-  try {
-    await withTimeout(
-      sessionManager?.flushCompanionContinuity() ?? Promise.resolve(),
-      5000,
-      'Companion continuity flush',
-    );
-    log('[App] Companion continuity flushed');
-  } catch (error) {
-    logError('[App] Error flushing companion continuity:', error);
-  }
+  // Never rejects; the local journal and the mirrors each have their own limit.
+  await companionClosing;
+  log('[App] Companion continuity closed');
 
   // Shutdown MCP servers
   try {
@@ -2598,14 +2649,16 @@ async function cleanupSandboxResources(): Promise<void> {
   const fleetBridgeOutcome = await fleetBridgeClosing;
   if (fleetBridgeOutcome === 'closed') log('[App] Fleet bridge closed');
 
-  sessionManager?.dispose();
+  quitStep('sessions', () => { sessionManager?.dispose(); });
+  // A reply can still arrive during the steps above.
+  checkCompanionTurns();
   try {
     closeDatabase();
   } catch (error) {
     logError('[App] Error closing database:', error);
   }
 
-  closeLogFile();
+  quitStep('log file', () => { closeLogFile(); });
 
   // pi-ai doesn't need proxy shutdown
 }
@@ -2645,12 +2698,12 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
-app.on('window-all-closed', async () => {
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin' || process.env.VITE_DEV_SERVER_URL) {
     // On Windows/Linux, closing all windows means quit.
     // On macOS dev mode, also quit — so vite-plugin-electron can restart cleanly
     // without the old process holding the single-instance lock.
-    await cleanupSandboxResources();
+    lastWindowClosed = true;
     app.quit();
   }
   // On macOS production, keep app alive — cleanup happens in before-quit
@@ -2663,47 +2716,58 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
 
 // Handle app quit - before-quit (for macOS Cmd+Q and other quit methods)
 app.on('before-quit', async (event) => {
-  meetingDisplayAudioBroker.dispose();
-  if (globalDictationRegistered) {
-    globalShortcut.unregister(GLOBAL_DICTATION_ACCELERATOR);
-    globalDictationRegistered = false;
-  }
-  quickAskAppshotHandles?.dispose();
-  quickAskAppshotHandles = null;
   if (!isCleaningUp) {
-    // In dev mode, exit quickly — no need for async sandbox cleanup
-    if (process.env.VITE_DEV_SERVER_URL) {
-      stopNavServer();
-      liveLauncherBridge?.shutdown();
-      fleetDiscovery.stop();
+    quitStep('companion journal', () => { keepCompanionTurns(); });
+    quitStep('autonomy', () => { stopAutonomyTicks(); });
+    quitStep('browser', () => { browserOperatorBridge?.dispose(); });
+    quitStep('meeting audio', () => { meetingDisplayAudioBroker.dispose(); });
+    if (globalDictationRegistered) {
+      quitStep('dictation shortcut', () => { globalShortcut.unregister(GLOBAL_DICTATION_ACCELERATOR); });
+      globalDictationRegistered = false;
+    }
+    quitStep('appshot', () => { quickAskAppshotHandles?.dispose(); });
+    quickAskAppshotHandles = null;
+    // Keep full cleanup on last-window close, even during development.
+    if (process.env.VITE_DEV_SERVER_URL && !lastWindowClosed) {
+      isCleaningUp = true;
+      quitStep('navigation server', () => { stopNavServer(); });
+      quitStep('launcher', () => { liveLauncherBridge?.shutdown(); });
+      quitStep('fleet discovery', () => { fleetDiscovery.stop(); });
       // Synchronously disarms fleet reconnection; sockets close best-effort.
       void shutdownFleetBridgeForQuit(fleetBridge);
-      try {
-        workflowBridge?.shutdown();
-      } catch {
-        /* best-effort */
-      }
-      sessionManager?.dispose();
-      try {
-        closeDatabase();
-      } catch {
-        /* best-effort */
-      }
-      closeLogFile();
-      tray?.destroy();
+      quitStep('workflow', () => { workflowBridge?.shutdown(); });
+      quitStep('sessions', () => { sessionManager?.dispose(); });
+      checkCompanionTurns();
+      quitStep('database', () => { closeDatabase(); });
+      quitStep('tray', () => { tray?.destroy(); });
       tray = null;
+      quitStep('log file', () => { closeLogFile(); });
+      cleanupFinished = true;
       return;
     }
     // cleanupSandboxResources sets the re-entrancy flag synchronously before
     // its first await. Setting it here would make that function skip its own
     // cleanup, leaving child processes alive during Electron shutdown.
     event.preventDefault();
+    const slow = setTimeout(() => tellWhileQuitting(
+      "Fermeture en cours : l'application termine d'enregistrer, puis se ferme toute seule.",
+      'Closing: the application is still saving and will leave by itself.',
+    ), SLOW_QUIT_MS);
     try {
       await cleanupSandboxResources();
     } catch (error) {
       logError('[App] before-quit cleanup failed, forcing quit:', error);
     }
+    clearTimeout(slow);
+    cleanupFinished = true;
+    boundQuit(
+      () => app.exit(0),
+      () => `${BrowserWindow.getAllWindows().length} window(s), ${process.getActiveResourcesInfo().join(', ')}`,
+    );
     app.quit();
+  } else if (!cleanupFinished) {
+    // A second signal must not bypass the pending cleanup.
+    event.preventDefault();
   }
 });
 
@@ -2840,7 +2904,7 @@ registerMissionIpcHandlers(() => missionBridge);
 registerSpecIpcHandlers(() => projectManager, configStore);
 registerSpecNextIpcHandlers(() => projectManager);
 liveLauncherBridge = registerLiveLauncherIpcHandlers();
-registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => projectManager });
+browserOperatorBridge = registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => projectManager });
 registerMeetingLiveIpcHandlers({ getMainWindow });
 registerProfilesIpcHandlers();
 
@@ -3517,33 +3581,14 @@ ipcMain.handle('media.export', async (_event, { sourcePath }: { sourcePath: stri
   }
 });
 
-// Bulk session prune (Hermes parity): preview matches + age span, then
-// archive them in one pass. Pinned/archived/active sessions never match.
-ipcMain.handle(
-  'session.prunePreview',
-  async (_event, filter: { olderThanDays?: number; titleMatch?: string; excludeId?: string }) => {
-    const { previewPrune } = await import('../shared/session-prune');
-    if (!sessionManager) return { matches: [], ageSpan: null };
-    const sessions = sessionManager
-      .listSessions()
-      .filter((s) => s.id !== filter.excludeId)
-      .map((s) => ({ id: s.id, title: s.title, pinned: s.pinned, archived: s.archived, updatedAt: s.updatedAt }));
-    const preview = previewPrune(sessions, filter, Date.now());
-    return {
-      matches: preview.matches.map((m) => ({ id: m.id, title: m.title ?? '', updatedAt: m.updatedAt })),
-      ageSpan: preview.ageSpan,
-    };
-  }
+const sessionPruner = createSessionPruner(
+  () => sessionManager,
+  () => activeSessionIdFromMainWindow(getMainWindow()),
+  id => remoteManager.isRemoteSession(id),
+  () => missionBridge?.listMissions() ?? [],
 );
-
-ipcMain.handle('session.pruneApply', async (_event, { ids }: { ids: string[] }) => {
-  if (!sessionManager) return { ok: false, archived: 0 };
-  let archived = 0;
-  for (const id of ids) {
-    if (sessionManager.updateSessionSettings(id, { archived: true })) archived += 1;
-  }
-  return { ok: true, archived };
-});
+ipcMain.handle('session.prunePreview', (_event, filter) => sessionPruner.preview(filter));
+ipcMain.handle('session.pruneApply', (_event, revision: number) => sessionPruner.apply(revision));
 
 ipcMain.handle('session.export', async (_event, sessionId: string, format: 'md' | 'json') => {
   try {

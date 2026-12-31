@@ -30,6 +30,7 @@
  * reproducing the behaviour of `cowork/src/main/engine/codebuddy-engine-runner.ts`.
  */
 
+import { TIMEOUT_CONFIG, SERVER_CONFIG } from '../../config/constants.js';
 import { randomUUID } from 'crypto';
 import { readdirSync } from 'fs';
 import { homedir } from 'os';
@@ -561,6 +562,20 @@ async function runTurn(
   }
 }
 
+/** Dispose the agents of a closed connection, including one still being created. */
+function releaseAgents(state: DesktopConnectionState): void {
+  for (const runtime of state.sessions.values()) {
+    void Promise.resolve(runtime.agentInitializing)
+      .catch(() => undefined)
+      .then(() => {
+        runtime.agent?.dispose?.();
+        runtime.agent = undefined;
+        runtime.agentInitializing = undefined;
+      })
+      .catch((error: unknown) => logger.debug('[desktop-ws] agent disposal failed', { error: String(error) }));
+  }
+}
+
 /** Validate that `value` is a non-empty string. */
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
@@ -577,16 +592,19 @@ async function handleSessionStart(
     sendEvent(ws, { type: 'error', payload: { message: 'session.start requires a non-empty prompt' } });
     return;
   }
+  // The server agent has its full tool set: refuse a restriction rather than claim it.
+  if (Array.isArray(payload.allowedTools) && payload.allowedTools.length > 0) {
+    sendEvent(ws, { type: 'error', payload: { message: 'allowedTools is not supported by this server' } });
+    return;
+  }
   const now = Date.now();
   const session: CoworkSession = {
     id: randomUUID(),
     title: isNonEmptyString(payload.title) ? payload.title : prompt.slice(0, 60),
     status: 'idle',
-    cwd: isNonEmptyString(payload.cwd) ? payload.cwd : undefined,
+    // No cwd: the agent runs in the server's directory, whatever the client asks.
     mountedPaths: [],
-    allowedTools: Array.isArray(payload.allowedTools)
-      ? (payload.allowedTools.filter((t) => typeof t === 'string') as string[])
-      : [],
+    allowedTools: [],
     memoryEnabled: payload.memoryEnabled === true,
     intelligence: {
       thinkingLevel: 'off',
@@ -648,11 +666,11 @@ function handleSessionStop(
   }
   const runtime = state.sessions.get(sessionId);
   if (runtime) {
-    const turn = abortRuntime(runtime);
-    if (turn) {
-      turn.idleStatusSent = true;
+    abortRuntime(runtime);
+    // A turn still unwinding says idle itself once the session can take a message.
+    if (!runtime.activeTurn) {
+      sendEvent(ws, { type: 'session.status', payload: { sessionId, status: 'idle' } });
     }
-    sendEvent(ws, { type: 'session.status', payload: { sessionId, status: 'idle' } });
   }
 }
 
@@ -773,7 +791,7 @@ export async function setupDesktopWebSocket(
   config: ServerConfig
 ): Promise<WebSocketServer> {
   const { WebSocketServer } = await import('ws');
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: SERVER_CONFIG.WS_MAX_PAYLOAD_BYTES });
   desktopWss = wss;
   boundServer = server;
 
@@ -802,6 +820,11 @@ export async function setupDesktopWebSocket(
             'Content-Length: 0\r\n' +
             '\r\n'
         );
+        socket.destroy();
+        return;
+      }
+      if (desktopConnections.size >= (config.maxConnections ?? SERVER_CONFIG.DEFAULT_MAX_CONNECTIONS)) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         socket.destroy();
         return;
       }
@@ -840,12 +863,14 @@ export async function setupDesktopWebSocket(
 
     ws.on('close', () => {
       abortActiveRuntimes(state);
+      releaseAgents(state);
       desktopConnections.delete(ws);
     });
 
     ws.on('error', (error) => {
       logger.error(`[desktop-ws] socket error [${state.id}]`, error);
       abortActiveRuntimes(state);
+      releaseAgents(state);
       desktopConnections.delete(ws);
     });
   });

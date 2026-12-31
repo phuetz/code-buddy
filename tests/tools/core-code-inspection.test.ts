@@ -16,6 +16,13 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('attested core inspection', () => {
+  it.each(['read', 'search'] as const)('filters entire lines before clipping %s evidence', operation => {
+    fs.writeFileSync(path.join(root, 'src/theme.ts'), 'theme demo://fixture:marker' + 'a'.repeat(540) + '@host');
+    const result = inspectCoreCode(core, { operation, query: 'theme', path: operation === 'read' ? 'src/theme.ts' : 'src' });
+    expect(JSON.stringify(result)).toContain('[REDACTED]');
+    expect(JSON.stringify(result)).not.toContain('marker');
+  });
+
   it('returns actual implementation text and numbered search evidence', () => {
     expect(inspectCoreCode(core, { operation: 'read', path: 'src/theme.ts', line: 2 })).toMatchObject({
       path: 'src/theme.ts', line: 2, content: '2: notifyChange();\n3: ',
@@ -58,4 +65,15 @@ describe('attested core inspection', () => {
     fs.writeFileSync(path.join(root, 'src/huge.ts'), 'x'.repeat(512 * 1024 + 1));
     expect(() => inspectCoreCode(core, { operation: 'read', path: 'src/huge.ts' })).toThrow('512 KiB');
   });
+});
+
+it.each(['read', 'search'] as const)('protects interior key lines in %s without renumbering public evidence', operation => {
+  fs.writeFileSync(path.join(root, 'src/theme.ts'), [
+    '-----BEGIN ' + 'PRIVATE KEY-----', 'needle fixture-marker', '-----END ' + 'PRIVATE KEY-----', 'needle public',
+  ].join('\n'));
+  const result = inspectCoreCode(core, { operation, query: 'needle', line: 2, path: operation === 'read' ? 'src/theme.ts' : 'src' });
+  expect(JSON.stringify(result)).not.toContain('marker');
+  if (operation === 'read') {
+    expect(result).toMatchObject({ content: '2: [REDACTED:private_key]\n3: [REDACTED:private_key]\n4: needle public' });
+  } else expect(result).toMatchObject({ matches: [{ line: 4, text: 'needle public' }] });
 });

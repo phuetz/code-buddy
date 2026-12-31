@@ -143,6 +143,7 @@ export async function runIssuePipeline(
 
   // ── Step 5: Create PR ────────────────────────────────────────
   let prUrl: string | undefined;
+  let committed = false;
 
   try {
     // Stage and commit changes
@@ -150,6 +151,7 @@ export async function runIssuePipeline(
 
     const commitMsg = `feat: resolve #${issue.number} — ${issue.title}`;
     execFileSync('git', withGitSafety(['commit', '-m', commitMsg]), { stdio: 'pipe' });
+    committed = true;
 
     // Push branch
     execFileSync('git', withGitSafety(['push', '-u', 'origin', branch]), { stdio: 'pipe' });
@@ -180,7 +182,14 @@ export async function runIssuePipeline(
     const msg = err instanceof Error ? err.message : String(err);
     logger.warn(`PR creation failed: ${msg}`);
     console.error(`\nWarning: PR creation failed: ${msg}`);
-    console.log('Changes are committed on branch:', branch);
+    if (committed) console.log('Changes are committed on branch:', branch);
+    return {
+      issueNumber: issue.number,
+      branch,
+      runId: result.runId,
+      status: 'failed',
+      error: `PR creation failed: ${msg}`,
+    };
   }
 
   return {

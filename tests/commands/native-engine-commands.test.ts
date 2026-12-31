@@ -106,10 +106,17 @@ jest.mock('../../src/fleet/colab-swarm.js', () => ({
 let capturedServiceConfig: Record<string, unknown> | undefined;
 const mockServiceInstall = jest.fn(async () => ({ success: true, servicePath: '/x.service', platform: 'linux' }));
 const mockServiceUninstall = jest.fn(async () => ({ success: true, servicePath: '/x.service', platform: 'linux' }));
+const mockServiceControl = jest.fn(async () => ({ success: true, platform: 'linux' }));
+const mockServiceStatus = jest.fn(async () => ({ installed: true, running: true, platform: 'linux' }));
 jest.mock('../../src/daemon/service-installer.js', () => ({
   ServiceInstaller: jest.fn(function(config: Record<string, unknown>) {
     capturedServiceConfig = config;
-    return { install: mockServiceInstall, uninstall: mockServiceUninstall };
+    return {
+      install: mockServiceInstall,
+      uninstall: mockServiceUninstall,
+      control: mockServiceControl,
+      status: mockServiceStatus,
+    };
   }),
 }));
 
@@ -1047,6 +1054,20 @@ describe('Native Engine CLI Commands', () => {
         expect(processExitSpy).toHaveBeenCalledWith(1);
       });
 
+      it('exits non-zero for an invalid signature reported as JSON', async () => {
+        mockSkillsHub.info.mockReturnValue({
+          installed: { name: 's', version: '1.0.0', signature: { keyId: 'rogue' } },
+          content: 'CONTENT',
+          integrityOk: false,
+        });
+        mockSkillsHub.verifySkillContentSignature.mockReturnValue({ status: 'invalid', keyId: 'rogue' });
+
+        await program.parseAsync(['node', 'test', 'hub', 'verify', 's', '--json']);
+
+        expect(JSON.parse(getLogOutput()).verification.status).toBe('invalid');
+        expect(process.exitCode).toBe(1);
+      });
+
       it('errors when the skill is missing', async () => {
         mockSkillsHub.info.mockReturnValue(null);
 
@@ -1132,6 +1153,15 @@ describe('Native Engine CLI Commands', () => {
 
         expect(mockSkillsHub.setKeyTrust).toHaveBeenCalledWith('acme', 'official', {});
         expect(getLogOutput()).toContain('Trust updated: acme -> official');
+      });
+
+      it('exits non-zero when JSON trust output reports a missing key', async () => {
+        mockSkillsHub.setKeyTrust.mockReturnValue(null);
+
+        await program.parseAsync(['node', 'test', 'hub', 'keys', 'trust', 'missing', 'official', '--json']);
+
+        expect(JSON.parse(getLogOutput()).key).toBeNull();
+        expect(process.exitCode).toBe(1);
       });
     });
   });
@@ -1244,6 +1274,22 @@ describe('Native Engine CLI Commands', () => {
       expect(processExitSpy).toHaveBeenCalledWith(1);
     });
 
+    it('rejects --max-ticks without --watch instead of silently running one tick', async () => {
+      await program.parseAsync([
+        'node', 'test', 'autonomy', 'run', '--max-ticks', '5', '--executor', 'invalid',
+      ]);
+      expect(getErrorOutput()).toContain('--max-ticks requires --watch');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it('rejects a non-positive or malformed --max-ticks value', async () => {
+      await program.parseAsync([
+        'node', 'test', 'autonomy', 'run', '--watch', '--max-ticks', 'abc', '--executor', 'invalid',
+      ]);
+      expect(getErrorOutput()).toContain('--max-ticks must be a positive integer');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+    });
+
     it('installs the autonomy systemd service with local-model env + watch args', async () => {
       const tmp = require('path').join(require('os').tmpdir(), 'cb-autonomy-svc-test');
       await program.parseAsync(['node', 'test', 'autonomy', 'install', '--dir', tmp, '--model', 'qwen2.5:7b-instruct']);
@@ -1272,6 +1318,25 @@ describe('Native Engine CLI Commands', () => {
       await program.parseAsync(['node', 'test', 'autonomy', 'uninstall']);
       expect(mockServiceUninstall).toHaveBeenCalled();
       expect(getLogOutput()).toContain('Autonomy service removed');
+    });
+
+    it.each([
+      ['install', async () => {
+        mockServiceInstall.mockResolvedValueOnce({ success: false, platform: 'linux', error: 'install failed' });
+        const tmp = require('path').join(require('os').tmpdir(), 'cb-autonomy-svc-test');
+        await program.parseAsync(['node', 'test', 'autonomy', 'install', '--dir', tmp, '--json']);
+      }],
+      ['service', async () => {
+        mockServiceControl.mockResolvedValueOnce({ success: false, platform: 'linux', error: 'start failed' });
+        await program.parseAsync(['node', 'test', 'autonomy', 'service', 'start', '--json']);
+      }],
+      ['uninstall', async () => {
+        mockServiceUninstall.mockResolvedValueOnce({ success: false, platform: 'linux', error: 'uninstall failed' });
+        await program.parseAsync(['node', 'test', 'autonomy', 'uninstall', '--json']);
+      }],
+    ])('exits non-zero when autonomy %s fails with JSON output', async (_command, run) => {
+      await run();
+      expect(process.exitCode).toBe(1);
     });
   });
 
@@ -1333,6 +1398,15 @@ describe('Native Engine CLI Commands', () => {
       await program.parseAsync(['node', 'test', 'gateway-pairing', 'approve', 'ghost']);
       expect(getErrorOutput()).toContain('Failed to approve: unknown device');
       expect(processExitSpy).toHaveBeenCalledWith(1);
+    });
+
+    it.each(['web', ''])('rejects invalid role %j without approving the device', async (role) => {
+      await program.parseAsync([
+        'node', 'test', 'gateway-pairing', 'approve', 'dev-1', '--role', role,
+      ]);
+      expect(getErrorOutput()).toContain('Invalid device role');
+      expect(processExitSpy).toHaveBeenCalledWith(1);
+      expect(mockPairingStore.approve).not.toHaveBeenCalled();
     });
 
     it('rejects a pending device', async () => {

@@ -1,4 +1,4 @@
-import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 import { spawnSync } from 'node:child_process';
 import { getShellConfiguration } from '../utils/shell-configuration.js';
 import type { ToolResult } from '../types/index.js';
@@ -12,8 +12,8 @@ export async function runInteractiveShell(
   if (!stdin.isTTY || !stdout.isTTY) {
     return { success: false, error: 'Interactive shell requires a terminal.' };
   }
-  const refusal = await trackedSecretShellRefusal(process.cwd());
-  if (refusal) return { success: false, error: refusal };
+  const refusal = await refuseTrackedSecretExecution(process.cwd());
+  if (refusal) return refusal;
   const wasRaw = stdin.isRaw;
   const wasPaused = stdin.isPaused();
   const shell = getShellConfiguration();

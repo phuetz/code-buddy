@@ -1,10 +1,16 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DockerSandbox } from '../../src/sandbox/docker-sandbox.js';
 import { logger } from '../../src/utils/logger.js';
 import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
+
+vi.mock('child_process', async (importOriginal) => {
+  const cp = await importOriginal<typeof import('node:child_process')>();
+  const { dockerCli } = await import('../helpers/docker-cli.js');
+  return { ...cp, ...dockerCli(cp) };
+});
 
 // Each CLI invocation shares the daemon's state on disk. A request accepted
 // before the launcher dies can still complete after the first lookup misses.
@@ -79,16 +85,13 @@ if (op === 'run') {
 }
 `;
 
-// Executable shebang fixture and POSIX process signals.
-describe.skipIf(process.platform === 'win32')('Docker container lifecycle', () => {
+describe('Docker container lifecycle', () => {
   let dir: string;
   const read = (name: string) => readFileSync(join(dir, name), 'utf8');
   beforeEach(() => {
     dir = makeTmpDir('docker-life-');
-    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-    writeFileSync(join(dir, 'docker'), docker, { mode: 0o755 });
+    writeFileSync(join(dir, 'docker.cjs'), docker);
     vi.stubEnv('FAKE_DOCKER', dir);
-    vi.stubEnv('PATH', dir + delimiter + process.env.PATH);
     vi.spyOn(logger, 'warn').mockImplementation(() => {});
   });
   afterEach(() => {
@@ -196,13 +199,31 @@ describe.skipIf(process.platform === 'win32')('Docker container lifecycle', () =
     const result = spawnSync(
       process.execPath,
       [
-        '--import',
-        'tsx',
+        '--experimental-transform-types',
         '--input-type=module',
         '-e',
         `
-      import { DockerSandbox } from './src/sandbox/docker-sandbox.ts';
-      import { logger } from './src/utils/logger.ts';
+      // This separate process has no Vitest module registry.
+      import cp from 'node:child_process';
+      import { registerHooks, syncBuiltinESMExports } from 'node:module';
+      import { existsSync } from 'node:fs';
+      // Resolve the repository's .js specifiers against the live TypeScript
+      // sources without a tsx cache (service accounts can lack os.userInfo).
+      const src = new URL('./src/', import.meta.url).href;
+      registerHooks({
+        resolve(specifier, context, next) {
+          if (context.parentURL?.startsWith(src) && specifier.startsWith('.') && specifier.endsWith('.js')) {
+            const ts = new URL(specifier.slice(0, -3) + '.ts', context.parentURL);
+            if (existsSync(ts)) return next(ts.href, context);
+          }
+          return next(specifier, context);
+        },
+      });
+      import { dockerCli } from './tests/helpers/docker-cli.ts';
+      Object.assign(cp, dockerCli(cp));
+      syncBuiltinESMExports();
+      const { DockerSandbox } = await import('./src/sandbox/docker-sandbox.ts');
+      const { logger } = await import('./src/utils/logger.ts');
       import { readFileSync, writeFileSync } from 'node:fs';
       const path = file => process.env.FAKE_DOCKER + '/' + file;
       const read = file => readFileSync(path(file), 'utf8');
@@ -224,7 +245,11 @@ describe.skipIf(process.platform === 'win32')('Docker container lifecycle', () =
     return result;
   }
 
-  it.each(['exit', 'SIGINT', 'SIGTERM'])('guards ownership and terminates on %s', (event) => {
+  // On Windows process.kill terminates the child directly. It cannot deliver
+  // a catchable POSIX signal or report its default signal disposition.
+  const signalReason = 'process.kill on Windows cannot deliver a catchable POSIX signal';
+  it.for(['exit', 'SIGINT', 'SIGTERM'])('guards ownership and terminates on %s', (event, ctx) => {
+    if (event !== 'exit' && process.platform === 'win32') ctx.skip(signalReason);
     const result = child(`
       await start('created');
       await new DockerSandbox().executeStreaming('collision').next();
@@ -244,7 +269,8 @@ describe.skipIf(process.platform === 'win32')('Docker container lifecycle', () =
     else expect(result.signal).toBe(event);
   });
 
-  it.each(['SIGINT', 'SIGTERM'])('stays armed alongside another %s listener', (event) => {
+  it.for(['SIGINT', 'SIGTERM'])('stays armed alongside another %s listener', (event, ctx) => {
+    if (process.platform === 'win32') ctx.skip(signalReason);
     const result = child(`
       let calls = 0;
       process.on('${event}', () => calls++);
@@ -289,11 +315,12 @@ describe.skipIf(process.platform === 'win32')('Docker container lifecycle', () =
     expect(read('calls').match(/^inspect /gm)).toHaveLength(2);
   });
 
-  it.each([
+  it.for([
     ['exit', 'hang'],
     ['SIGINT', 'inspectHang'],
     ['SIGTERM', 'hang'],
-  ])('shares the deadline on %s despite %s', (event, mode) => {
+  ])('shares the deadline on %s despite %s', ([event, mode], ctx) => {
+    if (event !== 'exit' && process.platform === 'win32') ctx.skip(signalReason);
     const result = child(`
       await start('${mode}');
       await start('created');

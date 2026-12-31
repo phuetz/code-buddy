@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyLines, previewLines, previewPrefix } from './tool-preview.js';
 import * as path from "path";
 import { ToolResult, EditorCommand, getErrorMessage } from "../types/index.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
@@ -7,10 +8,9 @@ import { Disposable, registerDisposable } from "../utils/disposable.js";
 import { logger } from "../utils/logger.js";
 import {
   findBestFuzzyMatch,
-  generateFuzzyDiff,
   suggestWhitespaceFixes,
 } from "../utils/fuzzy-match.js";
-import { explainEditMismatch, hasAppliedBlock } from '../utils/edit-diagnostics.js';
+import { editMismatchEvidence, explainEditMismatch, hasAppliedBlock } from '../utils/edit-diagnostics.js';
 import { multiStrategyMatch } from "../utils/multi-strategy-match.js";
 import { UnifiedVfsRouter } from "../services/vfs/unified-vfs-router.js";
 import { diffHeaderPath, generateDiff as sharedGenerateDiff, PROPOSED_CHANGE_PREFIX } from "../utils/diff-generator.js";
@@ -163,13 +163,13 @@ export class TextEditorTool implements Disposable {
         }
 
         const content = await this.vfs.readFile(resolvedPath, "utf-8");
-        const lines = content.split("\n");
+        const lines = maskKeyLines(content.split("\n"));
 
         if (viewRange) {
           const [start, end] = viewRange;
           const selectedLines = lines.slice(start - 1, end);
           const numberedLines = selectedLines
-            .map((line, idx) => `${start + idx}: ${line}`)
+            .map((line, idx) => `${start + idx}: ${cleanPreviewValue(line)}`)
             .join("\n");
 
           return {
@@ -185,7 +185,7 @@ export class TextEditorTool implements Disposable {
 
         if (totalLines <= maxFullDisplayLines) {
           const numberedLines = lines
-            .map((line, idx) => `${idx + 1}: ${line}`)
+            .map((line, idx) => `${idx + 1}: ${cleanPreviewValue(line)}`)
             .join("\n");
           return {
             success: true,
@@ -195,11 +195,11 @@ export class TextEditorTool implements Disposable {
 
         // For very large files, keep both start and end context.
         const headLines = lines.slice(0, headDisplayLines)
-          .map((line, idx) => `${idx + 1}: ${line}`)
+          .map((line, idx) => `${idx + 1}: ${cleanPreviewValue(line)}`)
           .join("\n");
         const tailStartLine = totalLines - tailDisplayLines + 1;
         const tailLines = lines.slice(-tailDisplayLines)
-          .map((line, idx) => `${tailStartLine + idx}: ${line}`)
+          .map((line, idx) => `${tailStartLine + idx}: ${cleanPreviewValue(line)}`)
           .join("\n");
         const omitted = totalLines - headDisplayLines - tailDisplayLines;
         const omittedStart = headDisplayLines + 1;
@@ -313,9 +313,8 @@ export class TextEditorTool implements Disposable {
         // All strategies failed — fall back to LCS-based fuzzy as last resort
         const lcsResult = findBestFuzzyMatch(content, oldStr, 0.9);
         if (lcsResult) {
-          const fuzzyDiff = generateFuzzyDiff(oldStr, lcsResult.match, filePath, lcsResult);
-          logger.debug("LCS fuzzy match applied", { diff: fuzzyDiff });
-          matchDiagnostic = `Match recovered using LCS fuzzy matching.\n${explainEditMismatch(content, originalOldStr)}`;
+          logger.debug("LCS fuzzy match applied", { startIndex: lcsResult.startIndex });
+          matchDiagnostic = `Match recovered using LCS fuzzy matching.\n${explainEditMismatch(content, originalOldStr, lcsResult.startIndex)}`;
           // A '\r' ending the last window line belongs to the line ending.
           oldStr = lcsResult.match.endsWith("\r") && !oldStr.endsWith("\r")
             ? lcsResult.match.slice(0, -1)
@@ -325,8 +324,8 @@ export class TextEditorTool implements Disposable {
           candidates = lcsResult.ties ?? 1;
         } else {
           const suggestions = suggestWhitespaceFixes(oldStr, content);
-          const mismatch = explainEditMismatch(content, oldStr);
-          let errorMessage = `String not found in file: "${oldStr.substring(0, 100)}${oldStr.length > 100 ? '...' : ''}"`;
+          const { diagnostic: mismatch, request: safe } = editMismatchEvidence(content, oldStr);
+          let errorMessage = `String not found in file: "${previewPrefix(safe, 100)}${safe.length > 100 ? '...' : ''}"`;
 
           if (suggestions.length > 0) {
             errorMessage += '\n\nPossible issues:\n' + suggestions.map(s => `  - ${s}`).join('\n');
@@ -345,7 +344,7 @@ export class TextEditorTool implements Disposable {
         // Used a non-exact strategy — log and use the matched text
         logger.debug(`Edit match via ${strategyResult.strategy} strategy (confidence: ${strategyResult.confidence.toFixed(2)})`);
         const searched = oldStr;
-        matchDiagnostic = `Match recovered using ${strategyResult.strategy} whitespace/text matching.\n${explainEditMismatch(content, originalOldStr)}`;
+        matchDiagnostic = `Match recovered using ${strategyResult.strategy} whitespace/text matching.\n${explainEditMismatch(content, originalOldStr, strategyResult.index)}`;
         oldStr = strategyResult.matched;
         // Line-based flexible match: old_str may have omitted the block's
         // indentation, so new_str is re-based onto the indentation found.
@@ -423,7 +422,7 @@ export class TextEditorTool implements Disposable {
             {
               operation: `Edit file${replaceAll && occurrences > 1 ? ` (${occurrences} occurrences)` : ''}`,
               filename: filePath,
-              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, preview: diffContent }, process.cwd()),
+              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: content, after: previewContent }, process.cwd()),
               showVSCodeOpen: false,
               content: diffContent,
             },
@@ -518,8 +517,13 @@ export class TextEditorTool implements Disposable {
       // replaced: it is the agent's own output, not user data.
       let previousContent: string | undefined;
       if (await this.vfs.exists(resolvedPath)) {
-        const stats = await this.vfs.stat(resolvedPath);
-        if (stats.isFile()) {
+        // Windows access() can see a dangling link even though stat() cannot
+        // find its target. The VFS revalidates the write at the point of use.
+        const stats = await this.vfs.stat(resolvedPath).catch((error: NodeJS.ErrnoException) => {
+          if (process.platform === 'win32' && error.code === 'ENOENT') return undefined;
+          throw error;
+        });
+        if (stats?.isFile()) {
           const ownHash = this.selfWritten.get(resolvedPath);
           const current = ownHash ? await this.vfs.readFile(resolvedPath, 'utf-8') : undefined;
           if (!ownHash || current === undefined || this.computeHash(current) !== ownHash) {
@@ -549,7 +553,7 @@ export class TextEditorTool implements Disposable {
       // Check if user has already accepted file operations for this session
       if (this.shouldReviewFileChange()) {
         // Create a diff-style preview for file creation
-        const contentLines = content.split("\n");
+        const contentLines = previewLines(content);
         const diffContent = [
           `Will create ${filePath}`,
           `--- /dev/null`,
@@ -563,7 +567,7 @@ export class TextEditorTool implements Disposable {
             {
               operation: "Write",
               filename: filePath,
-              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, preview: diffContent }, process.cwd()),
+              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: previousContent, after: content }, process.cwd()),
               showVSCodeOpen: false,
               content: diffContent,
             },
@@ -724,7 +728,7 @@ export class TextEditorTool implements Disposable {
             {
               operation: `Replace lines ${startLine}-${endLine}`,
               filename: filePath,
-              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, preview: diffContent }, process.cwd()),
+              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: fileContent, after: newLines.join('\n') }, process.cwd()),
               showVSCodeOpen: false,
               content: diffContent,
             },
@@ -853,7 +857,7 @@ export class TextEditorTool implements Disposable {
             {
               operation: `Insert at line ${insertLine}`,
               filename: filePath,
-              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, preview: diffContent }, process.cwd()),
+              approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: fileContent, after: previewLines.join('\n') }, process.cwd()),
               showVSCodeOpen: false,
               content: diffContent,
             },

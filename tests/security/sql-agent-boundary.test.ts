@@ -1,3 +1,4 @@
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -49,7 +50,7 @@ describe('SQLAgent boundaries with real SQLite', () => {
     const file = path.join(root, 'outside.json'); fs.writeFileSync(file, '[{"value":42}]');
     expect((await query('SELECT * FROM outside', [file])).success).toBe(false);
   });
-  it.skipIf(process.platform === 'win32')('refuses reading through a symlink outside the workspace', async () => {
+  it.skipIf(!canCreateSymlink())('refuses reading through a symlink outside the workspace', async () => {
     const file = path.join(root, 'outside.json'); fs.writeFileSync(file, '[{"value":42}]'); fs.symlinkSync(file, 'alias.json');
     expect((await query('SELECT * FROM alias', ['alias.json'])).success).toBe(false);
   });

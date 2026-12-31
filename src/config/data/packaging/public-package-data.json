@@ -4,11 +4,13 @@
   "azure-models.json",
   "chatgpt-subscription.json",
   "client-runtime.json",
+  "command-forms.json",
   "cowork-models.json",
   "fallbacks.json",
   "fleet-models.json",
   "harness-family-aliases.json",
   "host-execution-policy.json",
+  "imported-skill-tools.json",
   "local-model-policy.json",
   "local-subtasks.json",
   "model-capabilities.json",
@@ -28,5 +30,6 @@
   "voice-reachy.json",
   "vision-rtdetr.json",
   "voice-stt-gpu.json",
+  "windows-programs.json",
   "xai-subscription.json"
 ]

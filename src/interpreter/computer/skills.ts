@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Computer Skills Module
  *
@@ -699,6 +700,7 @@ export class ComputerSkills extends EventEmitter {
     // Interpolate template variables
     const command = this.interpolate(step.content, context);
 
+    assertHostLaunch();
     const { stdout, stderr } = await execAsync(command, { timeout: 30000 });
     return { stdout: stdout.trim(), stderr: stderr.trim() };
   }

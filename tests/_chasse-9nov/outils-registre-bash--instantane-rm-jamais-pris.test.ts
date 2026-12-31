@@ -18,6 +18,7 @@ import {
 } from '../../src/security/permission-modes.js';
 import { PolicyEngine } from '../../src/security/policy-engine.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { getCheckpointManager } from '../../src/checkpoints/checkpoint-manager.js';
 import * as executionPolicyModule from '../../src/tools/bash/execution-policy.js';
@@ -77,12 +78,13 @@ describe('instantané Bash avant rm (docs/security.md:147)', () => {
   }
 
   it('la politique envoie `rm victim.txt` au bac à sable (chemin par défaut)', async () => {
-    await expect(evaluateShellExecution('rm victim.txt', dir)).resolves.toMatchObject({
-      action: 'sandbox',
-    });
+    await expect(evaluateShellExecution('rm victim.txt', dir)).resolves.toMatchObject(
+      process.platform === 'win32' ? { action: 'ask', reviewOnly: true } : { action: 'sandbox' },
+    );
   });
 
   it('chemin bac à sable (execute) : instantané de dir/victim.txt avant exécution', async () => {
+    const review = process.platform === 'win32' ? approveUnknownForms() : undefined;
     const sandboxSpy = vi
       .spyOn(executionPolicyModule, 'executeInWorkspaceSandbox')
       .mockResolvedValue(sandboxSuccess as never);
@@ -90,12 +92,16 @@ describe('instantané Bash avant rm (docs/security.md:147)', () => {
     const result = await tool.execute('rm victim.txt', 10000, dir);
     tool.dispose();
 
+    if (review) expect(review).toHaveBeenCalledWith(
+      expect.objectContaining({ localTerminalOnly: true, forcePrompt: true, filename: 'rm victim.txt' }), 'bash',
+    );
     expect(sandboxSpy).toHaveBeenCalled();
     expect(result.success).toBe(true);
     expect(checkpointedPaths()).toEqual([path.normalize(victim)]);
   });
 
   it('chemin en flux (executeStreaming) : instantané de dir/victim.txt avant exécution', async () => {
+    const review = process.platform === 'win32' ? approveUnknownForms() : undefined;
     const sandboxSpy = vi
       .spyOn(executionPolicyModule, 'executeInWorkspaceSandbox')
       .mockResolvedValue(sandboxSuccess as never);
@@ -105,6 +111,9 @@ describe('instantané Bash avant rm (docs/security.md:147)', () => {
     while (!step.done) step = await gen.next();
     tool.dispose();
 
+    if (review) expect(review).toHaveBeenCalledWith(
+      expect.objectContaining({ localTerminalOnly: true, forcePrompt: true, filename: 'rm victim.txt' }), 'bash',
+    );
     expect(sandboxSpy).toHaveBeenCalled();
     expect(step.value.success).toBe(true);
     expect(checkpointedPaths()).toEqual([path.normalize(victim)]);
@@ -113,6 +122,7 @@ describe('instantané Bash avant rm (docs/security.md:147)', () => {
   it('accès direct après escalade approuvée : l’instantané vise dir/victim.txt, pas process.cwd()', async () => {
     vi.spyOn(executionPolicyModule, 'executeInWorkspaceSandbox').mockResolvedValue({
       available: false,
+      unavailableBackend: true,
       reason: 'Workspace sandbox unavailable',
     } as never);
     vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({

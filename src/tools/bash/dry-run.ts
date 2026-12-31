@@ -1,28 +1,13 @@
-/**
- * Essai à blanc d'une commande shell.
- *
- * Rejoue, sans lancer la commande demandée, les portes que `BashTool.executeInternal` franchit
- * avant de créer un processus, dans le même ordre, et nomme celle qui décide :
- * schéma d'entrée → sûreté de la commande → validateur statique (règles
- * `deny` de exec-approvals.json comprises) → gestionnaire de bac à sable →
- * politique d'exécution (mode de permission, règle déclarative, PolicyEngine,
- * règles execpolicy). Quand la politique demande une approbation, les portes
- * déterministes de `ConfirmationService.requestConfirmation` sont rejouées pour
- * une session neuve. Utilisé par `buddy approvals test`.
- *
- * Limites, signalées dans `notes` : la réécriture RTK n'est pas appliquée,
- * seules les sondes de disponibilité des bacs peuvent être lancées ; les autorisations « ne plus demander »
- * d'une session déjà ouverte ne sont pas visibles depuis un autre processus.
- */
-
+/** Replay admission and policy for a fresh session without launching the requested command. */
+import { trackedSecretShellRefusal } from '../../security/tracked-secret-shell.js';
 import {
   bashToolSchemas,
   validateWithSchema,
-  validateCommand as validateCommandSafety,
 } from '../../utils/input-validator.js';
-import { validateCommand as validateStaticCommand } from './command-validator.js';
+import { checkCommand, reviewMotives } from './command-review.js';
 import { getSandboxManager } from '../../security/sandbox.js';
-import { evaluateShellExecution, workspaceSandboxUnavailableReason } from './execution-policy.js';
+import { evaluateShellExecution, workspaceSandboxIssue } from './execution-policy.js';
+import { refusalBeforeQuestion } from './unconfined-escalation.js';
 import { findImportedScriptHits } from './imported-skill-guard.js';
 import { explainDeclarativePermission } from '../../security/declarative-rules.js';
 import { getPermissionModeManager } from '../../security/permission-modes.js';
@@ -79,29 +64,27 @@ export async function explainShellCommand(
     return { ...base, ...extra, outcome: 'blocked', decidedBy: gate, reason, steps, notes: [...COMMON_NOTES] };
   };
 
+  const refusal = await trackedSecretShellRefusal(cwd);
+  if (refusal) return blocked('git-admission', refusal);
   const schema = validateWithSchema(bashToolSchemas.execute, { command, timeout: 30000 }, 'execute');
   if (!schema.valid) return blocked('input-schema', `Invalid input: ${schema.error}`);
   steps.push({ gate: 'input-schema', verdict: 'pass' });
 
-  const safety = validateCommandSafety(command);
-  if (!safety.valid) return blocked('command-safety', `Command blocked: ${safety.error}`);
-  steps.push({ gate: 'command-safety', verdict: 'pass' });
-
-  const staticValidation = validateStaticCommand(command, undefined, { cwd });
-  if (!staticValidation.valid) return blocked('static-validator', `Command blocked: ${staticValidation.reason}`);
-  steps.push({ gate: 'static-validator', verdict: 'pass' });
-
-  const sandboxValidation = getSandboxManager().validateCommand(command);
-  if (!sandboxValidation.valid) return blocked('sandbox-manager', `Command blocked: ${sandboxValidation.reason}`);
-  steps.push({ gate: 'sandbox-manager', verdict: 'pass' });
+  const checked = checkCommand(command, cwd, getSandboxManager());
+  base.command = command = checked.command;
+  for (const gate of ['command-safety', 'static-validator', 'sandbox-manager']) {
+    if (!checked.valid && !checked.unknown && checked.gate === gate) return blocked(gate, `Command blocked: ${checked.reason}`);
+    if (checked.unknown && gate === checked.gate) continue;
+    steps.push({ gate, verdict: 'pass' });
+  }
 
   const modeDecision = getPermissionModeManager().checkPermission(command, 'bash');
   if (!modeDecision.allowed) return blocked('permission-mode', modeDecision.reason);
 
-  if (isBareChangeDirectory(command)) {
+  if (checked.valid && isBareChangeDirectory(command, checked.parsed)) {
     try {
       const sessionRoot = workspaceRoot && workspaceRoot.trim().length > 0 ? workspaceRoot : cwd;
-      const directory = resolveSessionDirectory(command, cwd, sessionRoot);
+      const directory = resolveSessionDirectory(command, cwd, sessionRoot, checked.parsed);
       if (!directory.inside) {
         steps.push({ gate: 'change-directory', verdict: 'ask' });
         return { ...base, outcome: 'needs-approval', decidedBy: 'change-directory', reason: 'Changing directory outside the initial workspace requires explicit approval', steps, notes: [...COMMON_NOTES] };
@@ -120,8 +103,8 @@ export async function explainShellCommand(
     };
   }
 
-  const declarative = explainDeclarativePermission('Bash', { command }, cwd);
-  const policy = await evaluateShellExecution(command, cwd);
+  const declarative = explainDeclarativePermission('Bash', { command }, cwd, checked.parsed);
+  const policy = await evaluateShellExecution(command, cwd, checked.parsed);
   const matchedRule = policy.matchedRule
     ?? policy.segmentEvaluations.find((segment) => segment.matchedRule)?.matchedRule
     ?? null;
@@ -133,14 +116,31 @@ export async function explainShellCommand(
   };
 
   if (policy.action === 'deny') {
-    const gate = !modeDecision.allowed
-      ? 'permission-mode'
-      : declarative.decision === 'deny'
-        ? 'declarative-rule'
-        : matchedRule?.action === 'deny' || policy.segmentEvaluations.some((segment) => segment.action === 'deny')
-          ? 'exec-policy'
-          : 'policy-engine';
+    const gate = declarative.decision === 'deny'
+      ? 'declarative-rule'
+      : matchedRule?.action === 'deny' || policy.segmentEvaluations.some((segment) => segment.action === 'deny')
+        ? 'exec-policy'
+        : 'policy-engine';
     return blocked(gate, `Command blocked by execution policy: ${policy.reason}`, detailFields);
+  }
+
+  const issue = policy.action === 'sandbox' || policy.reviewOnly
+    ? await workspaceSandboxIssue(command, cwd) : undefined;
+  const final = await refusalBeforeQuestion(policy, checked.unknown, command, cwd, issue);
+  if (final) {
+    const result = blocked(final.gate, final.reason, detailFields);
+    if (policy.sensitiveCommand) result.notes.push(SECRET_OR_DEPLOYMENT_APPROVAL_REASON);
+    return result;
+  }
+
+  if (checked.unknown || policy.reviewOnly) {
+    const gate = 'static-validator';
+    const form = checked.reason ?? policy.reason;
+    const cause = policy.sensitiveCommand ? SECRET_OR_DEPLOYMENT_APPROVAL_REASON : form;
+    steps.push({ gate, verdict: 'ask', detail: form });
+    return { ...base, ...detailFields, outcome: 'needs-approval', decidedBy: gate,
+      reason: [cause, ...reviewMotives(form, false)].join(cause.endsWith('.') ? ' ' : '. '), steps,
+      notes: [...COMMON_NOTES, 'A local reviewer is required. Without one the command is refused.'] };
   }
 
   if (policy.action === 'sandbox') {
@@ -159,8 +159,8 @@ export async function explainShellCommand(
         ],
       };
     }
-    const unavailable = await workspaceSandboxUnavailableReason();
-    if (unavailable) {
+    if (issue) {
+      const unavailable = issue.reason || 'Workspace sandbox refused isolation';
       steps.push({ gate: 'sandbox-availability', verdict: 'ask', detail: unavailable });
       return {
         ...base,
@@ -204,7 +204,7 @@ export async function explainShellCommand(
       steps,
       notes: [
         ...COMMON_NOTES,
-        'Runs inside the workspace sandbox without a prompt. If no sandbox backend is available, or its boundary refuses the command, an exact approval is requested instead.',
+        'Runs inside the workspace sandbox without a prompt. A sandbox refusal never offers a host retry. Only an unavailable backend can trigger an exact approval request here.',
       ],
     };
   }

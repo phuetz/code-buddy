@@ -3,6 +3,7 @@ import type { ChildProcess, SpawnOptions } from 'child_process';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   commandExists,
+  executableSearch,
   resolveCommandLookup,
   type CommandExistsRuntime,
 } from '../../src/utils/command-exists.js';
@@ -21,6 +22,13 @@ function createRuntime(child: FakeChildProcess): CommandExistsRuntime & {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('skips undefined Windows search keys but respects an explicitly empty PATH', () => {
+  const env = { PATH: undefined, Path: 'C:\\bin', PATHEXT: undefined, PathExt: '.CMD' };
+  expect(executableSearch(env, 'win32')).toEqual({ searchPath: 'C:\\bin', extensions: '.CMD' });
+  expect(executableSearch({ ...env, PATH: '' }, 'win32').searchPath).toBe('');
+  expect(executableSearch(env, 'linux')).toEqual({ searchPath: '', extensions: '' });
 });
 
 describe('resolveCommandLookup', () => {

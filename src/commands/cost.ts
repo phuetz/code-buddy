@@ -406,6 +406,15 @@ export function createCostCommand(dependencies: CostCommandDependencies = {}): C
       const write =
         dependencies.stdout ?? ((message: string) => process.stdout.write(`${message}\n`));
       if (options.latency) {
+        const incompatibleOptions = [
+          options.last ? '--last' : undefined,
+          options.session !== undefined ? '--session' : undefined,
+          options.since !== undefined ? '--since' : undefined,
+          command.getOptionValueSource('by') === 'cli' ? '--by' : undefined,
+        ].filter((option): option is string => option !== undefined);
+        if (incompatibleOptions.length > 0) {
+          command.error(`${incompatibleOptions.join(', ')} cannot be combined with --latency`);
+        }
         const models = dependencies.loadLatency?.() ?? readTurnMetricsAggregates();
         if (options.json) {
           write(JSON.stringify({

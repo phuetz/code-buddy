@@ -257,6 +257,7 @@ export class VoiceBridge {
           stdio: ['pipe', 'pipe', 'pipe'],
           env: buildVoiceWorkerEnv(),
         });
+        this.worker.stdin?.on?.('error', err => this.rejectPending(err));
         this.worker.stdout.on('data', (chunk) => this.handleStdout(chunk));
         this.worker.stderr.on('data', (chunk) => {
           // Whisper logs noisy progress on stderr — only surface real errors.

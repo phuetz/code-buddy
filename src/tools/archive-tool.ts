@@ -1,14 +1,28 @@
+import { ToolPreview, cleanPreviewValue } from './tool-preview.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
+import { randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import path from 'path';
 import { spawn } from 'child_process';
 import { ToolResult, getErrorMessage } from '../types/index.js';
 import * as fs from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { createGzip } from 'node:zlib';
+import { buildExcludeMatcher } from './archive-exclude.js';
 import { writeGuardRefusal } from '../security/write-guard.js';
 import { isAllowedArchiveEntry } from '../security/archive-entry-policy.js';
 import { assertWorkspaceReadTree, workspaceFileRefusal } from '../security/workspace-file-policy.js';
 import { checkSecretFileAccess, formatSecretRefusal, getHomeCredentialRoots, isSecretFileReadAllowedByOperator } from '../security/secret-files.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
 import { resolveSessionPath, sessionDirectory, sessionOutputPath, sessionWorkspaceRoot, validateWorkspacePath } from '../workspace/workspace-isolation.js';
+
+// Use the same implementation for inspection, extraction and creation.
+// The platform-specific switches below are not interchangeable.
+const systemRoot = process.env.SystemRoot || process.env.WINDIR;
+const tarExecutable = process.platform === 'win32' && systemRoot
+  ? path.join(systemRoot, 'System32', 'tar.exe')
+  : '/usr/bin/tar';
+const usesBsdTar = process.platform === 'win32' || process.platform === 'darwin';
 
 function isWithin(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
@@ -193,7 +207,7 @@ export class ArchiveTool {
         case 'tar.gz':
         case 'tar.bz2':
         case 'tar.xz':
-          files = await this.listTar(resolvedPath, type);
+          files = await this.listTar(await fs.promises.readFile(resolvedPath), type);
           break;
         case '7z':
           files = await this.list7z(resolvedPath);
@@ -328,7 +342,12 @@ export class ArchiveTool {
 
       // Link members (symbolic or hard) can point outside the workspace; a later
       // member, or any later write, would follow them (2026-10-22 review of n° 15).
-      const links = await this.linkMembers(resolvedPath, type);
+      // Keep the inspected bytes private to this operation. Never hand a
+      // mutable input pathname back to the extractor.
+      const snapshot = type.startsWith('tar') ? await fs.promises.readFile(resolvedPath) : undefined;
+      const entries = snapshot ? await this.listTar(snapshot, type) : undefined;
+      const links = entries ? entries.filter(entry => entry.unsafeType).map(entry => entry.path)
+        : await this.zipLinks(resolvedPath);
       if (links === null) {
         return { success: false, error: 'Archive link members could not be checked; nothing extracted' };
       }
@@ -339,13 +358,16 @@ export class ArchiveTool {
         };
       }
 
-      const preflight = await this.list(resolvedPath);
-      if (!preflight.success) return { success: false, error: preflight.error ?? 'Archive preflight failed' };
-      const info = preflight.data as ArchiveInfo;
-      for (const entry of info.files ?? []) {
+      let members = entries;
+      if (!members) {
+        const preflight = await this.list(resolvedPath);
+        if (!preflight.success) return { success: false, error: preflight.error ?? 'Archive preflight failed' };
+        members = (preflight.data as ArchiveInfo).files ?? [];
+      }
+      for (const entry of members) {
         const memberName = type === 'zip' && options.preservePaths === false ? path.basename(entry.path) : entry.path;
         const destination = path.resolve(outputDir, memberName);
-        if (entry.unsafeType || !isWithin(destination, outputDir) ||
+        if (!isAllowedArchiveEntry(entry.path, entry.isDirectory) || entry.unsafeType || !isWithin(destination, outputDir) ||
             archiveWriteRefusal(destination) ||
             checkSecretFileAccess(entry.path, 'read').secret ||
             checkSecretFileAccess(destination, 'write').secret ||
@@ -375,7 +397,11 @@ export class ArchiveTool {
         case 'tar.gz':
         case 'tar.bz2':
         case 'tar.xz':
-          result = await this.extractTar(resolvedPath, outputDir, type, options);
+          if (!snapshot || archiveSourceRefusal(resolvedPath) ||
+              !snapshot.equals(await fs.promises.readFile(resolvedPath))) {
+            return { success: false, error: 'Archive changed after inspection' };
+          }
+          result = await this.extractTar(snapshot, outputDir, type, options);
           break;
         default:
           return {
@@ -391,10 +417,12 @@ export class ArchiveTool {
         };
       }
 
+      const preview = new ToolPreview();
+      for (const file of result.files) preview.add(file);
       return {
         success: true,
-        output: `📦 Extracted ${result.files.length} items to: ${outputDir}`,
-        data: { outputDir, files: result.files }
+        output: preview.render(`📦 Extracted ${result.files.length} items to: ${outputDir}`, 'Use list_directory on the destination.'),
+        data: { outputDir: cleanPreviewValue(outputDir), files: result.files.map(cleanPreviewValue) }
       };
     } catch (error) {
       return {
@@ -486,6 +514,25 @@ export class ArchiveTool {
       }
     }
 
+    // Neither writer can encrypt without exposing the password in the process
+    // list, so no unprotected archive is written in its place.
+    if (getArchivePassword(options.password)) {
+      return {
+        success: false,
+        error: 'Password-protected archive creation is not supported: no archive was written. ' +
+          'Remove the password option and unset ARCHIVE_PASSWORD to create an unencrypted archive.'
+      };
+    }
+    if (options.compressionLevel !== undefined) {
+      const level = Number(options.compressionLevel);
+      if (options.format === 'tar' && level !== 0) {
+        return { success: false, error: 'The tar format does not compress: use tar.gz, tar.bz2, tar.xz or zip to set a compression level' };
+      }
+      if (options.format === 'tar.bz2' && level === 0) {
+        return { success: false, error: 'bzip2 has no compression level 0: use a level from 1 to 9' };
+      }
+    }
+
     try {
       const resolvedPaths = sourcePaths.map(p => resolveSessionPath(p, 'archive'));
 
@@ -521,23 +568,24 @@ export class ArchiveTool {
       const resolvedRefusal = archiveWriteRefusal(outputPath);
       if (resolvedRefusal) return { success: false, error: resolvedRefusal };
 
-      let success: boolean;
+      if (!['zip', 'tar', 'tar.gz', 'tar.bz2', 'tar.xz'].includes(format)) {
+        return { success: false, error: `Creation not supported for ${format} format` };
+      }
 
-      switch (format) {
-        case 'zip':
-          success = await this.createZip(resolvedPaths, outputPath, options);
-          break;
-        case 'tar':
-        case 'tar.gz':
-        case 'tar.bz2':
-        case 'tar.xz':
-          success = await this.createTar(resolvedPaths, outputPath, format, options);
-          break;
-        default:
-          return {
-            success: false,
-            error: `Creation not supported for ${format} format`
-          };
+      // Write next to the target and replace it only once complete.
+      const partial = `${outputPath}.${randomUUID()}.partial`;
+      let success = false;
+      try {
+        success = format === 'zip'
+          ? await this.createZip(resolvedPaths, partial, options, outputPath)
+          : await this.createTar(resolvedPaths, partial, format, options, outputPath);
+        if (success) {
+          const previous = await fs.promises.stat(outputPath).catch(() => undefined);
+          if (previous) await fs.promises.chmod(partial, previous.mode & 0o777);
+          await fs.promises.rename(partial, outputPath);
+        }
+      } finally {
+        await fs.promises.rm(partial, { force: true });
       }
 
       if (!success) {
@@ -597,84 +645,73 @@ export class ArchiveTool {
     }));
   }
 
-  /**
-   * List TAR contents
-   */
-  /**
-   * Names of the symbolic/hard link members of an archive, `[]` when there are
-   * none, `null` when the archive cannot be inspected. tar: `tar -tv` type
-   * column (`l`, `h`); zip: Unix mode in the entry attributes; 7z/rar: the
-   * listing tools expose no reliable link marker, so they are not inspected.
-   */
-  private async linkMembers(archivePath: string, type: string): Promise<string[] | null> {
-    if (type === 'zip') {
-      try {
-        const AdmZip = (await import('adm-zip')).default;
-        return new AdmZip(archivePath).getEntries()
-          .filter((entry) => {
-            // Unix mode lives in the high 16 bits of the external attributes.
-            const attr = (entry as unknown as { attr?: number }).attr ?? 0;
-            return ((attr >>> 16) & 0o170000) === 0o120000;
-          })
-          .map((entry) => entry.entryName);
-      } catch {
-        return null;
-      }
+  private async zipLinks(archivePath: string): Promise<string[] | null> {
+    try {
+      const AdmZip = (await import('adm-zip')).default;
+      return new AdmZip(archivePath).getEntries()
+        .filter((entry) => {
+          // Unix mode lives in the high 16 bits of the external attributes.
+          const attr = (entry as unknown as { attr?: number }).attr ?? 0;
+          return ((attr >>> 16) & 0o170000) === 0o120000;
+        })
+        .map((entry) => entry.entryName);
+    } catch {
+      return null;
     }
-    if (!type.startsWith('tar')) return [];
-    return new Promise((resolve) => {
-      const args = ['-tvf', archivePath];
-      if (type === 'tar.gz') args.unshift('-z');
-      if (type === 'tar.bz2') args.unshift('-j');
-      if (type === 'tar.xz') args.unshift('-J');
-      const tar = spawn('tar', args, { env: { ...process.env, LC_ALL: 'C' } });
-      let output = '';
-      tar.stdout.on('data', (data) => { output += data.toString(); });
-      tar.on('close', (code) => {
-        if (code !== 0) { resolve(null); return; }
-        resolve(output.split('\n')
-          .filter((line) => line.startsWith('l') || line.startsWith('h'))
-          .map((line) => line.trim()));
+  }
+
+  private tar(snapshot: Buffer, type: string, args: string[]): Promise<string> {
+    const compression = { 'tar.gz': '-z', 'tar.bz2': '-j', 'tar.xz': '-J' }[type];
+    if (compression) args.unshift(compression);
+    // Keep GNU tar's decoders and options independent of the workspace.
+    const env = {
+      PATH: usesBsdTar ? path.dirname(tarExecutable) : '/usr/bin:/bin',
+      SystemRoot: systemRoot, LC_ALL: 'C',
+    };
+    return new Promise((resolve, reject) => {
+      const child = execFile(tarExecutable, args, {
+        env, windowsHide: true, maxBuffer: 16 * 1024 * 1024, encoding: 'utf8',
+      }, (error, stdout, stderr) => {
+        if (error || stderr.trim()) reject(new Error('TAR inspection or extraction failed'));
+        else resolve(stdout);
       });
-      tar.on('error', () => resolve(null));
+      // TAR may finish before consuming trailing padding.
+      child.stdin?.on('error', error => {
+        if ((error as NodeJS.ErrnoException).code !== 'EPIPE') reject(error);
+      });
+      child.stdin?.end(snapshot);
     });
   }
 
-  private async listTar(archivePath: string, type: string): Promise<ArchiveEntry[]> {
-    const { list } = await import('tar');
-    const entries: ArchiveEntry[] = [];
-    // tar's parser exposes link types and PAX paths without ambiguous text parsing.
-    // bz2/xz are decompressed by the platform tool before parsing.
-    const onReadEntry = (entry: { path: string; size: number; type: string }) => {
-      entries.push({
-        path: entry.path,
-        size: entry.size,
-        isDirectory: entry.type === 'Directory',
-        unsafeType: entry.type !== 'File' && entry.type !== 'OldFile' && entry.type !== 'Directory',
-      });
-    };
-    if (type === 'tar.bz2' || type === 'tar.xz') {
-      const unpack = spawn(type === 'tar.bz2' ? 'bzip2' : 'xz', ['-dc', '--', archivePath]);
-      try {
-        await Promise.all([
-          list({ input: unpack.stdout, strict: true, onReadEntry }),
-          new Promise<void>((resolve, reject) => {
-            unpack.on('error', reject);
-            unpack.on('close', code => code === 0 ? resolve() : reject(new Error(`Decompression failed: ${code}`)));
-          }),
-        ]);
-      } finally {
-        if (unpack.exitCode === null) unpack.kill();
-      }
-    } else {
-      await list({ file: archivePath, strict: true, onReadEntry });
+  private async listTar(snapshot: Buffer, type: string): Promise<ArchiveEntry[]> {
+    // Cross-check names against type/size rows. Never infer a name from
+    // whitespace columns, unescape a path, or accept an ambiguous listing.
+    const options = usesBsdTar ? [] : ['--quoting-style=escape', '--ignore-zeros'];
+    // Like GNU --ignore-zeros, make libarchive read beyond the TAR end
+    // marker so the decoder checks the trailer before any files are written.
+    if (usesBsdTar && (type === 'tar.gz' || type === 'tar.xz' || type === 'tar.bz2')) {
+      options.push('--options', 'tar:read_concatenated_archives');
     }
-    return entries;
+    const rows = async (mode: string) => {
+      const output = await this.tar(snapshot, type, [mode, '-', '--numeric-owner', ...options]);
+      return output ? output.replace(/\r?\n$/, '').split(/\r?\n/) : [];
+    };
+    const names = await rows('-tf');
+    const details = await rows('-tvf');
+    if (names.length !== details.length) throw new Error('Ambiguous TAR listing');
+    return names.map((name, i) => {
+      const row = details[i]!;
+      if (/^[lh]/.test(row)) return { path: name, size: 0, isDirectory: false, unsafeType: true };
+      const metadata = usesBsdTar
+        ? /^([-d])\S+\s+\d+\s+\d+\s+\d+\s+(\d+)\s+/.exec(row)
+        : /^([-d])\S+\s+\d+\/\d+\s+(\d+)\s+/.exec(row);
+      if (!metadata || !row.endsWith(' ' + name) || name.includes('\uFFFD')) {
+        throw new Error('Unsafe or ambiguous TAR member');
+      }
+      return { path: name, size: Number(metadata[2]), isDirectory: metadata[1] === 'd' };
+    });
   }
 
-  /**
-   * List 7z contents
-   */
   private async list7z(archivePath: string): Promise<ArchiveEntry[]> {
     return new Promise((resolve, reject) => {
       const sevenZ = spawn('7z', ['l', archivePath]);
@@ -810,42 +847,21 @@ export class ArchiveTool {
    * Extract TAR archive
    */
   private async extractTar(
-    archivePath: string,
+    snapshot: Buffer,
     outputDir: string,
     type: string,
     options: ExtractOptions
   ): Promise<{ success: boolean; files: string[] }> {
-    return new Promise((resolve) => {
-      const args = ['xf', archivePath, '-C', outputDir, '--no-same-permissions', '--no-overwrite-dir'];
-
-      // Keep existing files when the caller asked not to overwrite, like the ZIP/7z/RAR branches.
-      // --skip-old-files (not -k) so an existing file is skipped without a non-zero exit code.
-      if (options.overwrite === false) args.push('--skip-old-files');
-
-      if (type === 'tar.gz') args.push('-z');
-      if (type === 'tar.bz2') args.push('-j');
-      if (type === 'tar.xz') args.push('-J');
-
-      if (options.files && options.files.length > 0) {
-        args.push('--', ...options.files);
-      }
-
-      const tar = spawn('tar', args);
-
-      tar.on('close', async (code) => {
-        if (code === 0) {
-          // List extracted files
-          const files = await this.getFilesRecursive(outputDir);
-          resolve({ success: true, files });
-        } else {
-          resolve({ success: false, files: [] });
-        }
-      });
-
-      tar.on('error', () => {
-        resolve({ success: false, files: [] });
-      });
-    });
+    const args = ['-xf', '-', '-C', outputDir, '--no-same-permissions'];
+    if (usesBsdTar) {
+      args.push('--no-same-owner', '--no-acls', '--no-xattrs', '--no-fflags', '-m');
+      if (options.overwrite === false) args.push('-k');
+    } else {
+      args.push(options.overwrite === false ? '--skip-old-files' : '--no-overwrite-dir');
+    }
+    if (options.files?.length) args.push('--', ...options.files);
+    await this.tar(snapshot, type, args);
+    return { success: true, files: await this.getFilesRecursive(outputDir) };
   }
 
   /**
@@ -934,23 +950,49 @@ export class ArchiveTool {
   private async createZip(
     sourcePaths: string[],
     outputPath: string,
-    _options: CreateOptions
+    options: CreateOptions,
+    replaced: string
   ): Promise<boolean> {
     const AdmZip = (await import('adm-zip')).default;
     const zip = new AdmZip();
+    const isExcluded = buildExcludeMatcher(options.excludePatterns ?? []);
 
     for (const sourcePath of sourcePaths) {
       const stats = await this.vfs.stat(sourcePath);
       const baseName = path.basename(sourcePath);
 
       if (stats.isDirectory()) {
-        zip.addLocalFolder(sourcePath, baseName);
-      } else {
+        // The archive being replaced is never one of its own members.
+        const parent = path.dirname(sourcePath);
+        zip.addLocalFolder(sourcePath, baseName, (entry: string) =>
+          path.resolve(parent, entry) !== replaced && !isExcluded(entry.split(path.sep).join('/')));
+      } else if (sourcePath !== replaced && !isExcluded(baseName)) {
         zip.addLocalFile(sourcePath);
       }
     }
 
-    zip.writeZip(outputPath);
+    if (options.compressionLevel === undefined) {
+      zip.writeZip(outputPath);
+      return true;
+    }
+
+    // adm-zip has no compression level: write the same entries with JSZip.
+    const level = Number(options.compressionLevel);
+    const JSZip = (await import('jszip')).default;
+    const output = new JSZip();
+    for (const entry of zip.getEntries()) {
+      const time = entry.header.time;
+      output.file(entry.entryName, entry.isDirectory ? '' : entry.getData(), {
+        dir: entry.isDirectory,
+        createFolders: false,
+        // JSZip stores the UTC fields; ZIP dates are local time.
+        date: new Date(time.getTime() - time.getTimezoneOffset() * 60_000),
+        unixPermissions: entry.header.attr >>> 16,
+        compression: level === 0 ? 'STORE' : 'DEFLATE',
+        compressionOptions: { level },
+      });
+    }
+    await fs.promises.writeFile(outputPath, await output.generateAsync({ type: 'nodebuffer', platform: 'UNIX' }));
     return true;
   }
 
@@ -961,39 +1003,94 @@ export class ArchiveTool {
     sourcePaths: string[],
     outputPath: string,
     format: string,
-    _options: CreateOptions
+    options: CreateOptions,
+    replaced: string
   ): Promise<boolean> {
-    return new Promise((resolve) => {
-      const args = ['-c', '-f', outputPath];
+    // Change to parent directory and use relative paths
+    const firstSource = sourcePaths[0];
+    if (firstSource === undefined) {
+      // No sources to archive; createTar's failure contract is resolve(false)
+      // (matches tar 'error' / non-zero-exit handling below). Unreachable in
+      // practice: create() validates a non-empty sourcePaths before calling.
+      return false;
+    }
+    const parentDir = path.dirname(firstSource);
+    const relPaths = sourcePaths.map(p => path.relative(parentDir, p));
 
+    // Windows bsdtar can set bzip2/xz levels itself, even without the
+    // standalone encoders. Other explicit levels use the stdout pipeline.
+    const level = options.compressionLevel === undefined || format === 'tar'
+      ? undefined
+      : Number(options.compressionLevel);
+    const nativeLevel = usesBsdTar && level !== undefined &&
+      (format === 'tar.bz2' || format === 'tar.xz');
+    const streamOutput = level !== undefined && !nativeLevel;
+    const args = ['-c', '-f', streamOutput ? '-' : outputPath];
+
+    if (!streamOutput) {
       if (format === 'tar.gz') args.push('-z');
       if (format === 'tar.bz2') args.push('-j');
       if (format === 'tar.xz') args.push('-J');
-
-      // Change to parent directory and use relative paths
-      const firstSource = sourcePaths[0];
-      if (firstSource === undefined) {
-        // No sources to archive; createTar's failure contract is resolve(false)
-        // (matches tar 'error' / non-zero-exit handling below). Unreachable in
-        // practice: create() validates a non-empty sourcePaths before calling.
-        resolve(false);
-        return;
+      if (nativeLevel) {
+        const filter = format === 'tar.bz2' ? 'bzip2' : 'xz';
+        args.push('--options', `${filter}:compression-level=${level}`);
       }
-      const parentDir = path.dirname(firstSource);
-      const relPaths = sourcePaths.map(p => path.relative(parentDir, p));
+    }
 
+    // Exclusions are resolved here, not by tar, so both writers read patterns
+    // alike. tar then receives the exact member list, NUL separated.
+    let members: string[] | undefined;
+    // Neither the archive being written nor the one it replaces is a member.
+    const insideSources = sourcePaths.some((source) => isWithin(replaced, source));
+    if (insideSources) {
+      // Created before tar starts: a file appearing while tar reads its folder
+      // makes it fail with "file changed as we read it".
+      fs.writeFileSync(outputPath, '', { flag: 'wx' });
+    }
+    if (options.excludePatterns?.length || insideSources) {
+      const isExcluded = buildExcludeMatcher(options.excludePatterns ?? []);
+      const kept: string[] = [];
+      const walk = (member: string): void => {
+        const full = path.join(parentDir, member);
+        if (full === replaced || full === outputPath || isExcluded(member.split(path.sep).join('/'))) return;
+        kept.push(member);
+        if (fs.lstatSync(full).isDirectory()) {
+          for (const name of fs.readdirSync(full).sort()) walk(path.join(member, name));
+        }
+      };
+      relPaths.forEach(walk);
+      members = kept;
+      args.push('-C', parentDir, '--no-recursion', '--null', '-T', '-');
+    } else {
       args.push('-C', parentDir, '--', ...relPaths);
+    }
 
-      const tar = spawn('tar', args);
-
-      tar.on('close', (code) => {
-        resolve(code === 0);
+    const tar = spawn(tarExecutable, args);
+    const exited = (child: ReturnType<typeof spawn>): Promise<boolean> =>
+      new Promise((resolve) => {
+        child.on('close', (code) => resolve(code === 0));
+        child.on('error', () => resolve(false));
       });
+    const results = [exited(tar)];
 
-      tar.on('error', () => {
-        resolve(false);
-      });
-    });
+    if (members) {
+      tar.stdin.on('error', () => { /* the exit code reports the failure */ });
+      tar.stdin.end(members.map(member => `${member}\0`).join(''));
+    }
+
+    if (streamOutput) {
+      const written = (stream: Promise<void>): Promise<boolean> => stream.then(() => true, () => false);
+      if (format === 'tar.gz') {
+        results.push(written(pipeline(tar.stdout, createGzip({ level }), fs.createWriteStream(outputPath))));
+      } else {
+        const compressor = spawn(format === 'tar.bz2' ? 'bzip2' : 'xz', [`-${level}`, '-c']);
+        results.push(exited(compressor));
+        results.push(written(pipeline(tar.stdout, compressor.stdin)));
+        results.push(written(pipeline(compressor.stdout, fs.createWriteStream(outputPath))));
+      }
+    }
+
+    return (await Promise.all(results)).every(Boolean);
   }
 
   /**

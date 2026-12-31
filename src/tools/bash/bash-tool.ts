@@ -1,3 +1,5 @@
+import { hasImportedSkills } from '../../security/imported-skill-host.js';
+import { spawnTimed, stopTimedOutChild } from '../../utils/child-timeout.js';
 import { trackedSecretShellRefusal } from '../../security/tracked-secret-shell.js';
 import { BoundedOutput } from '../../utils/bounded-output.js';
 import { captureShellOutput, ShellOutputCapture } from './output-capture.js';
@@ -17,9 +19,7 @@ import { captureShellOutput, ShellOutputCapture } from './output-capture.js';
  */
 
 import { isLmResizerEnabled, resolveLmResizerMaxInputChars } from '../../context/lm-resizer-compressor.js';
-import { spawn, SpawnOptions, ChildProcess } from 'child_process';
-import { statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { SpawnOptions, ChildProcess } from 'child_process';
 import { ToolResult } from '../../types/index.js';
 import { refusedAction } from '../../security/action-decision.js';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
@@ -31,18 +31,17 @@ import { Disposable, registerDisposable } from '../../utils/disposable.js';
 import {
   bashToolSchemas,
   validateWithSchema,
-  validateCommand as validateCommandSafety,
   sanitizeForShell
 } from '../../utils/input-validator.js';
 import { getRipgrepPath } from '../../utils/ripgrep-path.js';
-import { getShellConfiguration, shellListFilesCommand, shellWorkingDirectoryCommand } from '../../utils/shell-configuration.js';
-import { validateCommand, getFilteredEnv } from './command-validator.js';
+import { getShellConfiguration, shellListFilesCommand } from '../../utils/shell-configuration.js';
+import { getFilteredEnv } from './command-validator.js';
 import { getShellEnvPolicy } from '../../security/shell-env-policy.js';
 import { executeStreaming as executeStreamingImpl } from './streaming-executor.js';
 import { isBareChangeDirectory } from './bare-cd.js';
 import { checkpointDestructiveTargets } from './destructive-checkpoints.js';
-import { buildBashEnvPrelude, CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
-import { rewriteCommandWithRtk } from './rtk-rewrite.js';
+import { CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
+import { checkCommand, checkedRewrite, reviewMotives, reviewUnknown, sessionCommand } from './command-review.js';
 import {
   confirmSensitiveSandbox,
   evaluateShellExecution,
@@ -53,8 +52,15 @@ import {
 import { getPermissionModeManager } from '../../security/permission-modes.js';
 import { currentTurnSignal } from '../../utils/turn-cancellation.js';
 import { resolveSessionDirectory } from './directory-boundary.js';
-import { confineSpawn } from '../../security/native-sandbox.js';
-import { describeSandboxAttempt, formatBoundaryTrailer, refusedUnconfinedEscalationResult, type SandboxAttemptSummary } from './unconfined-escalation.js';
+import { protectedUserDataPaths, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
+import { SANDBOX_SETUP_ATTEMPTS, confineSpawn, isBwrapMountFailure, isNativeSandboxEnabled, requestedNativeSandboxBackend } from '../../security/native-sandbox.js';
+import { createSandboxForMode } from '../../sandbox/os-sandbox.js';
+import { classifySecretPath, SECRET_SEARCH_EXCLUDE_GLOBS } from '../../security/secret-files.js';
+import { importedSkillRoots } from '../../security/skill-executable-gate.js';
+import { realPathOf, rootForms, sandboxProfilePath } from '../../security/protected-project-paths.js';
+import { isPathInside } from '../../security/path-comparison.js';
+import path from 'node:path';
+import { describeSandboxAttempt, formatBoundaryTrailer, refusalBeforeQuestion, refusedUnconfinedEscalationResult, sandboxPreparationRefusal } from './unconfined-escalation.js';
 import { formatFailedProcessOutput } from './failure-diagnostic.js';
 
 export { isBareChangeDirectory } from './bare-cd.js';
@@ -78,40 +84,12 @@ export class BashTool implements Disposable {
   dispose(): void {
     for (const proc of this.runningProcesses) {
       try {
-        proc.kill('SIGTERM');
+        stopTimedOutChild(proc);
       } catch {
         // Process may already be dead
       }
     }
     this.runningProcesses.clear();
-  }
-
-  /**
-   * Validate command for dangerous patterns (delegates to command-validator)
-   *
-   * Security checks performed (in order):
-   * 1. Control characters - blocks terminal manipulation
-   * 2. ANSI escape sequences - blocks display manipulation
-   * 3. Shell bypass features - blocks process substitution, here-strings, etc.
-   * 4. Base command blocklist - blocks known dangerous commands
-   * 5. Blocked command patterns - blocks known dangerous patterns
-   * 6. Protected paths - blocks access to sensitive directories
-   * 7. Sandbox manager validation - additional runtime checks
-   */
-  private validateCommand(command: string, cwd: string): { valid: boolean; reason?: string } {
-    // Run static validation checks
-    const staticValidation = validateCommand(command, undefined, { cwd });
-    if (!staticValidation.valid) {
-      return staticValidation;
-    }
-
-    // Also use sandbox manager validation
-    const sandboxValidation = this.sandboxManager.validateCommand(command);
-    if (!sandboxValidation.valid) {
-      return sandboxValidation;
-    }
-
-    return { valid: true };
   }
 
   /**
@@ -131,6 +109,7 @@ export class BashTool implements Disposable {
     signal?: AbortSignal,
     options?: { refuseUnconfinedEscalation?: boolean },
   ): AsyncGenerator<string, ToolResult, undefined> {
+    if (typeof command === 'string' && isBareChangeDirectory(sessionCommand(command))) return this.execute(command, timeout, cwd, signal, options);
     return yield* executeStreamingImpl(command, timeout, {
       getCurrentDirectory: () => cwd ?? this.currentDirectory,
       getSandboxManager: () => this.sandboxManager,
@@ -148,7 +127,7 @@ export class BashTool implements Disposable {
    */
   private executeWithSpawn(
     command: string,
-    options: { timeout: number; cwd: string; signal?: AbortSignal }
+    options: { timeout: number; cwd: string; signal?: AbortSignal; visibleFiles?: string[] }
   ): Promise<{ stdout: string; stderr: string; exitCode: number; captured?: string }> {
     return new Promise((resolve) => {
       const stdout = new BoundedOutput();
@@ -181,117 +160,53 @@ export class BashTool implements Disposable {
       };
 
       const shellConfiguration = getShellConfiguration();
-      const shellCommand = shellConfiguration.shell === 'bash'
-        ? `${buildBashEnvPrelude()}\n${command}`
-        : shellWorkingDirectoryCommand(command, shellConfiguration);
       const confined = confineSpawn({
         file: shellConfiguration.executable,
-        args: [...shellConfiguration.argsPrefix, shellCommand],
+        args: [...shellConfiguration.argsPrefix, command],
         cwd: options.cwd,
         env: controlledEnv,
+        visibleFiles: options.visibleFiles,
       });
       if (!confined.ok) {
         resolve({ stdout: '', stderr: confined.error, exitCode: 1 });
         return;
       }
-      const proc = spawn(confined.file, confined.args, {
+      const proc = spawnTimed(confined.file, confined.args, {
         ...spawnOptions,
         env: confined.env,
       });
       this.runningProcesses.add(proc);
 
-      // Store process group ID for cleanup
-      const pgid = proc.pid;
-
-      // Graceful termination: SIGTERM first, then SIGKILL after grace period
-      const gracePeriod = 3000; // 3 seconds grace period
-      let gracefulTerminationTimer: NodeJS.Timeout | null = null;
-
-      const killProcess = (signal: NodeJS.Signals = 'SIGKILL') => {
-        try {
-          if (!isWindows && pgid) {
-            // Kill the entire process group
-            process.kill(-pgid, signal);
-          } else {
-            proc.kill(signal);
-          }
-        } catch {
-          // Process may have already exited
-          try {
-            proc.kill('SIGKILL');
-          } catch {
-            // Ignore - process is already gone
-          }
-        }
+      let settled = false;
+      const finish = async (code: number, error?: string): Promise<void> => {
+        if (settled) return;
+        settled = true;
+        this.runningProcesses.delete(proc);
+        capture.close();
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
+        if (timedOut || aborted) await stopTimedOutChild(proc, true, 'SIGTERM', 250);
+        resolve({
+          captured: capture.truncated ? capture.text() : undefined,
+          stdout: stdout.text().trim(),
+          stderr: error ?? stderr.text().trim(),
+          exitCode: code,
+        });
       };
-
       const timer = setTimeout(() => {
         timedOut = true;
-        // Try graceful termination first (SIGTERM)
-        killProcess('SIGTERM');
-
-        // If still running after grace period, force kill
-        gracefulTerminationTimer = setTimeout(() => {
-          killProcess('SIGKILL');
-        }, gracePeriod);
+        finish(124, 'Command timed out');
       }, options.timeout);
       const onAbort = (): void => {
         aborted = true;
-        killProcess('SIGTERM');
+        finish(130, 'Command aborted by user');
       };
-      options.signal?.addEventListener('abort', onAbort, { once: true });
-      if (options.signal?.aborted) onAbort();
-
       proc.stdout?.on('data', (data: Buffer) => { stdout.append(data); capture.append(data); });
       proc.stderr?.on('data', (data: Buffer) => { stderr.append(data); capture.append(data); });
-
-      proc.on('close', (exitCode: number | null) => {
-        capture.close();
-        this.runningProcesses.delete(proc);
-        clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onAbort);
-        if (gracefulTerminationTimer) {
-          clearTimeout(gracefulTerminationTimer);
-        }
-        if (aborted) {
-          resolve({
-            captured: capture.truncated ? capture.text() : undefined,
-            stdout: stdout.text().trim(),
-            stderr: 'Command aborted by user',
-            exitCode: 130,
-          });
-        } else if (timedOut) {
-          resolve({
-            captured: capture.truncated ? capture.text() : undefined,
-            stdout: stdout.text().trim(),
-            stderr: 'Command timed out (graceful termination attempted)',
-            exitCode: 124
-          });
-        } else {
-          resolve({
-            captured: capture.truncated ? capture.text() : undefined,
-            stdout: stdout.text().trim(),
-            stderr: stderr.text().trim(),
-            exitCode: exitCode ?? 1
-          });
-        }
-      });
-
-      proc.on('error', (error: Error) => {
-        capture.close();
-        this.runningProcesses.delete(proc);
-        clearTimeout(timer);
-        options.signal?.removeEventListener('abort', onAbort);
-        if (gracefulTerminationTimer) {
-          clearTimeout(gracefulTerminationTimer);
-        }
-        resolve({
-          captured: capture.truncated ? capture.text() : undefined,
-          stdout: '',
-          stderr: error.message,
-          exitCode: 1
-        });
-      });
+      proc.on('close', code => finish(code ?? 1));
+      proc.on('error', error => finish(1, error.message));
+      options.signal?.addEventListener('abort', onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
     });
   }
 
@@ -362,54 +277,36 @@ export class BashTool implements Disposable {
         };
       }
 
-      // Additional command safety validation
-      const commandSafetyValidation = validateCommandSafety(command);
-      if (!commandSafetyValidation.valid) {
-        return {
-          success: false,
-          error: `Command blocked: ${commandSafetyValidation.error}`,
-        };
-      }
-
-      // Validate command before any execution (legacy validation)
-      const validation = this.validateCommand(command, effectiveCwd);
-      if (!validation.valid) {
-        return {
-          success: false,
-          error: `Command blocked: ${validation.reason}`,
-        };
+      const validation = checkCommand(command, effectiveCwd, this.sandboxManager);
+      command = validation.command;
+      if (!validation.valid && !validation.unknown) {
+        return { success: false, error: `Command blocked: ${validation.reason}` };
       }
 
       // `cd` changes the tool/session working directory rather than executing
       // a child process. Keep it out of the shell sandbox, which cannot persist
       // a directory change back to the parent process.
-      if (isBareChangeDirectory(command)) {
+      if (validation.valid && isBareChangeDirectory(command, validation.parsed)) {
         const directoryDecision = getPermissionModeManager().checkPermission(command, 'bash');
         if (!directoryDecision.allowed) {
           return { success: false, error: `Permission denied: ${directoryDecision.reason}` };
         }
-        const newDir = command.trim().substring(3).trim();
-        const cleanDir = newDir.replace(/^["']|["']$/g, '');
         try {
-          const candidate = resolve(effectiveCwd, cleanDir);
-          if (!statSync(candidate).isDirectory()) {
-            return {
-              success: false,
-              error: `Cannot change directory: not a directory: ${candidate}`,
-            };
-          }
-          const directory = resolveSessionDirectory(command, effectiveCwd, this.sessionWorkspaceRoot);
+          const directory = resolveSessionDirectory(command, effectiveCwd, this.sessionWorkspaceRoot, validation.parsed);
           if (!directory.inside) {
+            const refused = refusedUnconfinedEscalationResult('ask', true,
+              'Cannot change directory outside the confined workspace', options?.refuseUnconfinedEscalation);
+            if (refused) return refused;
             const rootBefore = this.sessionWorkspaceRoot;
             const cwdBefore = this.currentDirectory;
             const approval = await this.confirmationService.requestConfirmation({
               operation: 'Change session directory outside workspace', filename: command,
-              forcePrompt: true, policyRequiresApproval: true,
+              forcePrompt: true, policyRequiresApproval: true, localTerminalOnly: true,
               content: `Change workspace from ${this.sessionWorkspaceRoot} to ${directory.target}`,
               detail: { cwd: effectiveCwd },
             }, 'bash');
             if (!approval.confirmed) return { success: false, error: approval.feedback || 'Directory change requires approval' };
-            const checked = resolveSessionDirectory(command, effectiveCwd, rootBefore);
+            const checked = resolveSessionDirectory(command, effectiveCwd, rootBefore, validation.parsed);
             if (signal?.aborted || this.sessionWorkspaceRoot !== rootBefore || this.currentDirectory !== cwdBefore || checked.target !== directory.target) {
               return { success: false, error: 'Directory changed during approval' };
             }
@@ -432,15 +329,23 @@ export class BashTool implements Disposable {
       // RTK is a command transformer. Freeze its output before policy,
       // approval and sandboxing so the command the user sees is exactly the
       // command that will execute.
-      const executionCommand = await this.resolveRtkCommand(command, effectiveCwd);
+      const { command: executionCommand, parsed } = validation.unknown ? validation : await checkedRewrite(validation, effectiveCwd, this.sandboxManager);
       if (signal?.aborted) {
         return { success: false, error: 'Command aborted by user' };
       }
-      const policy = await evaluateShellExecution(executionCommand, effectiveCwd);
+      const policy = await evaluateShellExecution(executionCommand, effectiveCwd, parsed);
       if (policy.action === 'deny') {
         return refusedAction({ outcome: 'deny', source: 'shell-policy', scope: policy.approvalKey,
           reason: `Command blocked by execution policy: ${policy.reason}` });
       }
+
+      const final = await refusalBeforeQuestion(policy, validation.unknown, executionCommand, effectiveCwd);
+      if (final?.gate === 'sandbox-availability') return sandboxPreparationRefusal(executionCommand, final.reason);
+      if (final) return { success: false, error: final.reason };
+      const unapproved = validation.unknown || policy.reviewOnly
+        ? await reviewUnknown(executionCommand, effectiveCwd, reviewMotives(validation.reason, policy.sensitiveCommand),
+          validation.reason ?? policy.reason, options?.refuseUnconfinedEscalation) : undefined;
+      if (unapproved) return { success: false, error: unapproved };
 
       // Scripts shipped by an imported skill are inert and never auto-approved.
       const importedScripts = await confirmImportedSkillScripts(executionCommand, effectiveCwd);
@@ -453,12 +358,11 @@ export class BashTool implements Disposable {
         return changed ? { success: false, error: changed } : null;
       };
 
-      let requiresDirectApproval = policy.action === 'ask';
+      let requiresDirectApproval = policy.action === 'ask' && !policy.reviewOnly;
       let escalationReason = policy.reason;
       let sandboxUnavailable = false;
-      let sandboxAttempt: SandboxAttemptSummary | undefined;
 
-      if (policy.action === 'sandbox') {
+      if (policy.action === 'sandbox' || policy.reviewOnly) {
         const sandboxRefusal = await trackedSecretShellRefusal(effectiveCwd);
         if (sandboxRefusal) return { success: false, error: sandboxRefusal };
         if (policy.sensitiveCommand) {
@@ -480,6 +384,7 @@ export class BashTool implements Disposable {
           effectiveCwd,
           timeout,
           signal,
+          importedScripts?.files,
         );
         if (signal?.aborted) {
           return { success: false, error: 'Command aborted by user' };
@@ -502,7 +407,7 @@ export class BashTool implements Disposable {
               executionCommand,
             );
           }
-          if (!isSandboxBoundaryFailure(sandboxed.result)) {
+          if (!isSandboxBoundaryFailure(sandboxed.result, executionCommand, effectiveCwd)) {
             return this.formatProcessResult(
               sandboxed.result.stdout,
               sandboxed.result.stderr,
@@ -512,14 +417,14 @@ export class BashTool implements Disposable {
               executionCommand,
             );
           }
-          requiresDirectApproval = true;
-          escalationReason = `Sandbox boundary denied the command: ${sandboxed.result.stderr || sandboxed.result.stdout}`;
-          sandboxAttempt = sandboxed.result;
-        } else {
-          requiresDirectApproval = true;
-          escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
-          sandboxUnavailable = sandboxed.unavailableBackend === true;
+          return { success: false, error: describeSandboxAttempt(sandboxed.result, executionCommand, undefined, effectiveCwd) };
         }
+        if (sandboxed.available || sandboxed.unavailableBackend !== true) {
+          return sandboxPreparationRefusal(executionCommand, sandboxed.reason);
+        }
+        requiresDirectApproval = true;
+        escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
+        sandboxUnavailable = true;
       }
 
       if (requiresDirectApproval) {
@@ -529,7 +434,7 @@ export class BashTool implements Disposable {
           escalationReason,
           options?.refuseUnconfinedEscalation === true,
         );
-        if (refused) return { ...refused, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, effectiveCwd) + refused.error };
+        if (refused) return { ...refused, error: describeSandboxAttempt(undefined, executionCommand, escalationReason, effectiveCwd) + refused.error };
 
         const confirmationResult = await this.confirmationService.requestConfirmation(
           {
@@ -553,7 +458,7 @@ export class BashTool implements Disposable {
         if (!confirmationResult.confirmed) {
           return {
             success: false,
-            error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, effectiveCwd) + (confirmationResult.feedback || 'Command execution cancelled by user'),
+            error: describeSandboxAttempt(undefined, executionCommand, escalationReason, effectiveCwd) + (confirmationResult.feedback || 'Command execution cancelled by user'),
             actionDecision: confirmationResult.actionDecision,
           };
         }
@@ -575,12 +480,13 @@ export class BashTool implements Disposable {
 
       // Checkpoint files targeted by destructive commands (rm, mv, etc.)
       // A sandbox attempt may already have modified files; keep its pre-state.
-      if (policy.action !== 'sandbox') checkpointDestructiveTargets(executionCommand, effectiveCwd);
+      if (policy.action !== 'sandbox' && !policy.reviewOnly) checkpointDestructiveTargets(executionCommand, effectiveCwd);
 
       // Execute using spawn (safer than exec)
       const result = await this.executeWithSpawn(executionCommand, {
         timeout,
         cwd: effectiveCwd,
+        visibleFiles: importedScripts?.files,
         ...(signal ? { signal } : {}),
       });
 
@@ -658,19 +564,6 @@ export class BashTool implements Disposable {
     }
   }
 
-  private async resolveRtkCommand(command: string, cwd: string): Promise<string> {
-    const rewrite = await rewriteCommandWithRtk(command);
-    if (!rewrite.rewritten) return command;
-
-    const safetyValidation = validateCommandSafety(rewrite.command);
-    if (!safetyValidation.valid) return command;
-
-    const validation = this.validateCommand(rewrite.command, cwd);
-    if (!validation.valid) return command;
-
-    return rewrite.command;
-  }
-
   /** Format buffered sandbox output consistently with the direct spawn path. */
   private formatProcessResult(
     stdout: string,
@@ -733,18 +626,64 @@ export class BashTool implements Disposable {
     const workDir = cwd ?? this.currentDirectory;
     const refusal = await trackedSecretShellRefusal(workDir);
     if (refusal) return { success: false, error: refusal };
-    const importedScripts = await confirmImportedSkillScripts([cmd, ...args].join(' '), workDir);
+    const importedScripts = await confirmImportedSkillScripts([cmd, ...args].map(word => this.escapeShellArg(word)).join(' '), workDir);
     if (importedScripts && !importedScripts.confirmed) {
       return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+    }
+    // Never reinterpret argv through a shell. Only a genuinely missing native
+    // backend can lead to a separate, exact host decision.
+    // Only OSSandbox applies per-file read-only mounts and checks hard links.
+    // Its Linux 'landlock' backend runs Bubblewrap with an extra seccomp filter,
+    // unlike the standalone Landlock wrapper, which grants the whole tree.
+    const protectData = protectedUserDataPaths().length > 0;
+    const nativeWrapper = isNativeSandboxEnabled() && !protectData;
+    let sandbox: Awaited<ReturnType<typeof createSandboxForMode>> | undefined;
+    try {
+      sandbox = await createSandboxForMode('workspace-write', workDir);
+      if (protectData && isNativeSandboxEnabled()) {
+        const requested = requestedNativeSandboxBackend();
+        const backend = sandbox.getBackend();
+        if (requested === 'landlock'
+          || (requested === 'seatbelt' && backend !== 'seatbelt')
+          || (requested === 'bwrap' && backend !== 'bubblewrap' && backend !== 'landlock')) {
+          return { success: false, error: USER_DATA_REFUSAL };
+        }
+      }
+      if (!nativeWrapper && !(await sandbox.isAvailable())) {
+        if (protectData) return { success: false, error: USER_DATA_REFUSAL };
+        const reason = 'No native workspace sandbox is available for direct arguments';
+        const refused = refusedUnconfinedEscalationResult('sandbox', true, reason);
+        if (refused) return refused;
+        const words = JSON.stringify([cmd, ...args]);
+        const warning = hasImportedSkills() ? 'This host command can access imported skill files, including documents.\n' : '';
+        const approval = await this.confirmationService.requestConfirmation({
+          operation: 'Run command outside the workspace sandbox', filename: words,
+          content: `${warning}Arguments: ${words}\nWorking directory: ${workDir}\n${formatBoundaryTrailer(reason)}`,
+          detail: { cwd: workDir, sandboxEscalation: 'unavailable' },
+          riskLevel: 'high', forcePrompt: true,
+        }, 'bash');
+        if (!approval.confirmed) return { success: false, error: approval.feedback || 'Command execution cancelled by user' };
+        sandbox = undefined;
+      }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
     const hostRefusal = await trackedSecretShellRefusal(workDir);
     if (hostRefusal) return { success: false, error: hostRefusal };
     const changedBeforeExec = importedScripts?.verifyUnchanged() ?? null;
     if (changedBeforeExec) return { success: false, error: changedBeforeExec };
-    const policyEnv = {
-      ...getShellEnvPolicy().buildEnv(getFilteredEnv()),
-      ...CONTROLLED_SUBPROCESS_ENV,
-    };
+    const policyEnv = this.argvEnvironment();
+    if (sandbox && !nativeWrapper) {
+      sandbox.updateConfig({
+        timeout, allowUnsandboxed: false, visibleFiles: importedScripts?.files ?? [], env: policyEnv,
+      });
+      const result = await sandbox.exec(cmd, args);
+      if (result.timedOut) return { success: false, error: 'Command timed out' };
+      if (!result.sandboxed) return { success: false, error: result.stderr || 'Workspace sandbox refused isolation' };
+      return result.exitCode === 0
+        ? { success: true, output: result.stdout.slice(0, 1024 * 1024).trim() || 'Done' }
+        : { success: false, error: result.stderr.slice(0, 1024 * 1024).trim() || `Exit code ${result.exitCode}` };
+    }
 
     return new Promise((resolve) => {
       let stdout = '';
@@ -756,22 +695,29 @@ export class BashTool implements Disposable {
         args,
         cwd: workDir,
         env: policyEnv,
+        visibleFiles: importedScripts?.files,
       });
       if (!confined.ok) {
         resolve({ success: false, error: confined.error });
         return;
       }
 
-      const proc = spawn(confined.file, confined.args, {
+      if (nativeWrapper && confined.backend === 'none') {
+        resolve({ success: false, error: 'Native sandbox refused isolation' });
+        return;
+      }
+
+      const proc = spawnTimed(confined.file, confined.args, {
         shell: false,
         cwd: workDir,
         env: confined.env,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
 
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         timedOut = true;
-        proc.kill('SIGKILL');
+        await stopTimedOutChild(proc);
+        resolve({ success: false, error: 'Command timed out' });
       }, timeout);
 
       const maxBuf = 1024 * 1024;
@@ -784,9 +730,8 @@ export class BashTool implements Disposable {
 
       proc.on('close', (code) => {
         clearTimeout(timer);
-        if (timedOut) {
-          resolve({ success: false, error: 'Command timed out' });
-        } else if (code === 0) {
+        if (timedOut) return;
+        if (code === 0) {
           resolve({ success: true, output: stdout.trim() || 'Done' });
         } else {
           resolve({ success: false, error: stderr.trim() || `Exit code ${code}` });
@@ -794,6 +739,7 @@ export class BashTool implements Disposable {
       });
 
       proc.on('error', (err) => {
+        if (timedOut) return;
         clearTimeout(timer);
         resolve({ success: false, error: err.message });
       });
@@ -868,7 +814,7 @@ export class BashTool implements Disposable {
       };
     }
 
-    return this.execute(shellListFilesCommand(directory));
+    return this.execute(shellListFilesCommand(directory, getShellConfiguration()));
   }
 
   /**
@@ -898,6 +844,13 @@ export class BashTool implements Disposable {
     return this.execute(`find ${safeDir} -name ${safePattern} -type f`);
   }
 
+  private argvEnvironment(): Record<string, string> {
+    return Object.fromEntries(Object.entries({
+      ...getShellEnvPolicy().buildEnv(getFilteredEnv()),
+      ...CONTROLLED_SUBPROCESS_ENV,
+    }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
+  }
+
   /**
    * Search for a pattern in files using ripgrep
    *
@@ -923,57 +876,75 @@ export class BashTool implements Disposable {
       };
     }
 
-    const refusal = await trackedSecretShellRefusal(this.currentDirectory);
+    const workDir = this.currentDirectory;
+    const refusal = await trackedSecretShellRefusal(workDir);
     if (refusal) return { success: false, error: refusal };
-    // Use ripgrep for ultra-fast searching
-    return new Promise((resolve) => {
-      const args = [
-        '--no-heading',
-        '--line-number',
-        '--color', 'never',
-        '--max-count', '100', // Limit results for performance
-        pattern,
-        files
-      ];
+    try {
+      // Explicit operands override rg globs. Check the spelling and the real
+      // target, then pass the checked path (including after a session cd).
+      const workspace = this.getSessionWorkspaceRoot();
+      const resolved = path.resolve(workDir, files);
+      const outside = { success: false, error: 'Cannot search outside the session workspace' };
+      if (!rootForms(workspace).some(root => isPathInside(resolved, root))) return outside;
+      const workspaceRoot = realPathOf(workspace);
+      const roots = importedSkillRoots();
+      const profile = sandboxProfilePath();
+      if (profile && isPathInside(profile, workspaceRoot)) roots.push(profile);
+      const protectedPath = { success: false, error: 'Cannot search a protected path' };
+      if (classifySecretPath(resolved, workDir).secret || roots.some(root => isPathInside(resolved, root))) return protectedPath;
+      const target = realPathOf(resolved);
+      if (!isPathInside(target, workspaceRoot)) return outside;
+      if (classifySecretPath(target, workDir).secret || roots.some(root => isPathInside(target, root))) return protectedPath;
 
-      const rg = spawn(getRipgrepPath(), args, {
-        cwd: this.currentDirectory,
-        env: getShellEnvPolicy().buildEnv(getFilteredEnv()),
+      // Prune directories before Seatbelt denies traversal. rg anchors globs
+      // at its cwd, even when the operand names a subdirectory.
+      // A parent or sibling of the session cwd may be outside its Git root.
+      // Anchor both the read-only mount and rg globs above the search target.
+      const current = realPathOf(workDir);
+      const cwd = isPathInside(target, current) ? current : workspaceRoot;
+      if (cwd !== current) {
+        const workspaceRefusal = await trackedSecretShellRefusal(cwd);
+        if (workspaceRefusal) return { success: false, error: workspaceRefusal };
+      }
+      const exclude = roots.filter(root => isPathInside(root, target)).map(root => {
+        const relative = path.relative(cwd, root).split(path.sep).join('/');
+        return '!/' + relative.replace(/[\\*?[\]{}]/g, '\\$&');
       });
-
-      let stdout = '';
-      let stderr = '';
-
-      rg.stdout?.on('data', (data) => {
-        if (stdout.length < 5_000_000) stdout += data.toString();
-      });
-
-      rg.stderr?.on('data', (data) => {
-        if (stderr.length < 100_000) stderr += data.toString();
-      });
-
-      rg.on('close', (code) => {
-        // ripgrep returns 1 if no matches found (not an error)
-        if (code === 0 || code === 1) {
-          resolve({
-            success: true,
-            output: stdout || 'No matches found',
-          });
-        } else {
-          resolve({
-            success: false,
-            error: stderr || `ripgrep exited with code ${code}`,
-            output: stdout,
-          });
-        }
-      });
-
-      rg.on('error', (error) => {
-        resolve({
-          success: false,
-          error: `ripgrep error: ${error.message}`,
+      const binaries = rootForms(getRipgrepPath());
+      const search = async () => {
+        const sandbox = await createSandboxForMode('read-only', cwd, binaries);
+        sandbox.updateConfig({ allowUnsandboxed: false, env: this.argvEnvironment() });
+        return sandbox.exec(binaries.at(-1)!, [
+          '--no-config', '--no-heading', '--line-number', '--color', 'never', '--max-count', '100',
+          '--glob-case-insensitive',
+          ...[...SECRET_SEARCH_EXCLUDE_GLOBS, ...exclude].flatMap(glob => ['--glob', glob]),
+          '--', pattern, path.relative(cwd, target) || '.',
+        ]);
+      };
+      // A masked file removed during the setup stops bwrap before rg starts.
+      let result = await search();
+      for (let attempt = 1; attempt < SANDBOX_SETUP_ATTEMPTS && result.exitCode !== 0 && isBwrapMountFailure(result.stderr); attempt++) {
+        result = await search();
+      }
+      if (!result.sandboxed || result.timedOut) {
+        return { success: false, error: result.stderr || 'Sandboxed search failed' };
+      }
+      const output = result.stdout.slice(0, 5_000_000);
+      // A live project changes while it is searched: a directory removed between
+      // its listing and its reading makes rg exit with 2 although the rest was
+      // searched. Only that case is tolerated, and never for the operand itself.
+      const onlyVanished = result.exitCode === 2 && !!result.stderr.trim()
+        && result.stderr.trim().split('\n').every(line => {
+          const missing = /^rg: (.+?): .*\(os error 2\)$/.exec(line.trim())?.[1];
+          return missing !== undefined && path.resolve(cwd, missing) !== target
+            && isPathInside(path.resolve(cwd, missing), target);
         });
-      });
-    });
+      if (result.exitCode === 0 || (result.exitCode === 1 && !result.stderr) || onlyVanished) {
+        return { success: true, output: output || 'No matches found' };
+      }
+      return { success: false, error: result.stderr.slice(0, 100_000) || `ripgrep exited with code ${result.exitCode}`, output };
+    } catch (error) {
+      return { success: false, error: `ripgrep error: ${error instanceof Error ? error.message : String(error)}` };
+    }
   }
 }

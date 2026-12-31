@@ -5,6 +5,7 @@
  * Provides common functionality for LLM interaction, tool execution, and messaging.
  */
 
+import { importedSubagentRefusal } from '../../security/imported-skill-host.js';
 import { EventEmitter } from "events";
 import { randomUUID } from "crypto";
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyTool } from "../../codebuddy/client.js";
@@ -320,9 +321,8 @@ ${context.decisions.slice(-5).map(d => `- ${d.description} (by ${d.madeBy})`).jo
             tool: toolCall.function.name,
           });
 
-          const result = await executeTool(toolCall, {
-            recoverySessionId: this.recoverySessionId,
-          });
+          const result = importedSubagentRefusal(toolCall.function.name, tools)
+            ?? await executeTool(toolCall, { recoverySessionId: this.recoverySessionId });
           const rawContent = formatToolResultForRecovery(result);
           const observation = await prepareToolObservationForPrompt({
             toolName: toolCall.function.name,

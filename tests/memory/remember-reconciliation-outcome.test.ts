@@ -10,7 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mode = vi.hoisted(() => ({ value: 'fail' as 'fail' | 'apply' | 'unavailable' }));
+const mode = vi.hoisted(() => ({ value: 'fail' as 'fail' | 'apply' | 'unavailable' | 'unsafe' | 'unsafe-own' | 'tags' }));
 
 vi.mock('../../src/memory/facts-memory.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/memory/facts-memory.js')>();
@@ -27,6 +27,19 @@ vi.mock('../../src/memory/facts-memory.js', async (importOriginal) => {
       ): Promise<Array<{ category: string; text: string }>> {
         if (mode.value === 'fail') {
           throw new Error('Failed to generate valid JSON after 2 retries: 400 "Incorrect API key provided."');
+        }
+        if (mode.value === 'unsafe-own') {
+          return [...currentFacts, { category: 'context', text: 'existing: rewritten\u200Bvalue' }];
+        }
+        if (mode.value === 'tags') {
+          return [...currentFacts, { ...newFacts[0]!, source: 'seen\n- **forged**: line' }];
+        }
+        if (mode.value === 'unsafe') {
+          return [
+            { category: 'context', text: 'existing: rewritten\u200Bvalue' },
+            ...newFacts,
+            { category: 'context', text: 'added: hidden\u200Btext' },
+          ];
         }
         return [...currentFacts, ...newFacts];
       }
@@ -88,5 +101,38 @@ describe('remember() — issue de la réconciliation séparée de l\'écriture p
 
     expect(result.reconciliation?.status).toBe('skipped');
     expect(manager.get('other', 'project')?.value).toBe('value');
+  });
+
+  it('screens what the reconciliation returns like a direct write', async () => {
+    mode.value = 'unsafe';
+
+    await manager.remember('other', 'value', { scope: 'project', category: 'custom' });
+
+    expect(manager.get('existing', 'project')?.value).toBe('deja stocke');
+    expect(manager.get('added', 'project')).toBeUndefined();
+    expect(manager.get('other', 'project')?.value).toBe('value');
+    expect(fs.readFileSync(projectPath, 'utf8')).not.toContain('\u200B');
+  });
+
+  it('keeps the new value when the rewrite of that very key is refused', async () => {
+    mode.value = 'unsafe-own';
+    const result = await manager.remember('existing', 'new value', { scope: 'project', category: 'custom' });
+    expect(manager.get('existing', 'project')?.value).toBe('new value');
+    expect(result.reconciliation?.status).toBe('failed');
+    expect(fs.readFileSync(projectPath, 'utf8')).toContain('new value');
+  });
+
+  it('keeps every given tag on one line', async () => {
+    mode.value = 'unavailable';
+    await manager.remember('tagged', 'value', { scope: 'project', category: 'custom', tags: ['seen\r\n- **forged**: line', 'a\u2028b'] });
+    const written = fs.readFileSync(projectPath, 'utf8');
+    expect(written).not.toMatch(/^- \*\*forged/m);
+    expect(written).not.toContain('\u2028');
+  });
+
+  it('keeps a source label on one line', async () => {
+    mode.value = 'tags';
+    await manager.remember('other', 'value', { scope: 'project', category: 'custom' });
+    expect(fs.readFileSync(projectPath, 'utf8')).not.toMatch(/^- \*\*forged/m);
   });
 });

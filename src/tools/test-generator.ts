@@ -1,10 +1,7 @@
+import { projectToolCommand, runProjectTool } from '../security/project-tool.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import * as path from "path";
-import { exec } from "child_process";
-import { promisify } from "util";
 import { ToolResult } from "../types/index.js";
-
-const execAsync = promisify(exec);
 
 export interface TestGeneratorConfig {
   framework?: "jest" | "vitest" | "mocha" | "pytest" | "auto";
@@ -191,6 +188,12 @@ export class TestGeneratorTool {
 
     const cmd = commands[framework] ?? commands.jest ?? { run: "npx jest", coverage: "npx jest --coverage" };
     return coverage ? cmd.coverage : cmd.run;
+  }
+
+  /** The same command for runProjectTool. nyc looks for its program on PATH, so it receives the path. */
+  private testTool(framework: string, coverage: boolean = false): string[] {
+    const tool = this.getTestCommand(framework, coverage).split(" ");
+    return tool[1] === "nyc" ? ["npx", "nyc", ...projectToolCommand(this.projectRoot, ["npx", "mocha"])] : tool;
   }
 
   /**
@@ -439,30 +442,19 @@ ${sourceContent.substring(0, 8000)}
       ? await this.detectFramework()
       : config.framework;
 
-    const command = this.getTestCommand(framework, config.coverage);
-
-    try {
-      const { stdout, stderr } = await execAsync(command, {
-        cwd: this.projectRoot,
-        maxBuffer: 10 * 1024 * 1024, // 10MB
-      });
-
+    const { status, stdout, stderr, error } = await this.launch(() => this.testTool(framework, config.coverage));
+    if (status === 0) {
       return {
         success: true,
         output: `Test Results:\n\n${stdout}${stderr ? `\nStderr:\n${stderr}` : ""}`,
       };
-    } catch (error: unknown) {
-      // Tests may fail but still produce output
-      const execError = error as { stdout?: string; stderr?: string; message?: string };
-      const output = execError.stdout || "";
-      const stderr = execError.stderr || "";
-
-      return {
-        success: false,
-        output: `Test Results (some tests failed):\n\n${output}${stderr ? `\nErrors:\n${stderr}` : ""}`,
-        error: execError.message || String(error),
-      };
     }
+    // Tests may fail but still produce output
+    return {
+      success: false,
+      output: `Test Results (some tests failed):\n\n${stdout}${stderr ? `\nErrors:\n${stderr}` : ""}`,
+      error: error ?? `The tests exited with code ${status}`,
+    };
   }
 
   /**
@@ -473,42 +465,21 @@ ${sourceContent.substring(0, 8000)}
       ? await this.detectFramework()
       : config.framework;
 
-    let command: string;
+    const { status, stdout, stderr, error } = await this.launch(() => [
+      ...this.testTool(framework, config.coverage && framework !== "mocha"),
+      // Otherwise Jest reads the path as a regular expression.
+      ...(framework === "pytest" ? ["-v"] : framework === "jest" ? ["--runTestsByPath"] : []),
+    ], testFile);
+    const output = stdout + stderr;
+    return status === 0 ? { success: true, output }
+      : { success: false, output, error: error ?? `The tests exited with code ${status}` };
+  }
 
-    switch (framework) {
-      case "jest":
-        command = `npx jest "${testFile}" ${config.coverage ? "--coverage" : ""}`;
-        break;
-      case "vitest":
-        command = `npx vitest run "${testFile}" ${config.coverage ? "--coverage" : ""}`;
-        break;
-      case "mocha":
-        command = `npx mocha "${testFile}"`;
-        break;
-      case "pytest":
-        command = `pytest "${testFile}" ${config.coverage ? "--cov" : ""} -v`;
-        break;
-      default:
-        command = `npx jest "${testFile}"`;
-    }
-
+  private async launch(command: () => string[], file?: string): ReturnType<typeof runProjectTool> {
     try {
-      const { stdout, stderr } = await execAsync(command, {
-        cwd: this.projectRoot,
-        maxBuffer: 10 * 1024 * 1024,
-      });
-
-      return {
-        success: true,
-        output: stdout + (stderr || ""),
-      };
-    } catch (error: unknown) {
-      const execError = error as { stdout?: string; stderr?: string; message?: string };
-      return {
-        success: false,
-        output: (execError.stdout || "") + (execError.stderr || ""),
-        error: execError.message || String(error),
-      };
+      return await runProjectTool(this.projectRoot, command(), file === undefined ? [] : [file]);
+    } catch (error) {
+      return { status: null, stdout: "", stderr: "", timedOut: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 

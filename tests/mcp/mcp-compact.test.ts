@@ -83,6 +83,17 @@ describe('compact MCP exposure and dispatch', () => {
     expect(JSON.parse(text(empty)).tools).toEqual([]);
   });
 
+  it.each([false, true])('returns redacted project observations with compact=%s', async compact => {
+    const fake = 'ghp_' + 'X'.repeat(36);
+    fs.writeFileSync(path.join(workspace, 'work.ts'), '// TODO: ship later ' + fake);
+    const { client } = await session(compact);
+    const call = { name: 'todo_scan', arguments: { root: '.' } };
+    const result = await client.callTool(compact ? { name: 'tool_call', arguments: call } : call);
+    expect(text(result)).toContain('work.ts:1');
+    expect(text(result)).toContain('ship later [REDACTED');
+    expect(text(result)).not.toContain(fake);
+  });
+
   it('matches direct results for hidden tools and validates the target schema before dispatch', async () => {
     const { client } = await session(true);
     const args = { path: path.join(workspace, 'lecture.txt') };

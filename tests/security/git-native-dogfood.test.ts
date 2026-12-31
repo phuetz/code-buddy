@@ -11,7 +11,8 @@ let root: string;
 const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'native-git-dogfood-'));
-  git('init', '-q'); git('config', 'user.name', 'QA'); git('config', 'user.email', 'qa@example.invalid');
+  // The isolated test HOME supplies the operator identity.
+  git('init', '-q');
   writeFileSync(join(root, 'file.txt'), 'ok\n');
   getPermissionModeManager().setMode('dontAsk');
   ConfirmationService.getInstance().resetSession();

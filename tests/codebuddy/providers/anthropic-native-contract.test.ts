@@ -76,6 +76,26 @@ describe('Anthropic native contract — serialized transport', () => {
     expect(captures[0]!.url).toBe('https://api.anthropic.com/v1/chat/completions');
   });
 
+  it.each(['claude-mythos-5', 'claude-mythos-5-1', 'claude-opus-4-7', 'claude-opus-4-8'])(
+    'omits sampling on %s', async model => {
+      const captures = captureTransport();
+      await client().chat([{ role: 'user', content: 'Bonjour' }], [], { model, temperature: 0.3 });
+      expect(captures[0]?.body.model).toBe(model);
+      expect(captures[0]?.body).not.toHaveProperty('temperature');
+    });
+
+  it('omits voice sampling for recent Claude, preserving it on older models', async () => {
+    const captures = captureTransport(true);
+    const c = client();
+    const messages = [{ role: 'user' as const, content: 'Bonjour' }];
+    await c.chat(messages, [], { temperature: 0.2 });
+    for await (const _chunk of c.chatStream(messages, [], { model: 'claude-haiku-5-5', temperature: 0 })) {
+      // Consume the whole Messages stream.
+    }
+    await c.chat(messages, [], { model: 'claude-sonnet-4-5', temperature: 0.3 });
+    expect(captures.map(capture => capture.body.temperature)).toEqual([undefined, undefined, 0.3]);
+  });
+
   it('uses adaptive thinking for new Claude and manual budgets only for supported older models', async () => {
     const captures = captureTransport();
     getExtendedThinking().applyThinkingLevel('high');

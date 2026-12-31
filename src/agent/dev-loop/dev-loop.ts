@@ -1,3 +1,5 @@
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { filterRunOutput } from '../../observability/run-redaction.js';
 /**
  * Dev-loop — boucle de développement autonome unifiée (façon Claude Code /loop).
  *
@@ -21,6 +23,7 @@ import { getGoalManager, resolveGoalsConfig } from '../../goals/goal-manager.js'
 import type { GoalStatus } from '../../goals/goal-state.js';
 import { getAgentRegistry, initializeAgentRegistry } from '../specialized/agent-registry.js';
 import { getCostTracker } from '../../utils/cost-tracker.js';
+import { runWindowsCommandSync } from '../../utils/child-timeout.js';
 import { getShellConfiguration } from '../../utils/shell-configuration.js';
 import path from 'node:path';
 import { logger } from '../../utils/logger.js';
@@ -257,14 +260,20 @@ export function makeShellVerifier(
   return async () => {
     try {
       const { spawnSync } = await import('child_process');
+      const refusal = await refuseTrackedSecretExecution(opts.cwd);
+      if (refusal) return { verdict: 'NEEDS REVIEW', evidence: refusal.error };
       const shellConfiguration = getShellConfiguration();
-      const r = spawnSync(shellConfiguration.executable, [...shellConfiguration.argsPrefix, command], {
+      const args = [...shellConfiguration.argsPrefix, command];
+      const options = {
         cwd: opts.cwd ?? process.cwd(),
-        encoding: 'utf-8',
+        encoding: 'utf-8' as const,
         timeout: opts.timeoutMs ?? 120_000,
         maxBuffer: 16 * 1024 * 1024,
-      });
-      const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.slice(-2000);
+      };
+      const r = process.platform === 'win32'
+        ? runWindowsCommandSync(shellConfiguration.executable, args, options)
+        : spawnSync(shellConfiguration.executable, args, options);
+      const tail = filterRunOutput(`${r.stdout ?? ''}${r.stderr ?? ''}`).slice(-2000);
       const ok = !r.error && r.status === 0;
       return {
         verdict: ok ? 'CONFIRMED' : 'NEEDS REVIEW',

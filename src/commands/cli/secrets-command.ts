@@ -13,6 +13,8 @@
  *   buddy secrets audit
  */
 
+import { isMissingConfigFile } from '../../utils/config-file.js';
+import { writeFileAtomic } from '../../utils/atomic-write.js';
 import type { Command } from 'commander';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -79,19 +81,28 @@ function decrypt(data: string, passphrase: string): string {
 }
 
 async function loadStore(passphrase: string): Promise<SecretsStore> {
+  let raw: string;
   try {
-    const raw = await fs.readFile(SECRETS_FILE, 'utf8');
-    const decrypted = decrypt(raw, passphrase);
-    return JSON.parse(decrypted);
+    raw = await fs.readFile(SECRETS_FILE, 'utf8');
+  } catch (error) {
+    if (isMissingConfigFile(SECRETS_FILE, error)) return { version: 1, secrets: {} };
+    throw new Error('Cannot read the secrets vault.');
+  }
+
+  try {
+    const store: SecretsStore = JSON.parse(decrypt(raw, passphrase));
+    if (store.version !== 1 || !store.secrets || typeof store.secrets !== 'object' || Array.isArray(store.secrets)) {
+      throw new Error('Invalid vault format');
+    }
+    return store;
   } catch {
-    return { version: 1, secrets: {} };
+    throw new Error('Cannot open the secrets vault. Check the vault key and file integrity.');
   }
 }
 
 async function saveStore(store: SecretsStore, passphrase: string): Promise<void> {
-  await fs.mkdir(SECRETS_DIR, { recursive: true });
   const encrypted = encrypt(JSON.stringify(store), passphrase);
-  await fs.writeFile(SECRETS_FILE, encrypted, { mode: 0o600 });
+  await writeFileAtomic(SECRETS_FILE, encrypted, { mode: 0o600 });
 }
 
 function getPassphrase(): string {
@@ -131,12 +142,8 @@ export async function peekSecret(
   if (fromEnv && fromEnv.length > 0) return fromEnv;
   const key = env.CODEBUDDY_VAULT_KEY;
   if (!key) return null;
-  try {
-    const store = await loadStore(key);
-    return store.secrets[name]?.value ?? null;
-  } catch {
-    return null;
-  }
+  const store = await loadStore(key);
+  return store.secrets[name]?.value ?? null;
 }
 
 // ============================================================================
@@ -148,11 +155,19 @@ export function registerSecretsCommands(program: Command): void {
     .command('secrets')
     .description('Manage API keys and credentials (encrypted vault)');
 
+  async function openVault(passphrase: string): Promise<SecretsStore> {
+    try {
+      return await loadStore(passphrase);
+    } catch (error) {
+      return secrets.error(error instanceof Error ? error.message : 'Cannot open the secrets vault.');
+    }
+  }
+
   secrets
     .command('list')
     .description('List all stored secrets (names only)')
     .action(async () => {
-      const store = await loadStore(getPassphrase());
+      const store = await openVault(getPassphrase());
       const names = Object.keys(store.secrets);
       if (names.length === 0) {
         console.log('No secrets stored. Use `buddy secrets set <name> <value>` to add one.');
@@ -174,7 +189,7 @@ export function registerSecretsCommands(program: Command): void {
     .argument('<value>', 'Secret value')
     .action(async (name, value) => {
       const pp = getPassphrase();
-      const store = await loadStore(pp);
+      const store = await openVault(pp);
       const now = new Date().toISOString();
       const existing = store.secrets[name];
       store.secrets[name] = {
@@ -193,7 +208,7 @@ export function registerSecretsCommands(program: Command): void {
     .description('Get a secret value')
     .argument('<name>', 'Secret name')
     .action(async (name) => {
-      const store = await loadStore(getPassphrase());
+      const store = await openVault(getPassphrase());
       const entry = store.secrets[name];
       if (!entry) {
         console.error(`Secret '${name}' not found.`);
@@ -208,7 +223,7 @@ export function registerSecretsCommands(program: Command): void {
     .argument('<name>', 'Secret name')
     .action(async (name) => {
       const pp = getPassphrase();
-      const store = await loadStore(pp);
+      const store = await openVault(pp);
       if (!store.secrets[name]) {
         console.error(`Secret '${name}' not found.`);
         process.exit(1);
@@ -225,7 +240,7 @@ export function registerSecretsCommands(program: Command): void {
     .argument('<value>', 'New secret value')
     .action(async (name, value) => {
       const pp = getPassphrase();
-      const store = await loadStore(pp);
+      const store = await openVault(pp);
       const existing = store.secrets[name];
       if (!existing) {
         console.error(`Secret '${name}' not found. Use 'set' to create it.`);
@@ -246,7 +261,7 @@ export function registerSecretsCommands(program: Command): void {
     .command('audit')
     .description('Audit secrets — check for missing, old, or env-only keys')
     .action(async () => {
-      const store = await loadStore(getPassphrase());
+      const store = await openVault(getPassphrase());
       console.log('\n=== Secrets Audit ===\n');
 
       // Check env vars
@@ -286,7 +301,7 @@ export function registerSecretsCommands(program: Command): void {
     .description('Import secrets from current environment variables')
     .action(async () => {
       const pp = getPassphrase();
-      const store = await loadStore(pp);
+      const store = await openVault(pp);
       const now = new Date().toISOString();
       let imported = 0;
       for (const key of KNOWN_SECRETS) {

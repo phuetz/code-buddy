@@ -1,3 +1,4 @@
+import { directoryLink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -54,7 +55,7 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 
-describe.skipIf(process.platform === 'win32')('F1 project trust and hook environment', () => {
+describe('F1 project trust and hook environment', () => {
   it('does not implicitly trust cwd and warns once with approval instructions', async () => {
     vi.spyOn(process, 'cwd').mockReturnValue(project);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
@@ -82,10 +83,14 @@ describe.skipIf(process.platform === 'win32')('F1 project trust and hook environ
   });
   it('keeps user hooks executable but strips API keys, including inline placeholders', async () => {
     vi.stubEnv('OPENAI_API_KEY', 'audit-fixture-key');
-    const manager = hooks(os.homedir(), 'SessionStart', 'printf \'{"additionalContext":"%s"}\' "${OPENAI_API_KEY:-absent}"');
+    const manager = hooks(os.homedir(), 'SessionStart', process.platform === 'win32'
+      ? 'node -e "console.log(JSON.stringify({additionalContext:process.env.OPENAI_API_KEY ?? \'absent\'}))"'
+      : 'printf \'{"additionalContext":"%s"}\' "${OPENAI_API_KEY:-absent}"');
     const result = await manager.executeHooks('SessionStart', {});
     expect(result.additionalContext).toBe('absent');
-    const inline = hooks(os.homedir(), 'SessionStart', 'printf \'{"additionalContext":"%s-empty"}\' "${OPENAI_API_KEY}"');
+    const inline = hooks(os.homedir(), 'SessionStart', process.platform === 'win32'
+      ? 'node -e "console.log(JSON.stringify({additionalContext:(process.env.OPENAI_API_KEY ?? \'\') + \'-empty\'}))"'
+      : 'printf \'{"additionalContext":"%s-empty"}\' "${OPENAI_API_KEY}"');
     expect((await inline.executeHooks('SessionStart', {})).additionalContext).toBe('-empty');
   });
   it('does not interpolate API keys into HTTP hook headers', async () => {
@@ -99,7 +104,9 @@ describe.skipIf(process.platform === 'win32')('F1 project trust and hook environ
   });
   it('strips API keys from synchronous hooks too', () => {
     vi.stubEnv('OPENAI_API_KEY', 'audit-fixture-key');
-    const manager = hooks(os.homedir(), 'pre_compact', 'printf "%s" "${OPENAI_API_KEY:-absent}"');
+    const manager = hooks(os.homedir(), 'pre_compact', process.platform === 'win32'
+      ? 'node -e "console.log(process.env.OPENAI_API_KEY ?? \'absent\')"'
+      : 'printf "%s" "${OPENAI_API_KEY:-absent}"');
     expect(manager.runPreCompact({} as Parameters<UserHooksManager['runPreCompact']>[0])).toBe('absent');
   });
 });
@@ -170,13 +177,17 @@ describe('F3 skill command validation and environment', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('F4 hook input stays data', () => {
+describe('F4 hook input stays data', () => {
   it('does not execute shell substitution from TOOL_INPUT', async () => {
     const marker = path.join(root, 'input-canary');
-    const input = { note: `$(touch ${marker})`, quotes: '\'"&|% !' };
-    const manager = hooks(os.homedir(), 'SessionStart', 'echo $TOOL_INPUT');
+    const note = process.platform === 'win32' ? `& echo ran > "${marker}" &` : `$(touch ${marker})`;
+    const input = { note, quotes: '\'"&|% !' };
+    const manager = hooks(os.homedir(), 'SessionStart', process.platform === 'win32'
+      ? 'node -e "console.log(JSON.stringify({additionalContext:process.env.TOOL_INPUT}))"'
+      : 'echo $TOOL_INPUT');
     const result = await manager.executeHooks('SessionStart', { toolInput: input });
     expect(result.allowed).toBe(true);
+    if (process.platform === 'win32') expect(result.additionalContext).toBe(JSON.stringify(input));
     expect(fs.existsSync(marker)).toBe(false);
   });
 });
@@ -189,8 +200,8 @@ describe('F5 scoped headless writes', () => {
     const result = await service.requestConfirmation({ operation: 'Create file', filename: path.join(root, 'outside.txt') }, 'file');
     expect(result.confirmed).toBe(false);
   });
-  it.skipIf(process.platform === 'win32')('does not approve a symlink escape through allOperations', async () => {
-    fs.symlinkSync(root, path.join(project, 'escape'), 'dir');
+  it('does not approve a symlink escape through allOperations', async () => {
+    fs.symlinkSync(root, path.join(project, 'escape'), directoryLink);
     const service = ConfirmationService.getInstance();
     service.setSessionFlag('allOperations', true);
     Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
@@ -215,10 +226,10 @@ describe('F5 scoped headless writes', () => {
   });
 });
 
-describe.skipIf(process.platform === 'win32')('F7 hook failure logging', () => {
+describe('F7 hook failure logging', () => {
   it('does not log arbitrary child output on nonzero exit', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-    const manager = hooks(os.homedir(), 'SessionStart', "printf 'motdepasse=audit-fixture-password'; exit 1");
+    const manager = hooks(os.homedir(), 'SessionStart', 'node -e "console.log(\'motdepasse=audit-fixture-password\'); process.exitCode = 1"');
     await manager.executeHooks('SessionStart', {});
     expect(warn).toHaveBeenCalled();
     expect(JSON.stringify(warn.mock.calls)).not.toContain('audit-fixture-password');

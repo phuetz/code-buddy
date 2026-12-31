@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { runDetached, sessionResource } from '../providers/session-llm-route.js';
 /**
  * Unified Script Built-in Functions
@@ -539,6 +540,7 @@ export function createBuiltins(config: CodeBuddyScriptConfig, print: PrintFn): B
     builtins.exec = (command: string): string => {
       if (config.dryRun) { print(`[DRY RUN] Would execute: ${command}`); return ''; }
       try {
+        assertHostLaunch();
         return execSync(command, { cwd: config.workdir, encoding: 'utf-8', timeout: config.timeout });
       } catch (err) {
         throw new Error(`Command failed: ${(err as Error).message}`);
@@ -548,6 +550,7 @@ export function createBuiltins(config: CodeBuddyScriptConfig, print: PrintFn): B
     builtins.shell = async (command: string): Promise<{ code: number; stdout: string; stderr: string }> => {
       if (config.dryRun) { print(`[DRY RUN] Would execute: ${command}`); return { code: 0, stdout: '', stderr: '' }; }
       return new Promise((resolve) => {
+        assertHostLaunch();
         const child = spawn(command, { shell: true, cwd: config.workdir });
         let stdout = '', stderr = '';
         child.stdout.on('data', (data) => { stdout += data.toString(); });
@@ -563,6 +566,7 @@ export function createBuiltins(config: CodeBuddyScriptConfig, print: PrintFn): B
         const opts = (options as Record<string, CodeBuddyValue>) || {};
         if (config.dryRun) { print(`[DRY RUN] bash: ${command}`); return { stdout: '', stderr: '', code: 0 }; }
         try {
+          assertHostLaunch();
           const stdout = execSync(String(command), {
             cwd: opts.cwd ? String(opts.cwd) : config.workdir,
             encoding: 'utf-8',
@@ -584,6 +588,7 @@ export function createBuiltins(config: CodeBuddyScriptConfig, print: PrintFn): B
         if (!config.enableBash) throw new Error('Bash commands are disabled');
         const argList = Array.isArray(args) ? args.map(String) : [];
         return new Promise((resolve, reject) => {
+          assertHostLaunch();
           const proc = spawn(String(command), argList, { cwd: config.workdir, shell: true });
           let stdout = '', stderr = '';
           proc.stdout?.on('data', (data) => { stdout += data.toString(); if (config.verbose) print(data.toString()); });

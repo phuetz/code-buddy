@@ -1555,6 +1555,31 @@ describe('AgentExecutor', () => {
       expect(config.recordSessionCost).toHaveBeenCalled();
     });
 
+    it.each(['dep_inspect', 'todo_scan', 'file_search'])('sends useful, redacted %s details to the next provider round', async name => {
+      const { createAuthoredExtraTools } = await import('../../../src/tools/registry/authored-extra-tools.js');
+      const cwd = await mkdtemp(path.join(os.tmpdir(), 'tool-observation-'));
+      try {
+        const fake = 'ghp_' + 'X'.repeat(36);
+        await writeFile(path.join(cwd, 'package.json'), JSON.stringify({ dependencies: { oak: '^1' } }));
+        await writeFile(path.join(cwd, 'work.ts'), '// TODO: ship later ' + fake);
+        const args = name === 'file_search' ? { root: '.', pattern: 'TODO' } : { root: '.' };
+        const tool = createAuthoredExtraTools().find(candidate => candidate.name === name)!;
+        const result = await tool.execute(args, { cwd });
+        expect(result.success).toBe(true);
+        (deps.toolHandler.executeTool as jest.Mock).mockResolvedValueOnce(result);
+        const call = makeToolCall(name, args);
+        setupLLMFlow(deps, [{ content: '', tool_calls: [call] }, { content: 'Done' }]);
+        await executor.processUserMessage('Inspect the project', [], []);
+        const sent = (deps.client.chatStream as jest.Mock).mock.calls[1]![0] as CodeBuddyMessage[];
+        const message = sent.find(m => m.role === 'tool' && m.tool_call_id === call.id);
+        expect(message?.content).toContain(name === 'dep_inspect' ? 'oak' : 'work.ts:1');
+        expect(message?.content).not.toContain(fake);
+        expect(message?.content).not.toContain(cwd);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+
     it('should handle tool calls from LLM', async () => {
       const toolCall = makeToolCall('read_file', { path: '/test.txt' });
 
@@ -2102,6 +2127,24 @@ describe('AgentExecutor', () => {
       expect(visibleToolCall?.function.arguments).not.toContain(unsafe);
       expect(deps.toolHandler.executeTool).not.toHaveBeenCalled();
       expect(chunks.map((chunk) => chunk.content ?? '').join('')).not.toContain(unsafe);
+    });
+
+    it('does not emit the raw arguments of an executed tool in a relationship turn', async () => {
+      const toolCall = makeToolCall('view_file', { path: 'private-journal.txt' }, 'call_private_path');
+      setupLLMFlow(deps, [
+        { content: 'Je regarde.', tool_calls: [toolCall] },
+        { content: 'Voilà.' },
+      ]);
+
+      const chunks = await collectChunks(
+        executor.processUserMessageStream('Lis mon carnet.', [], [], null, Date.now(), undefined, true),
+      );
+
+      expect(deps.toolHandler.executeTool).toHaveBeenCalled();
+      const results = chunks.filter((chunk) => chunk.type === 'tool_result');
+      expect(results).toHaveLength(1);
+      expect(results[0]!.toolCall!.function.arguments).toContain('companion-safety');
+      expect(JSON.stringify(chunks)).not.toContain('private-journal');
     });
 
     it('decodes nested JSON strings before relationship-checking an outbound tool', async () => {

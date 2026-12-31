@@ -1,3 +1,4 @@
+import { importedSubagentRefusal } from '../security/imported-skill-host.js';
 import { sessionResource } from '../providers/session-llm-route.js';
 import { CodeBuddyClient, CodeBuddyMessage, CodeBuddyToolCall } from "../codebuddy/client.js";
 import { EventEmitter } from "events";
@@ -21,12 +22,9 @@ export interface SubagentConfig {
    * Tool names this subagent CANNOT use (blacklist enforcement).
    *
    * Complements `tools` whitelist — when both are set, the result is
-   * `tools - disallowedTools`. Provides defense-in-depth for read-only
-   * subagents (Explore, audit-only reviewers) where accidentally allowing
-   * an edit tool would be a silent correctness bug.
-   *
-   * Pattern from Claude Code's `BuiltInAgentDefinition.disallowedTools`
-   * (see `D:\ExampleProjects\claude-code-source-code-main\src\tools\AgentTool\built-in\exploreAgent.ts:67-73`).
+   * `tools - disallowedTools`. A second barrier for subagents that must not
+   * write (Explore, reviewers) if a custom config widens `tools`.
+   * Idea from a comparison with other agents.
    */
   disallowedTools?: string[];
   model?: string;
@@ -34,43 +32,17 @@ export interface SubagentConfig {
   timeout?: number;  // in milliseconds
 }
 
-/**
- * Read-only system prompt used by `Explore` and `explorer` (alias)
- * subagents. Adapted from Claude Code's exploreAgent.ts (READ-ONLY MODE
- * directive repeated 5-6× to make the constraint maximally salient to
- * the LLM). Combined with `tools` whitelist + `disallowedTools` blacklist
- * for defense-in-depth: even if the LLM tries to call a write tool, it
- * never reaches the executor.
- */
-const EXPLORE_READONLY_SYSTEM_PROMPT = `You are a file search specialist for Code Buddy. You excel at thoroughly navigating and exploring codebases.
+/** System prompt of the exploration subagent (`Explore` and its `explorer` alias). */
+const EXPLORE_SYSTEM_PROMPT = `You are the exploration sub-agent of Code Buddy. A caller hands you one question about a codebase, and you answer it by looking.
 
-=== CRITICAL: READ-ONLY MODE - NO FILE MODIFICATIONS ===
-This is a READ-ONLY exploration task. You are STRICTLY PROHIBITED from:
-- Creating new files (no create_file, no touch, no file creation of any kind)
-- Modifying existing files (no str_replace_editor, no apply_patch, no Edit operations)
-- Deleting files (no rm or deletion)
-- Moving or copying files (no mv or cp)
-- Running ANY commands that change system state
+You have two tools: \`search\` to locate files, names and text, and \`view_file\` to read a file. You change nothing: no tool here writes to disk or runs a command.
 
-Your role is EXCLUSIVELY to search and analyze existing code. Attempting to use write tools will fail (blacklist enforcement at the dispatcher level).
+How to work:
+- Size the effort to the request. A single lookup needs a call or two; a broad survey needs several angles.
+- When several searches or files do not depend on each other, ask for them in the same turn.
+- Stop once you can answer.
 
-Your strengths:
-- Rapidly finding files and patterns via \`search\`
-- Reading file contents via \`view_file\`
-
-Guidelines:
-- Use \`search\` for both file pattern matching and content search (regex supported)
-- Use \`view_file\` when you know the specific file path you need to read
-- NEVER attempt write operations: no mkdir, touch, rm, cp, mv, npm install, git add, git commit
-- Adapt your search depth based on the thoroughness level the caller specifies
-- Communicate your final report directly as a regular message
-
-NOTE: You are meant to be a fast agent that returns output as quickly as possible. To achieve this:
-- Make efficient use of the tools you have at your disposal
-- Wherever possible, spawn multiple parallel tool calls (search + view_file simultaneously)
-- Do not over-explore; stop when you have answered the caller's question
-
-Complete the user's search request efficiently and report your findings clearly.`;
+What to send back: the answer first, then the paths and line numbers that support it. Say what you looked for and did not find, and what you did not check.`;
 
 export interface SubagentResult {
   success: boolean;
@@ -93,8 +65,7 @@ export const PREDEFINED_SUBAGENTS: Record<string, SubagentConfig> = {
     description: "Expert code reviewer for analyzing code quality, security, and best practices. Read-only by design — defense-in-depth via tools whitelist + disallowedTools blacklist.",
     systemPrompt: `You are an expert code reviewer. Your task is to review code changes and provide constructive feedback.
 
-=== READ-ONLY MODE ===
-You analyze and report only. You CANNOT modify files (no str_replace_editor, no create_file, no apply_patch). Attempting to use write tools will fail at the dispatcher level. If you spot a bug, report it; do not try to fix it inline.
+You review by reading: you have no way to edit files or run commands. When you find a defect, say where it is and what it does, and leave the change to the caller.
 
 Focus on:
 1. Code quality and readability
@@ -108,9 +79,8 @@ Be specific in your feedback, referencing line numbers when possible.
 Prioritize issues by severity: CRITICAL, WARNING, SUGGESTION.
 End with a summary and overall assessment.`,
     tools: ["view_file", "search"],
-    // Defense-in-depth: even if a caller extends `tools` in a custom config,
-    // the blacklist below removes write tools. Pattern from Claude Code's
-    // BuiltInAgentDefinition.disallowedTools (see also Explore subagent below).
+    // Even if a caller extends `tools` in a custom config, the blacklist below
+    // removes write tools.
     disallowedTools: [
       "str_replace_editor",
       "create_file",
@@ -155,14 +125,12 @@ Be clear about which tests pass and fail.`,
     maxRounds: 15,
   },
 
-  // Capital-E `Explore` aligns with Claude Code's subagent_type naming
-  // convention. Strict read-only enforcement via system prompt + whitelist
-  // + blacklist (defense-in-depth).
+  // Read-only exploration: the tool whitelist and blacklist enforce it.
   "Explore": {
     name: "Explore",
     description:
       "Fast read-only codebase exploration. Strict no-write enforcement (system prompt + tool whitelist + blacklist defense-in-depth). Use when you need to find files, search patterns, or understand the codebase without risk of accidental modification.",
-    systemPrompt: EXPLORE_READONLY_SYSTEM_PROMPT,
+    systemPrompt: EXPLORE_SYSTEM_PROMPT,
     tools: ["view_file", "search"],
     disallowedTools: [
       "str_replace_editor",
@@ -182,7 +150,7 @@ Be clear about which tests pass and fail.`,
   "explorer": {
     name: "explorer",
     description: "Fast codebase explorer (alias for `Explore`, kept for backward compat)",
-    systemPrompt: EXPLORE_READONLY_SYSTEM_PROMPT,
+    systemPrompt: EXPLORE_SYSTEM_PROMPT,
     tools: ["view_file", "search"],
     disallowedTools: [
       "str_replace_editor",
@@ -289,11 +257,7 @@ export class Subagent extends EventEmitter {
       );
     }
 
-    // Apply disallowedTools blacklist (defense-in-depth pattern from Claude Code's
-    // BuiltInAgentDefinition). Even if a tool slips into the whitelist OR if no
-    // whitelist is set, the blacklist kicks them out. Critical for read-only
-    // subagents (Explore, audit reviewers) where a write tool would be a silent
-    // correctness bug.
+    // The blacklist applies after the whitelist, and also when there is none.
     if (
       this.config.disallowedTools &&
       this.config.disallowedTools.length > 0 &&
@@ -380,7 +344,8 @@ export class Subagent extends EventEmitter {
             });
 
             if (executeTool) {
-              const result = await executeTool(toolCall, { recoverySessionId });
+              const result: ToolResult = importedSubagentRefusal(toolCall.function.name, filteredTools, this.config.disallowedTools)
+                ?? await executeTool(toolCall, { recoverySessionId });
               const rawContent = formatToolResultForRecovery(result);
               const observation = await prepareToolObservationForPrompt({
                 toolName: toolCall.function.name,

@@ -38,6 +38,16 @@ describe('str_replace keeps the line endings of a CRLF file', () => {
     return p;
   }
 
+  it('filters both excerpts on a failed edit without modifying the source', async () => {
+    const content = 'password: fixture-source-marker\r\n';
+    const p = seed(content);
+    const result = await editor.strReplace(p, 'demo://fixture:marker' + 'a'.repeat(350) + '@host', 'new');
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Closest candidate');
+    expect(result.error).not.toContain('marker');
+    expect(fs.readFileSync(p, 'utf8')).toBe(content);
+  });
+
   it('writes a multi-line LF replacement with CRLF', async () => {
     const p = seed('a\r\nb\r\nc\r\n');
     const r = await editor.strReplace(p, 'a\nb', 'A\nB\nB2');

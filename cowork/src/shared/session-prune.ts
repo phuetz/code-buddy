@@ -37,14 +37,18 @@ export function previewPrune(
   filter: PruneFilter,
   now: number,
 ): PrunePreview {
-  const maxUpdatedAt = filter.olderThanDays && filter.olderThanDays > 0
-    ? now - filter.olderThanDays * 24 * 60 * 60 * 1000
+  const { olderThanDays = 0 } = filter;
+  if (!Number.isFinite(olderThanDays) || olderThanDays < 0 || !Number.isFinite(now)) {
+    return { matches: [], ageSpan: null };
+  }
+  const maxUpdatedAt = olderThanDays > 0
+    ? now - olderThanDays * 24 * 60 * 60 * 1000
     : Number.POSITIVE_INFINITY;
   const needle = filter.titleMatch?.trim() ? fold(filter.titleMatch.trim()) : null;
 
   const matches = sessions.filter((session) => {
     if (session.pinned || session.archived) return false;
-    if (session.updatedAt > maxUpdatedAt) return false;
+    if (!Number.isFinite(session.updatedAt) || session.updatedAt > maxUpdatedAt) return false;
     if (needle && !fold(session.title ?? '').includes(needle)) return false;
     return true;
   });

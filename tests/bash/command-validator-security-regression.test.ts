@@ -70,7 +70,7 @@ const MUST_ALLOW: string[] = [
   'grep -r foo src',
   'cat package.json',
   'echo hello world',
-  "cat > /tmp/x.txt <<'EOF'\nline1\nline2\nEOF", // multi-line heredoc (rc fix)
+  "printf 'line1\\nline2\\n' > /tmp/x.txt",
   'node --version',
 ];
 
@@ -85,6 +85,15 @@ describe('BashTool validator — dangerous commands stay BLOCKED', () => {
 describe('BashTool validator — legitimate commands stay ALLOWED', () => {
   it.each(MUST_ALLOW)('allows: %s', (command) => {
     const result = validateCommand(command);
+    if (process.platform === 'win32' && /^(ls|grep|cat|printf) /.test(command)) {
+      expect(result).toMatchObject({ valid: false, unknown: true, reason: expect.stringMatching(/parser refused/) });
+      expect(validateCommand(command, 'bash').valid).toBe(true);
+      return;
+    }
     expect(result.valid, `Expected ALLOWED but was blocked (${result.reason}): ${JSON.stringify(command)}`).toBe(true);
   });
+});
+
+it("requires review for a quoted multiline document", () => {
+  expect(validateCommand("cat > /tmp/x.txt <<'EOF'\nline1\nline2\nEOF")).toMatchObject({ valid: false, unknown: true });
 });

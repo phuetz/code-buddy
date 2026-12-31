@@ -27,7 +27,7 @@
 import fs from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
-import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { CodeBuddyClient } from '../codebuddy/client.js';
 import { createAuxiliaryClient } from '../providers/auxiliary-llm.js';
 import {
@@ -215,6 +215,7 @@ export class LocalUserModel {
   private filePath: string;
   private observations: UserObservation[] = [];
   private loaded = false;
+  private unread = false;
 
   constructor(private workDir: string = process.cwd()) {
     // Workspace-scoped for now (mirrors the lesson-candidate queue). A
@@ -290,7 +291,7 @@ export class LocalUserModel {
    * edits. Re-screens edited content against the privacy boundary.
    */
   accept(id: string, input: AcceptUserObservationInput): UserObservation {
-    this.load();
+    this.loadForChange();
     const reviewedBy = input.reviewedBy?.trim();
     if (!reviewedBy) {
       throw new Error('Human approval (reviewedBy) is required before an observation enters the user model.');
@@ -335,7 +336,7 @@ export class LocalUserModel {
 
   /** Reject an observation. Discarding an accepted one removes it from the model. */
   discard(id: string, input: DiscardUserObservationInput = {}): UserObservation {
-    this.load();
+    this.loadForChange();
     const obs = this.observations.find((o) => o.id === id);
     if (!obs) {
       throw new Error(`User observation not found: ${id}`);
@@ -440,15 +441,25 @@ export class LocalUserModel {
   // Persistence
   // --------------------------------------------------------------------------
 
+  private loadForChange(): void {
+    this.load();
+    if (this.unread) throw new Error(`The user model cannot be read: ${this.filePath}`);
+  }
+
   private load(): void {
     if (this.loaded) return;
-    this.loaded = true;
+    this.unread = false;
     try {
       const parsed = readJsonAtomicSync<UserModelFile>(this.filePath, {
         schemaVersion: USER_MODEL_SCHEMA_VERSION,
         observations: [],
       }, {
         mode: 0o600,
+        // A file that is there but cannot be read is not an empty store.
+        strictRead: true,
+        onCorrupt: (contents) => {
+          if (contents.length > 0) writeFileAtomicSync(`${this.filePath}.corrupt-${Date.now()}`, contents, { mode: 0o600 });
+        },
         isValid: (value): value is UserModelFile => Boolean(
           value && typeof value === 'object' && Array.isArray((value as { observations?: unknown }).observations),
         ),
@@ -456,7 +467,9 @@ export class LocalUserModel {
       if (Array.isArray(parsed.observations)) {
         this.observations = parsed.observations.filter(isValidObservation);
       }
+      this.loaded = true;
     } catch (err) {
+      this.unread = true;
       logger.warn('[user-model] failed to load model', {
         error: err instanceof Error ? err.message : String(err),
       });
@@ -465,6 +478,7 @@ export class LocalUserModel {
 
   private save(): void {
     try {
+      if (this.unread) throw new Error(`Refusing to replace a file that could not be read: ${this.filePath}`);
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       const file: UserModelFile = {
         schemaVersion: USER_MODEL_SCHEMA_VERSION,
@@ -475,6 +489,10 @@ export class LocalUserModel {
       logger.warn('[user-model] failed to save model', {
         error: err instanceof Error ? err.message : String(err),
       });
+      // Forget the unwritten change: the next read comes from disk again.
+      this.loaded = false;
+      this.observations = [];
+      throw err;
     }
   }
 }
@@ -582,6 +600,7 @@ Example output:
 
   const userPrompt = `Here is the conversation transcript to analyze:\n\n${transcript}`;
 
+  let saveFailure: unknown;
   try {
     const response = await llmClient.chat([
       { role: 'system', content: systemPrompt },
@@ -630,6 +649,10 @@ Example output:
           logger.info(`[user-model] Proposed dialectic observation: ${observation.content} (${observation.kind})`);
         }
       } catch (err) {
+        if (!(err instanceof UserModelPrivacyError)) {
+          saveFailure = err;
+          throw err;
+        }
         logger.debug('[user-model] Failed to propose observation', { error: String(err) });
       }
     }
@@ -639,6 +662,7 @@ Example output:
 
     return proposed;
   } catch (err) {
+    if (saveFailure !== undefined && err === saveFailure) throw err;
     logger.warn('[user-model] Dialectic inference LLM call failed', {
       error: err instanceof Error ? err.message : String(err)
     });
@@ -685,6 +709,7 @@ export function runUserLocalInference(
         proposed.push(observation);
       }
     } catch (err) {
+      if (!(err instanceof UserModelPrivacyError)) throw err;
       logger.debug('[user-model] Local inference candidate screened out', { error: String(err) });
     }
   }

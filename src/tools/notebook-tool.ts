@@ -5,6 +5,7 @@
  * Supports cell manipulation, execution output parsing, and code extraction.
  */
 
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
 import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
@@ -115,6 +116,10 @@ export class NotebookTool {
   }): Promise<ToolResult> {
     try {
       const { action, path: filePath } = params;
+      if (action === 'execute_cell' || action === 'execute_all' || action === 'kernel_start') {
+        const refusal = importedHostRefusal();
+        if (refusal) return refusal;
+      }
 
       switch (action) {
         case 'read':
@@ -473,6 +478,7 @@ export class NotebookTool {
         tempPath,
       ];
 
+      assertHostLaunch();
       const { stderr } = await execFileAsync('jupyter', args, {
         timeout: ((timeout || 120) + 30) * 1000,
         cwd: path.dirname(resolvedPath),
@@ -558,6 +564,7 @@ export class NotebookTool {
         resolvedPath,
       ];
 
+      assertHostLaunch();
       const { stderr } = await execFileAsync('jupyter', args, {
         timeout: ((timeout || 120) + 30) * 1000,
         cwd: path.dirname(resolvedPath),
@@ -626,6 +633,7 @@ export class NotebookTool {
       const { spawn } = await import('child_process');
       const kernel = kernelName || 'python3';
 
+      assertHostLaunch();
       this.kernelProcess = spawn('jupyter', ['kernel', `--KernelManager.kernel_name=${kernel}`], {
         stdio: ['pipe', 'pipe', 'pipe'],
       });

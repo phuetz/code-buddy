@@ -1,4 +1,4 @@
-import { normalizeCommandPaths } from '../../security/normalized-command-paths.js';
+import { foldedCommand, joinCommandLines, programName } from '../../security/normalized-command-paths.js';
 /**
  * Command validation and environment filtering for BashTool.
  *
@@ -18,13 +18,14 @@ import {
   BLOCKED_PATHS,
 } from './security-patterns.js';
 import * as fs from 'node:fs';
-import { classifySecretPath, getHomeCredentialRoots, getHomeDirectories } from '../../security/secret-files.js';
-import { foldPathCase, isPathInside, pathForPlatform } from '../../security/path-comparison.js';
-import { parseShellCommand } from '../../security/bash-parser.js';
+import { commandCredentialGuard, isEnvTemplate, isWindowsCredentialPattern } from '../../security/secret-files.js';
+import { isPathInside, pathForPlatform } from '../../security/path-comparison.js';
+import { analyzeShellCommand, refusalWords, type CommandAnalysis } from '../../security/command-analysis.js';
+import { type ParsedCommand } from '../../security/bash-parser.js';
+import { DANGEROUS_COMMANDS } from '../../security/dangerous-command-data.js';
 import { auditLogger } from '../../security/audit-logger.js';
 import { checkUserDenyRules } from '../../security/bash-allowlist/deny-guard.js';
 import { hasUnsafeOctalEscape } from '../../security/octal-command-escapes.js';
-import { getConfiguredCodeBuddyHome } from '../../utils/codebuddy-home.js';
 
 /**
  * Commands whose purpose is inherently host-wide and catastrophic.  Useful
@@ -43,41 +44,37 @@ const HARD_BLOCKED_COMMANDS = new Set([
   'format', 'format-volume', 'diskpart', 'reg', 'bcdedit', 'vssadmin',
 ]);
 
+export function reviewWarning(text: string): string {
+  const words = text.toLowerCase().replace(/\\\n|["']/g, '').split(/[^a-z0-9-]+/);
+  const hits = [...new Set(words.filter(word => HARD_BLOCKED_COMMANDS.has(word) || DANGEROUS_COMMANDS.has(word) ||
+    /^(lessons|approve|discard|accept|restore|decline|compare|remove-item)$/.test(word)))];
+  return hits.length ? ` Vérifiez « ${hits.join(' », « ')} ».` : '';
+}
+
+// The parser has already located the command and removed shell prefixes.
+// Only the CLI can establish whether a reviewer is actually present.
+function lessonDecision({ command, args: operands }: Pick<ParsedCommand, 'command' | 'args'>): boolean {
+  if (!/^(?:(?:code-)?buddy|node|tsx|npx|npm|pnpm|yarn)$/.test(programName(command))) return false;
+  const words = operands.map(word => word.toLowerCase());
+  const start = words.indexOf('lessons');
+  if (start < 0) return false;
+  const group = words.findIndex((word, i) => i > start && /^(retirement|candidates?|\$.*)$/.test(word));
+  return group > start && words.slice(group + 1).some(word =>
+    /^(accept|decline|restore|approve|discard)$/.test(word) ||
+    (word === 'compare' && words.some(arg => /^--budget(?:=|$)/.test(arg))));
+}
+
 /**
  * Extract the base command from a command string
  * Handles paths, env var prefixes, and common shell constructs
  */
 export function extractBaseCommand(command: string): string | null {
-  // Defensive: a malformed tool call can pass a non-string command.
   if (typeof command !== 'string') return null;
-  // Trim and handle empty
-  const trimmed = command.trim();
-  if (!trimmed) return null;
-
-  // Skip leading environment variable assignments (VAR=value cmd)
-  let remaining = trimmed;
-  while (/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/.test(remaining)) {
-    remaining = remaining.replace(/^[A-Za-z_][A-Za-z0-9_]*=\S*\s+/, '');
-  }
-
-  // Resolve a quoted executable first. For an unquoted absolute Windows path,
-  // consume through `.exe` so `C:\Program Files\...\pwsh.exe` cannot be
-  // misclassified as the binary `C:\Program`.
-  const quotedMatch = remaining.match(/^(?:"([^"]+)"|'([^']+)')(?:\s|$)/);
-  const windowsExecutableMatch = remaining.match(
-    /^((?:[A-Za-z]:|\.{1,2})\\[\s\S]*?\.exe)(?=\s|$)/i,
-  );
-  const tokenMatch = remaining.match(/^(\S+)/);
-  let cmd = quotedMatch?.[1]
-    ?? quotedMatch?.[2]
-    ?? windowsExecutableMatch?.[1]
-    ?? tokenMatch?.[1];
-  if (cmd === undefined) return null;
-
-  const pathParts = cmd.split(/[\\/]/).filter(Boolean);
-  cmd = pathParts.at(-1) ?? cmd;
-
-  return cmd.replace(/\.exe$/i, '').toLowerCase();
+  const text = command.trim().replace(/^(?:[A-Za-z_]\w*\+?=\S*\s+)+/, '');
+  const quoted = text.match(/^(?:"([^"]+)"|'([^']+)')(?:\s|$)/);
+  const windows = text.match(/^(?:[A-Za-z]:|\.{1,2})\\[\s\S]*?\.(?:exe|com|bat|cmd|ps1)(?=\s|$)/i);
+  const token = quoted?.[1] ?? quoted?.[2] ?? windows?.[0] ?? text.match(/^\S+/)?.[0];
+  return token ? programName(token) : null;
 }
 
 /**
@@ -107,24 +104,8 @@ export function hasShellBypassFeatures(command: string): { bypass: boolean; reas
     if (pattern.test(command)) return { bypass: true, reason };
   }
 
-  // Check for multiple commands via && || ; |
-  // But allow single pipes for grep, etc.
-  const multiCommandPatterns = [
-    { pattern: /;\s*\S/, reason: 'Command chaining with semicolon' },
-    { pattern: /&&\s*\S/, reason: 'Command chaining with &&' },
-    { pattern: /\|\|\s*\S/, reason: 'Command chaining with ||' },
-    { pattern: /\|\s*(?:bash|sh|zsh|ksh|csh|fish|dash)\b/i, reason: 'Pipe to shell' },
-  ];
-
-  for (const { pattern, reason } of multiCommandPatterns) {
-    if (pattern.test(command)) {
-      // Check if this is a safe pipe (e.g., grep | wc)
-      if (reason === 'Pipe to shell') {
-        return { bypass: true, reason };
-      }
-      // For other chaining, check if the second command is safe
-      // For now, we'll allow chaining but each command gets validated separately
-    }
+  if (/\|\s*(?:bash|sh|zsh|ksh|csh|fish|dash)\b/i.test(command)) {
+    return { bypass: true, reason: 'Pipe to shell' };
   }
 
   // Check for process substitution
@@ -140,25 +121,21 @@ export function hasShellBypassFeatures(command: string): { bypass: boolean; reas
   return { bypass: false };
 }
 
-/**
- * Validate command for dangerous patterns
- *
- * Security checks performed (in order):
- * 1. Control characters - blocks terminal manipulation
- * 2. ANSI escape sequences - blocks display manipulation
- * 3. Shell bypass features - blocks process substitution, here-strings, etc.
- * 4. Base command blocklist - blocks known dangerous commands
- * 5. Blocked command patterns - blocks known dangerous patterns
- * 6. Protected paths - blocks access to sensitive directories
- *
- * Note: Sandbox manager validation is performed separately by the caller
- * since it requires instance state.
- */
-export function validateCommand(command: string, shell?: string, options: { allowEnvironmentInspection?: boolean; cwd?: string } = {}): { valid: boolean; reason?: string } {
+/** Unknown syntax always fails validation. Only a fresh local review can proceed. */
+export type CommandValidation = { valid: boolean; reason?: string; unknown?: never }
+  | { valid: false; unknown: true; reason: string };
+
+type ValidationOptions = { allowEnvironmentInspection?: boolean; cwd?: string; parsed?: CommandAnalysis };
+
+export function validateCommand(command: string, shell?: string, options: ValidationOptions = {}): CommandValidation {
+  command = joinCommandLines(command, shell);
   // User-defined deny rules from exec-approvals.json are a HARD stop in
   // every mode — YOLO skips confirmations, never validation. Checked first so
   // a user rule wins even over commands the static checks would tolerate.
-  const denyVerdict = checkUserDenyRules(command);
+  let parsed: CommandAnalysis;
+  try { parsed = options.parsed ?? analyzeShellCommand(command, options.cwd, shell); }
+  catch { return { valid: false, reason: 'Shell parser failed unexpectedly; command refused' }; }
+  const denyVerdict = checkUserDenyRules(command, options.cwd, parsed);
   if (denyVerdict.denied) {
     return {
       valid: false,
@@ -176,62 +153,28 @@ export function validateCommand(command: string, shell?: string, options: { allo
     return { valid: false, reason: 'Environment inspection is blocked in skill injections' };
   }
 
-  // Check for dangerous control characters
-  if (BLOCKED_CONTROL_CHARS.test(command)) {
-    return {
-      valid: false,
-      reason: 'Command contains blocked control characters'
-    };
-  }
-
-  // Check for ANSI escape sequences that could manipulate terminal
-  if (ANSI_ESCAPE_PATTERN.test(command)) {
-    return {
-      valid: false,
-      reason: 'Command contains blocked ANSI escape sequences'
-    };
-  }
-
-  // Check for shell bypass features
+  if (BLOCKED_CONTROL_CHARS.test(command)) return { valid: false, reason: 'Command contains blocked control characters' };
+  if (ANSI_ESCAPE_PATTERN.test(command)) return { valid: false, reason: 'Command contains blocked ANSI escape sequences' };
   const bypassCheck = hasShellBypassFeatures(command);
-  if (bypassCheck.bypass) {
-    return {
-      valid: false,
-      reason: `Shell bypass blocked: ${bypassCheck.reason}`
-    };
-  }
+  if (bypassCheck.bypass) return { valid: false, reason: `Shell bypass blocked: ${bypassCheck.reason}` };
 
-  // Only inherently host-wide commands are blocked by binary name. Other
-  // dangerous-looking binaries continue to the argv-aware execution policy.
   const baseCmd = extractBaseCommand(command);
-  if (baseCmd && HARD_BLOCKED_COMMANDS.has(baseCmd)) {
-    return {
-      valid: false,
-      reason: `Blocked command: ${baseCmd}`
-    };
-  }
+  if (baseCmd && HARD_BLOCKED_COMMANDS.has(baseCmd)) return { valid: false, reason: `Blocked command: ${baseCmd}` };
 
-  // Check for blocked patterns
   for (const pattern of BLOCKED_PATTERNS) {
     // Keep the shared table conservative for consumers outside BashTool.
     const blocked = pattern.source === /\\[0-7]{3}/.source
       ? hasUnsafeOctalEscape(command)
       : pattern.test(command);
-    if (blocked) {
-      return {
-        valid: false,
-        reason: `Blocked command pattern detected: ${pattern.source}`
-      };
-    }
+    if (blocked) return { valid: false, reason: `Blocked command pattern detected: ${pattern.source}` };
   }
 
   // Check for access to blocked paths. `~`, `$HOME`, `${HOME}` (quoted or
   // not) are all expanded: a bare `.includes()` on the raw text missed
   // `cat $HOME/.ssh/id_rsa`.
-  const commandWithExpandedHome = expandHomeReferences(command);
+  const commandVariants = parsed.variants;
   for (const blockedPath of BLOCKED_PATHS) {
     const isWindowsPath = blockedPath.includes('\\');
-    const commandVariants = [command, commandWithExpandedHome, normalizeCommandPaths(command), normalizeCommandPaths(commandWithExpandedHome)];
     const containsBlockedPath = isWindowsPath
       ? commandVariants.some((variant) =>
           variant.replace(/\//g, '\\').toLowerCase().includes(blockedPath.toLowerCase()),
@@ -251,7 +194,7 @@ export function validateCommand(command: string, shell?: string, options: { allo
   // file tools (src/security/secret-files.ts). Best-effort on the command
   // text: a path assembled at runtime by the interpreter is out of reach of
   // this static filter. In particular, this does not protect Git objects.
-  const secretToken = findCredentialPathInCommand(command, process.platform, options.cwd);
+  const secretToken = findCredentialPathInCommand(command, process.platform, options.cwd, parsed);
   if (secretToken) {
     auditLogger.logCommandValidation({ command, valid: false, reason: `Credential path: ${secretToken}`, source: 'command-validator' });
     return {
@@ -260,51 +203,28 @@ export function validateCommand(command: string, shell?: string, options: { allo
     };
   }
 
-  // Phase 2: AST-based validation via bash-parser
-  // Parse the command into individual commands and validate each
   try {
-    const parsed = parseShellCommand(command, { shell });
-    const powerShellWarning = parsed.warnings.find(warning => warning.startsWith('PowerShell parser'));
-    if (powerShellWarning) {
-      auditLogger.logCommandValidation({
-        command,
-        valid: false,
-        reason: powerShellWarning,
-        source: 'powershell-parser',
-      });
-      return {
-        valid: false,
-        reason: `PowerShell parser refused command: ${powerShellWarning}`,
-      };
+    const reserved = { valid: false, reason: 'Lesson decisions require human review outside the command tool' };
+    for (const group of [parsed.commands, refusalWords(parsed)]) {
+      for (const cmd of group) {
+        if (lessonDecision({ command: cmd.name, args: cmd.args }) || ('raw' in cmd && /^[a-z]:\\/i.test(cmd.raw) &&
+            lessonDecision({ ...cmd, command: cmd.raw.split(/\s/)[0]! }))) return reserved;
+        if (HARD_BLOCKED_COMMANDS.has(cmd.name)) {
+          auditLogger.logCommandValidation({ command, valid: false, reason: `Host-destructive command detected by parser: ${cmd.name}`, source: 'bash-parser' });
+          return { valid: false, reason: `Blocked host-destructive command (AST): ${cmd.name}` };
+        }
+      }
     }
-    for (const cmd of parsed.commands) {
-      const parsedBaseCommand = extractBaseCommand(cmd.command);
-      if (parsedBaseCommand && HARD_BLOCKED_COMMANDS.has(parsedBaseCommand)) {
-        auditLogger.logCommandValidation({
-          command,
-          valid: false,
-          reason: `Host-destructive command detected by parser: ${cmd.command}`,
-          source: 'bash-parser',
-        });
-        return {
-          valid: false,
-          reason: `Blocked host-destructive command (AST): ${cmd.command}`,
-        };
-      }
-
-      // Check subshell commands too
-      if (cmd.isSubshell && parsedBaseCommand && HARD_BLOCKED_COMMANDS.has(parsedBaseCommand)) {
-        auditLogger.logCommandValidation({
-          command,
-          valid: false,
-          reason: `Dangerous command in subshell: ${cmd.command}`,
-          source: 'bash-parser',
-        });
-        return {
-          valid: false,
-          reason: `Blocked command in subshell: ${cmd.command}`,
-        };
-      }
+    if (parsed.clearsEnvironment || /\bCODEBUDDY_TOOL_SUBPROCESS\b/i.test(foldedCommand(command).replace(/["'\\]/g, ''))) {
+      return { valid: false, reason: 'Tool subprocess environment must be preserved' };
+    }
+    const warning = parsed.warnings.find(w => w.startsWith('PowerShell parser')) ?? parsed.warnings[0];
+    if (warning) {
+      const native = warning.startsWith('PowerShell parser');
+      auditLogger.logCommandValidation({
+        command, valid: false, reason: warning, source: native ? 'powershell-parser' : 'bash-parser',
+      });
+      return { valid: false, unknown: true, reason: `${native ? 'PowerShell' : 'Shell'} parser refused command: ${warning}` };
     }
   } catch {
     auditLogger.logCommandValidation({
@@ -349,8 +269,11 @@ export function getFilteredEnv(): Record<string, string> {
     /^-----BEGIN.*PRIVATE KEY-----/m, // Private keys
   ];
 
-  for (const [key, value] of Object.entries(process.env)) {
+  for (const [name, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
+    // Windows preserves registry spelling (Path, ComSpec, ...). Plain
+    // objects lose process.env's case-insensitive lookup.
+    const key = process.platform === 'win32' ? name.toUpperCase() : name;
 
     // Only allow safe variable names
     if (!SAFE_ENV_VARS.has(key)) continue;
@@ -371,26 +294,11 @@ export function getFilteredEnv(): Record<string, string> {
   // (e.g. NODE_ENV=production injected into every subprocess). Callers can
   // apply it after getFilteredEnv() if needed.
 
-  return filtered;
+  return { ...filtered, NoDefaultCurrentDirectoryInExePath: '1' };
 }
 
 
-/**
- * Replace `~`, `$HOME`, `${HOME}` with the home directory (POSIX shells).
- * Only the forms a shell would expand to the home directory are handled.
- */
-export function expandHomeReferences(command: string, platform: NodeJS.Platform = process.platform): string {
-  const profile = getConfiguredCodeBuddyHome();
-  const expanded = profile
-    ? command.replace(/\$\{CODEBUDDY_HOME\}|\$CODEBUDDY_HOME(?![A-Za-z0-9_])/g, () => pathForPlatform(platform).resolve(profile))
-    : command;
-  const home = getHomeDirectories(platform)[0];
-  if (!home) return expanded;
-  return expanded
-    .replace(/\$\{HOME\}/g, home)
-    .replace(/\$HOME(?![A-Za-z0-9_])/g, home)
-    .replace(/(^|[\s'"=:(])~(?=[\\/]|$|[\s'";|&)])/g, (_m, lead: string) => `${lead}${home}`);
-}
+export { expandHomeReferences } from '../../security/normalized-command-paths.js';
 
 /**
  * A shell token names a secret even when it is not under a credential root:
@@ -400,8 +308,9 @@ export function expandHomeReferences(command: string, platform: NodeJS.Platform 
 function tokenNamesSecret(
   token: string,
   paths: ReturnType<typeof pathForPlatform>,
-  platform: NodeJS.Platform,
+  isSecret: (file: string) => boolean,
 ): boolean {
+  if (!/[:*?[\]{}]/.test(token)) return false;
   const pieces = new Set<string>([token]);
   for (const part of token.split(':')) {
     if (part) pieces.add(part);
@@ -411,30 +320,17 @@ function tokenNamesSecret(
     if (!lower || lower === '.' || lower === '..') continue;
     const glob = /[*?[\]{}]/.test(lower);
     if (glob && (lower.startsWith('.env') || lower.endsWith('.env'))) return true;
-    if (!glob && classifySecretPath(lower, undefined, { platform }).secret) return true;
+    if (!glob && isSecret(lower)) return true;
   }
   return false;
 }
-
-/** Universal credential store names, dangerous even as a relative path in bash. */
-const BASH_CREDENTIAL_BASENAMES = new Set([
-  'codex-auth.json',
-  'xai-auth.json',
-  'gemini-auth.json',
-  'nous_auth.json',
-  'mcp-tokens.json',
-  'auth-profiles.json',
-  '.credentials.json',
-  'credentials.enc',
-  '.git-credentials',
-]);
 
 /** Readers that dump a whole directory tree when handed a credential root. */
 const RECURSIVE_READERS = new Set([
   'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'tar', 'zip', '7z', 'cp', 'rsync', 'scp',
   'find', 'cat', 'xargs', 'base64', 'xxd', 'od', 'strings', 'head', 'tail', 'less', 'more',
   'get-content', 'select-string', 'copy-item', 'curl', 'wget', 'nc', 'ncat', 'socat', 'python', 'python3', 'node', 'perl', 'ruby',
-  'awk', 'sed', 'diff', 'cmp', 'tee', 'openssl',
+  'awk', 'sed', 'diff', 'cmp', 'tee', 'openssl', 'sort', 'uniq', 'git',
 ]);
 
 /**
@@ -446,152 +342,33 @@ export function findCredentialPathInCommand(
   command: string,
   platform: NodeJS.Platform = process.platform,
   cwd: string = process.cwd(),
+  parsed?: CommandAnalysis,
 ): string | null {
   if (typeof command !== 'string' || !command) return null;
-  // Both POSIX-style escapes (`codex-auth\.json`) and Windows separators
-  // (`C:\Users\...`) can occur on Windows. Check both interpretations before
-  // allowing the command; expanding HOME afterwards preserves its separators.
-  const unquoted = command
-    .replace(/\$(?:""|'')/g, '')
-    .replace(/["']/g, '');
-  const variants = [expandHomeReferences(unquoted.replace(/\\([^\n])/g, '$1'), platform)];
-  if (platform === 'win32') {
-    // Preserve literal Windows separators too: replacing every backslash can
-    // turn a doubled separator into an invalid mixed separator sequence.
-    variants.unshift(expandHomeReferences(unquoted, platform));
-    variants.push(expandHomeReferences(unquoted.replace(/\\([^\n])/g, '/$1'), platform));
-  }
-  const roots = getHomeCredentialRoots({ platform });
-  // Decided on the original text: the readings above drop backslashes, after
-  // which an escaped separator looks like the start of another command.
-  const allowPrintfFormat = !/[\\`^][;|&]/.test(command);
-  for (const expanded of new Set(variants)) {
-    const found = findCredentialPathInExpandedCommand(expanded, platform, roots, cwd, allowPrintfFormat);
-    if (found) return found;
-  }
-  // Keep the existing scan of shell fragments, and also inspect quoted operands
-  // as a whole. A profile path can contain spaces on either shell.
-  if (!/["']/.test(command)) return null;
-  return findCredentialPathInExpandedCommand(expandHomeReferences(command, platform), platform, roots, cwd, allowPrintfFormat, true);
-}
-
-function findCredentialPathInExpandedCommand(
-  expanded: string,
-  platform: NodeJS.Platform,
-  roots: readonly string[],
-  cwd: string,
-  allowPrintfFormat: boolean,
-  preserveQuotes = false,
-): string | null {
+  const analysis = parsed ?? analyzeShellCommand(platform === 'win32' ? command.replaceAll("''", "'\\''") : command, cwd, 'sh', platform);
+  const { roots, isSecret } = commandCredentialGuard(platform);
   const paths = pathForPlatform(platform);
-  const fold = (value: string): string => foldPathCase(value, platform);
-  const tokenPattern = preserveQuotes
-    ? /(?:'(?:[^']|'')*'|"(?:[^"]|"")*"|[^\s`;|&<>()=,"'])+/g
-    : /[^\s`;|&<>()=,]+/g;
-  const tokenMatches = [...expanded.matchAll(tokenPattern)];
-  const tokens = tokenMatches.map(([token]) => {
-    if (!preserveQuotes) return token;
-    return token.replace(/'((?:[^']|'')*)'|"((?:[^"]|"")*)"/g,
-      (_match, single: string | undefined, double: string | undefined) => {
-        if (single !== undefined) return platform === 'win32' ? single.replace(/''/g, "'") : single.replace(/''/g, '');
-        return (double ?? '').replace(/""/g, platform === 'win32' ? '"' : '');
-      });
-  });
-  const words = new Set(
-    tokens.map((token) => token.split(/[\\/]/).filter(Boolean).at(-1)?.toLowerCase() ?? ''),
-  );
-  const usesRecursiveReader = Array.from(words).some((word) => RECURSIVE_READERS.has(word));
-
-  // A dynamic suffix under a credential root cannot be resolved statically.
-  // Refuse that narrow case for readers before tokenization splits `$()`.
-  if (usesRecursiveReader) {
-    const dynamicPath = expanded.split(/[\s;|&<>]+/).find((token) =>
-      roots.some((root) => {
-        const normalizedRoot = platform === 'win32' ? root.replace(/\\/g, '/') : root;
-        const normalizedToken = platform === 'win32' ? token.replace(/\\/g, '/') : token;
-        const separator = platform === 'win32' ? '/' : paths.sep;
-        return fold(normalizedToken).includes(fold(`${normalizedRoot}${separator}`)) && /\$|`/.test(token);
-      }),
-    );
-    if (dynamicPath) return dynamicPath;
-  }
-
-  // `cd <credential root>` then a RELATIVE name: resolve relative tokens
-  // against the last `cd` target seen in the command text.
-  let cdTarget = platform === process.platform ? cwd : getHomeDirectories(platform)[0] ?? paths.sep;
-  let commandStart = 0;
-  let scannedThrough = 0;
-  for (let i = 0; i < tokens.length; i += 1) {
-    const raw = tokens[i] ?? '';
-    const offset = tokenMatches[i]?.index ?? 0;
-    for (; scannedThrough < offset; scannedThrough += 1) {
-      if (/[;|&]/.test(expanded[scannedThrough] ?? '')) {
-        // `>&`, `<&` and `>|` are redirections inside the same command.
-        if (/[<>]/.test(expanded[scannedThrough - 1] ?? '')) continue;
-        commandStart = scannedThrough + 1;
-      }
+  const reader = analysis.commands.some(c => RECURSIVE_READERS.has(c.name)) ||
+    analysis.fallback.some(words => words.some(word => RECURSIVE_READERS.has(programName(word))));
+  const entries = analysis.commands.flatMap(c => c.paths);
+  const single = analysis.commands.length === 1 ? analysis.commands[0] : undefined;
+  const scaffold = single?.command === 'cp' && single.args.length === 2 && !analysis.hasRedirection &&
+    !analysis.warnings.length && isEnvTemplate(paths.basename(single.args[0]!));
+  for (const { token, normalized, canonical, directory, index } of [...entries, ...analysis.uncertain]) {
+    if (!token || token === '$?' || token === '${?}' || /^[{[]*(?:\.\.\.)?(?:process|import\.meta)\.env[}\]]*$/.test(token)) continue;
+    if (platform === 'win32' && isWindowsCredentialPattern(token)) return token;
+    if (scaffold && index === 1 && paths.basename(normalized) === '.env' && normalized === canonical) continue;
+    for (const file of new Set([normalized, canonical])) {
+      if (isSecret(file) || tokenNamesSecret(file, paths, isSecret)) return token;
+      if (!roots.some(root => isPathInside(file, root, platform))) continue;
+      if (directory && (!single || !/^(cd|set-location)$/.test(single.name))) return token;
+      if (/[*?[\]{}]/.test(file) || (reader && /[$`]/.test(token))) return token;
+      if (!reader || directory || !/[\\/]/.test(token) && platform !== process.platform) continue;
+      if (!/[\\`^][;|&]/.test(command) && /^(?:[\w]+=)?%[-+#0-9.*]*[a-z][\\/][nrt]$/i.test(token) &&
+          analysis.commands.some(c => c.name === 'printf' && c.args[0]?.endsWith(token))) continue;
+      const stat = platform === process.platform ? fs.statSync(file, { throwIfNoEntry: false }) : undefined;
+      if (stat?.isDirectory() || (!stat && /[\\/]/.test(token) && !paths.extname(file))) return token;
     }
-    scannedThrough = offset + (tokenMatches[i]?.[0].length ?? 0);
-    const token = raw.replace(/^--?[A-Za-z0-9-]+=/, '');
-    // `{ ...process.env }` in a script written by a heredoc is JavaScript,
-    // not a `.env` file: only these two exact expressions are exempt.
-    if (/^[{[]*(?:\.\.\.)?(?:process|import\.meta)\.env[}\]]*$/.test(token)) continue;
-    // An exact shell exit-status expansion is a scalar, not a '?' pathname glob.
-    // Embedded paths (e.g. x$?.env) still pass through the credential checks.
-    if (token === '$?' || token === '${?}') continue;
-    const base = paths.basename(token).toLowerCase();
-    if (BASH_CREDENTIAL_BASENAMES.has(base)) return raw;
-    if (i > 0 && (tokens[i - 1] === 'cd' || tokens[i - 1] === 'pushd')) {
-      cdTarget = paths.isAbsolute(token) ? paths.normalize(token) : paths.resolve(cdTarget, token);
-    }
-    let candidate = token;
-    if (!paths.isAbsolute(token)) {
-      if (token.startsWith('-')) continue;
-      candidate = paths.resolve(cdTarget, token);
-    }
-    const normalized = paths.normalize(candidate).replace(/[\\/]+$/, '') || paths.sep;
-    // A simple copy of a public template to a new .env is a supported
-    // scaffolding operation. The source remains subject to the read guard.
-    if (tokens[0] === 'cp' && i === tokens.length - 1 &&
-      tokens.length === 3 && !classifySecretPath(tokens[1] ?? '', undefined, { platform }).secret) continue;
-    if (classifySecretPath(normalized, undefined, { platform }).secret) return raw;
-    // Globs and `git show HEAD:name` never resolve to a classified path, and
-    // a relative name outside a credential root used to skip the rest.
-    if (tokenNamesSecret(token, paths, platform)) return raw;
-    let canonical = normalized;
-    if (platform === process.platform) {
-      try { canonical = fs.realpathSync(normalized); } catch { /* missing path */ }
-    }
-    const underRoot = roots.find((root) => isPathInside(canonical, root, platform));
-    if (!underRoot) continue;
-    if (/[*?[\]{}]/.test(normalized)) return raw;
-    const isCdTarget = i > 0 && (tokens[i - 1] === 'cd' || tokens[i - 1] === 'pushd');
-    let isDirectory = false;
-    let exists = false;
-    if (platform === process.platform) {
-      try {
-        isDirectory = fs.statSync(normalized).isDirectory();
-        exists = true;
-      } catch { /* missing path */ }
-    }
-    // A simulated platform may not have the directory on this host. A
-    // directory-shaped operand under a credential root is still unsafe.
-    // printf 'EXIT_CODE=%s\n' is an escape, not a one-letter directory. A
-    // Windows separator reading turns it into %s/n: exempt that format only
-    // in its own printf command; the same operand given to a reader is checked.
-    let printfFormatEscape = false;
-    const formatPattern = platform === 'win32'
-      ? /^(?:[A-Za-z_][A-Za-z0-9_]*=)?%[-+#0-9.*]*[a-zA-Z][\\/][nrt]$/
-      : /^(?:[A-Za-z_][A-Za-z0-9_]*=)?%[-+#0-9.*]*[a-zA-Z]\\[nrt]$/;
-    if (allowPrintfFormat && offset - commandStart <= 256 && formatPattern.test(raw)) {
-      const beforeFormat = expanded.slice(commandStart, offset);
-      // The label is either part of the quoted operand or split before it.
-      printfFormatEscape = raw.startsWith('%')
-        ? /^\s*printf\s+(?:[A-Za-z_][A-Za-z0-9_]*=)?$/.test(beforeFormat)
-        : /^\s*printf\s+$/.test(beforeFormat);
-    }
-    if (usesRecursiveReader && !isCdTarget && !printfFormatEscape &&
-      (isDirectory || (!exists && /[\\/]/.test(token) && !paths.extname(normalized)))) return raw;
   }
   return null;
 }

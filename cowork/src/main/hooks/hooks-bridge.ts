@@ -1,4 +1,4 @@
-import { loadHookConfig, canExecuteHooksAt } from '../../../../src/hooks/project-hook-config';
+import { loadHookConfig, canExecuteHooksAt, hookShell } from '../../../../src/hooks/project-hook-config';
 import { checkRequestAddress } from '../../../../src/providers/model-egress';
 /**
  * HooksBridge — Claude Cowork parity Phase 3 step 13
@@ -19,7 +19,7 @@ import { checkRequestAddress } from '../../../../src/providers/model-egress';
 
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { hookCommandRefusal, spawnHook } from '../../../../src/hooks/hook-process.js';
 import { buildStudioChildEnv } from '../studio/child-env';
 
 export type UserHookEvent =
@@ -296,16 +296,20 @@ export class HooksBridge {
       };
     }
     const start = Date.now();
+    const refusal = canExecuteHooksAt(this.workspaceDir)
+      ? await hookCommandRefusal(this.workspaceDir, handler.command) : 'Approve the workspace before testing hooks';
+    if (refusal) {
+      return { success: false, exitCode: null, stdout: '', stderr: '', durationMs: Date.now() - start, error: refusal };
+    }
     const timeout = handler.timeout ?? 10_000;
-    const isWindows = process.platform === 'win32';
-    const shell = isWindows ? 'cmd' : 'sh';
-    const shellFlag = isWindows ? '/c' : '-c';
+    const shell = hookShell(handler.command);
 
     return new Promise<HooksTestResult>((resolve) => {
       let stdout = '';
       let stderr = '';
       let finished = false;
-      const child = spawn(shell, [shellFlag, handler.command as string], {
+      const child = spawnHook(shell.executable, shell.args, {
+        ...shell.options,
         cwd: this.workspaceDir as string,
         env: buildStudioChildEnv({ CODEBUDDY_HOOK_DRY_RUN: '1' }),
       });

@@ -34,6 +34,20 @@ const ollamaMocks = vi.hoisted(() => ({
 
 vi.mock('../../src/commands/ollama.js', () => ollamaMocks);
 
+const securityAuditMocks = vi.hoisted(() => ({
+  audit: vi.fn(),
+  fix: vi.fn(),
+  formatResult: vi.fn(() => 'formatted audit'),
+}));
+
+vi.mock('../../src/security/security-audit.js', () => ({
+  SecurityAuditor: class {
+    audit = securityAuditMocks.audit;
+    fix = securityAuditMocks.fix;
+    static formatResult = securityAuditMocks.formatResult;
+  },
+}));
+
 function captureDoctorLog(callback: (...args: unknown[]) => void) {
   return vi.spyOn(process.stdout, 'write').mockImplementation(chunk => {
     callback(String(chunk).replace(/\n$/, ''));
@@ -42,6 +56,38 @@ function captureDoctorLog(callback: (...args: unknown[]) => void) {
 }
 
 describe('utility CLI commands', () => {
+  it('includes fix errors in security-audit JSON and exits non-zero', async () => {
+    const auditResult = {
+      timestamp: new Date('2026-01-01T00:00:00Z'),
+      duration: 1,
+      findings: [],
+      summary: { critical: 0, high: 0, medium: 0, low: 0, info: 0, total: 0 },
+      passed: true,
+      deepScan: false,
+    };
+    securityAuditMocks.audit.mockResolvedValueOnce({ ...auditResult, passed: false }).mockResolvedValueOnce(auditResult);
+    securityAuditMocks.fix.mockResolvedValueOnce({ fixed: 0, errors: ['permission denied'] });
+    const program = new Command();
+    program.exitOverride();
+    registerUtilityCommands(program);
+    const output: string[] = [];
+    const logSpy = vi.spyOn(console, 'log').mockImplementation((value?: unknown) => {
+      output.push(String(value));
+    });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    try {
+      await program.parseAsync(['node', 'test', 'security-audit', '--fix', '--json']);
+      expect(JSON.parse(output.join('\n'))).toMatchObject({
+        passed: true,
+        fix: { fixed: 0, errors: ['permission denied'] },
+      });
+      expect(exitSpy).toHaveBeenCalledWith(1);
+    } finally {
+      logSpy.mockRestore();
+      exitSpy.mockRestore();
+    }
+  });
+
   it('runs doctor checks against the global --directory target', async () => {
     const program = new Command();
     const cwd = process.cwd();

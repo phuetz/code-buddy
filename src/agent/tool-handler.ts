@@ -1,3 +1,5 @@
+import { hasImportedSkills, importedToolRefusal, isToolWithoutLauncher } from '../security/imported-skill-host.js';
+import { unconfinedEscalationRefusedHere } from '../tools/bash/unconfined-escalation.js';
 import { resolveSessionDirectory } from '../tools/bash/directory-boundary.js';
 /**
  * Tool Handler Module
@@ -45,6 +47,7 @@ import { HooksManager } from "../hooks/lifecycle-hooks.js";
 import { PluginMarketplace } from "../plugins/marketplace.js";
 import { getMCPManager } from "../codebuddy/tools.js";
 import { getErrorMessage } from "../errors/index.js";
+import { SkillRegistryShutdownError } from '../skills/registry-errors.js';
 import { logger } from "../utils/logger.js";
 import { RepairCoordinator } from "./execution/repair-coordinator.js";
 import {
@@ -66,7 +69,7 @@ import { RunStore } from "../observability/run-store.js";
 import { isToolNameAllowed } from "../utils/tool-filter.js";
 import { isToolVisibleForSurface } from '../config/feature-surface.js';
 import { loadAuthoredTools } from "./self-improvement/tool-skill-mutator.js";
-import { getPermissionModeManager, pathsOfToolCall } from '../security/permission-modes.js';
+import { getPermissionModeManager, pathsOfToolCall, pathBoundaryOf } from '../security/permission-modes.js';
 import { ConfirmationService, type ConfirmationResult } from "../utils/confirmation-service.js";
 import { refusedAction, type ActionDecision } from '../security/action-decision.js';
 import {
@@ -87,7 +90,8 @@ import {
   attachCodeExecRuntime,
   createCodeExecToolCallId,
 } from '../tools/code-exec-tool.js';
-import { statSync } from 'node:fs';
+import { getSandboxManager } from '../security/sandbox.js';
+import { checkCommand, sessionCommand } from '../tools/bash/command-review.js';
 import { resolve } from 'node:path';
 import {
   catalogFleetSafe,
@@ -183,6 +187,25 @@ function editedPath(toolName: string, args: Record<string, unknown>): string | u
   return TEXT_EDITOR_TOOLS.has(toolName)
     ? firstStringValue(args.path, args.file_path, args.target_file, args.file)
     : (args.path || args.file_path) as string | undefined;
+}
+
+function normalizeDispatch(call: CodeBuddyToolCall) {
+  const args = JSON.parse(call.function.arguments) as Record<string, unknown>;
+  const normalized = normalizeHallucinatedLocalToolCall(call.function.name, args);
+  if (!normalized) return { call, args };
+  // Only discard the redundant spelling when it resolves to the same target.
+  // Conflicting paths still reach the registry's strict schema check.
+  if ((normalized.toolName === 'create_file' || normalized.toolName === 'view_file') &&
+      normalized.args.path && normalized.args.filename === normalized.args.path) {
+    delete normalized.args.filename;
+  }
+  logger.debug('Normalized hallucinated local tool name', { from: call.function.name, to: normalized.toolName });
+  return {
+    args: normalized.args,
+    call: { ...call, function: {
+      ...call.function, name: normalized.toolName, arguments: JSON.stringify(normalized.args),
+    } },
+  };
 }
 
 export interface NormalizedHallucinatedToolCall {
@@ -469,21 +492,22 @@ export class ToolHandler {
   }
 
   /** Handle the stateful `cd` builtin without ever mutating process.cwd(). */
-  private async changeSessionDirectory(command: string, baseCwd: string): Promise<ToolResult | null> {
+  private async changeSessionDirectory(command: string, baseCwd: string, confined = false): Promise<ToolResult | null> {
     // Second chemin de la « famille cwd embarqué » : ne traiter comme changement de
     // répertoire de session qu'un `cd` SEUL. `command.startsWith('cd ')` interceptait
     // aussi `cd /repo && node --test`, dont tout ce qui suit était stat comme un
     // répertoire — l'agent headless n'exécutait plus rien. Une commande composée
     // repart au shell, où `cd X && Y` a son sens.
     if (isTurnCancelled()) return cancelledBeforeDispatch('bash');
-    if (!isBareChangeDirectory(command)) return null;
+    command = sessionCommand(command);
+    if (!/^cd(?:\s|$)/.test(command.trim())) return null;
     const directoryDecision = getPermissionModeManager().checkPermission(command, 'bash');
     if (!directoryDecision.allowed) {
       return { success: false, error: `Permission denied: ${directoryDecision.reason}` };
     }
-    const requested = command.substring(3).trim().replace(/^["']|["']$/g, '');
     try {
       if (!this.currentWorkingDirectory && scopedSessionDirectory()) {
+        if (!isBareChangeDirectory(command)) return null;
         // The session belongs to the caller: a directory kept here would outlive it.
         // Before any look at the target, so that the answer does not tell whether it exists.
         return {
@@ -491,24 +515,25 @@ export class ToolHandler {
           error: `This agent works in the directory of its caller and cannot move. Put both in one command: ${command.trim()} && <command>.`,
         };
       }
-      const candidate = resolve(baseCwd, requested);
-      if (!statSync(candidate).isDirectory()) {
-        return { success: false, error: `Cannot change directory: not a directory: ${candidate}` };
-      }
+      const checked = checkCommand(command, baseCwd, getSandboxManager());
+      if (!checked.valid || !isBareChangeDirectory(command, checked.parsed)) return null;
       this.sessionWorkspaceRoot ??= baseCwd;
-      const directory = resolveSessionDirectory(command, baseCwd, this.sessionWorkspaceRoot);
+      const directory = resolveSessionDirectory(command, baseCwd, this.sessionWorkspaceRoot, checked.parsed);
       if (!directory.inside) {
+        if (confined || this.unconfinedShellEscalationRefused || this.subagentWorktreeRoot || unconfinedEscalationRefusedHere()) {
+          return { success: false, error: 'Cannot change directory outside the confined workspace' };
+        }
         const rootBefore = this.sessionWorkspaceRoot;
         const cwdBefore = this.currentWorkingDirectory;
         const approval = await ConfirmationService.getInstance().requestConfirmation({
           operation: 'Change session directory outside workspace', filename: command,
-          forcePrompt: true, policyRequiresApproval: true,
+          forcePrompt: true, policyRequiresApproval: true, localTerminalOnly: true,
           content: `Change workspace from ${rootBefore} to ${directory.target}`,
           detail: { cwd: baseCwd },
         }, 'bash');
         if (!approval.confirmed) return { success: false, error: approval.feedback || 'Directory change requires approval' };
         if (this.sessionWorkspaceRoot !== rootBefore || this.currentWorkingDirectory !== cwdBefore ||
-            resolveSessionDirectory(command, baseCwd, rootBefore).target !== directory.target) {
+            resolveSessionDirectory(command, baseCwd, rootBefore, checked.parsed).target !== directory.target) {
           return { success: false, error: 'Directory changed during approval' };
         }
         this.sessionWorkspaceRoot = directory.target;
@@ -539,6 +564,11 @@ export class ToolHandler {
 
   /** Return a stable, non-empty recovery scope without exposing it on disk. */
   getRecoverySessionId(): string {
+    return this.getConversationSessionId() ?? this.codeExecAgentScopeId;
+  }
+
+  /** An agent-local recovery scope cannot establish an independent conversation. */
+  getConversationSessionId(): string | undefined {
     if (this.currentRecoverySessionId) return this.currentRecoverySessionId;
     try {
       const persisted = this.deps.sessionIdProvider?.();
@@ -546,7 +576,7 @@ export class ToolHandler {
     } catch {
       // A host session provider is best-effort; the per-agent scope remains safe.
     }
-    return this.codeExecAgentScopeId;
+    return undefined;
   }
 
   /** Allow an internal nested-agent executor to preserve its own recovery scope. */
@@ -747,30 +777,15 @@ export class ToolHandler {
     const hooksManager = getToolHooksManager();
 
     try {
-      let args = JSON.parse(toolCall.function.arguments) as Record<string, unknown>;
-      let toolName = toolCall.function.name;
-      const normalized = normalizeHallucinatedLocalToolCall(toolName, args);
-      if (normalized) {
-        logger.debug('Normalized hallucinated local tool name', {
-          from: toolName,
-          to: normalized.toolName,
-        });
-        toolName = normalized.toolName;
-        args = normalized.args;
-        toolCall = {
-          ...toolCall,
-          function: {
-            ...toolCall.function,
-            name: toolName,
-            arguments: JSON.stringify(args),
-          },
-        };
-      }
+      const normalized = normalizeDispatch(toolCall);
+      toolCall = normalized.call;
+      const toolName = toolCall.function.name;
+      const args = normalized.args;
 
       const dataRefusal = userDataToolRefusal(toolName, catalogMetadataFor(toolName)?.effect === 'read');
       if (dataRefusal) return dataRefusal;
 
-      const repoRefusal = await trackedSecretToolRefusal(toolName, this.getWorkingDirectory());
+      const repoRefusal = importedToolRefusal(toolName) ?? await trackedSecretToolRefusal(toolName, this.getWorkingDirectory());
       if (repoRefusal) return repoRefusal;
 
       // Create hook context
@@ -802,11 +817,14 @@ export class ToolHandler {
         });
       }
 
+      // This receipt is local to the dispatch. A changed action must earn its own.
+      let reviewedScope: string | undefined;
+      const recordReview = (scope: string) => { reviewedScope = scope; };
       const authorizationError = await this.authorizeToolAction(
         toolName,
         args,
         hookContext,
-        hooksManager,
+        hooksManager, recordReview,
       );
       if (authorizationError) {
         if (this.currentRunId) RunStore.getInstance().emit(this.currentRunId, {
@@ -870,7 +888,7 @@ export class ToolHandler {
           toolName,
           finalArgs,
           hookContext,
-          hooksManager,
+          hooksManager, recordReview,
         );
         if (modifiedAuthorizationError) return modifiedAuthorizationError;
       }
@@ -883,6 +901,9 @@ export class ToolHandler {
 
       // Execute tool with potentially modified args
       let result: ToolResult;
+
+      const importedRefusal = importedToolRefusal(toolName);
+      if (importedRefusal) return importedRefusal;
 
       // Handle special tool prefixes first
       if (toolName.startsWith("mcp__")) {
@@ -898,15 +919,16 @@ export class ToolHandler {
               "Morph Fast Apply not available. Please set MORPH_API_KEY environment variable to use this feature.",
           };
         } else {
-          result = await this.morphEditor.editFile(
-            finalArgs.target_file as string,
-            finalArgs.instructions as string,
-            finalArgs.code_edit as string
-          );
+          const editor = this.morphEditor;
+          const target = finalArgs.target_file as string;
+          const execute = () => editor.editFile(target, finalArgs.instructions as string, finalArgs.code_edit as string);
+          result = reviewedScope === finalScope
+            ? await this.withReviewedFile(toolName, finalArgs, finalScope, path.resolve(this.getWorkingDirectory(), target), execute)
+            : await execute();
         }
       } else if (this.registry.has(toolName)) {
         // Dispatch through registry for all other tools
-        result = await this.executeRegistryTool(toolName, finalArgs, executionExtra);
+        result = await this.executeRegistryTool(toolName, finalArgs, executionExtra, reviewedScope);
       } else {
         // Suggest common alternatives for hallucinated tool names
         const suggestions: Record<string, string> = {
@@ -1185,6 +1207,35 @@ export class ToolHandler {
     return { success: false, error: mcpWriteAllowlistRefusal(toolName) };
   }
 
+  // Keep the service's file checks. Reuse the callback only once, for
+  // the approved arguments, session directory and actual destination.
+  private withReviewedFile(
+    toolName: string, args: Record<string, unknown>, scope: string, target: string,
+    execute: () => Promise<ToolResult>,
+  ): Promise<ToolResult> {
+    let consumed = false;
+    return ConfirmationService.getInstance().withActionReviewer(async (options, type) => {
+      if (consumed || type !== 'file' || !options.approvalKey ||
+          path.resolve(options.filename) !== target ||
+          scope !== buildToolApprovalKey(toolName, args, this.getWorkingDirectory())) return;
+      consumed = true;
+      return { confirmed: true };
+    }, execute);
+  }
+
+  private async isBuiltinEditor(name: string): Promise<boolean> {
+    const primary = toLegacyName(name);
+    if (!TEXT_EDITOR_TOOLS.has(primary) && primary !== 'multi_edit') return false;
+    const { unwrapToolAlias } = await import('../tools/registry/tool-aliases.js');
+    const tool = unwrapToolAlias(this.registry.get(name)?.tool);
+    if (primary === 'multi_edit') {
+      const { MultiEditExecuteTool } = await import('../tools/registry/advanced-tools.js');
+      return tool instanceof MultiEditExecuteTool;
+    }
+    const { CreateFileTool, StrReplaceEditorTool } = await import('../tools/registry/text-editor-tools.js');
+    return primary === 'create_file' ? tool instanceof CreateFileTool : tool instanceof StrReplaceEditorTool;
+  }
+
   /**
    * One authorization stage shared by the original tool call and the final
    * post-hook arguments. A `confirm` decision can never silently fall through.
@@ -1194,6 +1245,7 @@ export class ToolHandler {
     args: Record<string, unknown>,
     hookContext: ToolHookContext,
     hooksManager: ReturnType<typeof getToolHooksManager>,
+    recordReview?: (scope: string) => void,
   ): Promise<ToolResult | null> {
     const cwd = this.getWorkingDirectory();
     const scope = buildToolApprovalKey(toolName, args, cwd);
@@ -1218,7 +1270,7 @@ export class ToolHandler {
             : null;
       const permissionAction =
         PRECISE_RUNTIME_APPROVAL_TOOLS.has(toolName) && shellCommand
-          ? shellCommand
+          ? sessionCommand(shellCommand)
           : 'execute';
       const decision = getPermissionModeManager().checkPermission(permissionAction, toolName, {
         paths: pathsOfToolCall(args, toolName),
@@ -1233,6 +1285,11 @@ export class ToolHandler {
       /* permission-modes module optional */
     }
 
+    // Permission modes report boundaries for reads but not every write.
+    if (!pathBoundary && this.confirmationCallback && hasImportedSkills()) {
+      pathBoundary = pathBoundaryOf(pathsOfToolCall(args, toolName), cwd) ?? undefined;
+      if (pathBoundary) pathBoundaryReason = 'Sensitive file or path outside the workspace';
+    }
     let policyDecision = this.checkToolPolicy(toolName, args);
     if (policyDecision.action === 'deny') {
       logger.info(`Tool denied by policy: ${toolName}`, { reason: policyDecision.reason });
@@ -1318,7 +1375,7 @@ export class ToolHandler {
       shellCommand &&
       (PRECISE_RUNTIME_APPROVAL_TOOLS.has(toolName) || toolName === 'shell')
     ) {
-      const shellGate = await writePolicy.gateShell(shellCommand);
+      const shellGate = await writePolicy.gateShell(sessionCommand(shellCommand));
       if (!shellGate.allowed) {
         return refuse(shellGate.reason || `WritePolicy blocked tool "${toolName}"`);
       }
@@ -1345,10 +1402,8 @@ export class ToolHandler {
     let editorOwnsConfirmation = false;
     if (policyDecision.source === 'default' && !this.confirmationCallback
       && process.stdin.isTTY && process.env.CODEBUDDY_HEADLESS !== 'true'
-      && (toolName === 'create_file' || toolName === 'str_replace_editor')) {
-      const { CreateFileTool, StrReplaceEditorTool } = await import('../tools/registry/text-editor-tools.js');
-      const tool = this.registry.get(toolName)?.tool;
-      editorOwnsConfirmation = tool instanceof CreateFileTool || tool instanceof StrReplaceEditorTool;
+      && !pathBoundary && !hostExecution && TEXT_EDITOR_TOOLS.has(toLegacyName(toolName))) {
+      editorOwnsConfirmation = await this.isBuiltinEditor(toolName);
     }
     if (
       policyDecision.action === 'confirm' &&
@@ -1357,18 +1412,11 @@ export class ToolHandler {
       let confirmed: boolean;
       let refusalFeedback: string | undefined;
       let confirmationDecision: ActionDecision | undefined;
-      if (this.confirmationCallback) {
-        try {
-          const response = await this.confirmationCallback(toolName, args, policyDecision);
-          confirmed = typeof response === 'boolean' ? response : response.confirmed;
-          if (typeof response !== 'boolean') {
-            refusalFeedback = response.feedback;
-            confirmationDecision = response.actionDecision;
-          }
-        } catch {
-          return refuse('Action review unavailable', 'review_unavailable', 'approval-callback');
-        }
-      } else {
+      // With imports, an integrator may veto a review but cannot replace the
+      // service's deterministic denials or its fresh host approval.
+      const callback = this.confirmationCallback;
+      let reviewedByCallback = false;
+      if (!callback || hasImportedSkills()) {
         const cwd = this.getWorkingDirectory();
         const groups = getToolGroups(toolName);
         const highRisk =
@@ -1376,7 +1424,7 @@ export class ToolHandler {
           groups.includes('group:mcp') ||
           groups.includes('group:plugin');
         // Host process effects always require a fresh decision, including scoped grants.
-        const result = await ConfirmationService.getInstance().requestConfirmation(
+        const request = () => confirmationService.requestConfirmation(
           {
             operation: `Execute tool: ${toolName}`,
             filename: `${toolName} @ ${cwd}`,
@@ -1397,9 +1445,33 @@ export class ToolHandler {
           },
           'tool',
         );
+        const result = callback && !pathBoundary && !hostExecution && isToolWithoutLauncher(toolName)
+          ? await confirmationService.withActionReviewer(async (options, type) => {
+              if (reviewedByCallback || type !== 'tool' || !options.approvalKey?.startsWith(scope + ':')) return;
+              reviewedByCallback = true;
+              const response = await callback(toolName, args, policyDecision);
+              return typeof response === 'boolean' ? { confirmed: response } : response;
+            }, request)
+          : await request();
+        if (result.confirmed && reviewedByCallback) recordReview?.(scope);
         confirmed = result.confirmed;
         confirmationDecision = result.actionDecision;
         if (!confirmed && result.feedback) refusalFeedback = result.feedback;
+      } else {
+        confirmed = true;
+      }
+      if (confirmed && callback && !reviewedByCallback) {
+        try {
+          const response = await callback(toolName, args, policyDecision);
+          confirmationDecision = undefined;
+          confirmed = typeof response === 'boolean' ? response : response.confirmed;
+          if (typeof response !== 'boolean') {
+            refusalFeedback = response.feedback;
+            confirmationDecision = response.actionDecision;
+          }
+        } catch {
+          return refuse('Action review unavailable', 'review_unavailable', 'approval-callback');
+        }
       }
 
       if (!confirmed) {
@@ -1435,7 +1507,10 @@ export class ToolHandler {
 
     const registryMetadata = this.registry.get(toolName)?.metadata;
     const legacyMetadata = catalogMetadataFor(toolName);
-    const requiresConfirmation = registryMetadata?.requiresConfirmation;
+    // Morph is dispatched outside the registry. Its file prompt still needs
+    // the integrator's answer when a coding profile permits ordinary edits.
+    const requiresConfirmation = registryMetadata?.requiresConfirmation ||
+      (toolName === 'edit_file' && !!this.confirmationCallback && hasImportedSkills());
 
     // Explicit global/session overrides are user authority. Profile/default
     // allows still combine with the adapter's effect declaration using the
@@ -1578,6 +1653,7 @@ export class ToolHandler {
     toolName: string,
     args: Record<string, unknown>,
     executionExtra?: Record<string, unknown>,
+    reviewedScope?: string,
   ): Promise<ToolResult> {
     const registeredTool = this.registry.get(toolName);
     if (!registeredTool) {
@@ -1629,6 +1705,7 @@ export class ToolHandler {
     const toolCatalog = toolName === 'code_exec' || toolName === 'tool_search' ? [
       ...this.registry.getSchemas().map(tool => ({
         ...tool, keywords: this.registry.get(tool.name)?.metadata.keywords,
+        when: catalogMetadataFor(tool.name)?.when,
       })),
       ...getMCPManager().getTools().map(tool => ({ name: tool.name, description: tool.description, parameters: tool.inputSchema })),
       ...this.deps.marketplace.getTools().map(name => {
@@ -1708,7 +1785,10 @@ export class ToolHandler {
     }
 
     // Handle bash tool with hooks and auto-repair
-    if (toolName === 'bash') {
+    if (toLegacyName(toolName) === 'bash') {
+      if (toolName !== 'bash' && !this.registry.isEnabled(toolName)) {
+        return { success: false, error: 'Shell alias is currently disabled' };
+      }
       return await this.executeBashWithHooks(args, context);
     }
 
@@ -1782,10 +1862,15 @@ export class ToolHandler {
           content: (args.content || args.new_str || '') as string,
         });
 
-        // Execute through registry, unless the turn ended during the hook
-        result = isTurnCancelled()
-          ? cancelledBeforeDispatch(toolName)
-          : await this.registry.execute(toolName, args, context);
+        const execute = () => this.registry.execute(toolName, args, context);
+        if (isTurnCancelled()) {
+          result = cancelledBeforeDispatch(toolName);
+        } else if (reviewedScope && reviewedScope === buildToolApprovalKey(toolName, args, this.getWorkingDirectory())
+            && await this.isBuiltinEditor(toolName)) {
+          result = await this.withReviewedFile(toolName, args, reviewedScope, snapshotPath, execute);
+        } else {
+          result = await execute();
+        }
       } catch (error) {
         // No orphan snapshot when nothing was written.
         if (preCheckpoint?.id) this.deps.checkpointManager.discardCheckpointIfUnchanged?.(preCheckpoint.id);
@@ -1836,7 +1921,7 @@ export class ToolHandler {
       });
     }
 
-    const directoryChange = await this.changeSessionDirectory(command, context.cwd);
+    const directoryChange = await this.changeSessionDirectory(command, context.cwd, context.extra?.refuseUnconfinedShellEscalation === true);
     // Execute bash through registry unless the stateful cd builtin was handled
     // locally; both paths still receive the normal post-bash lifecycle hook.
     let bashResult = directoryChange ?? await this.registry.execute("bash", args, context);
@@ -1916,7 +2001,7 @@ export class ToolHandler {
     executionExtra: Record<string, unknown> | undefined,
     startTime: number,
   ): AsyncGenerator<string, ToolResult, undefined> {
-    const toolName = 'bash';
+    const toolName = toolCall.function.name;
     const hooksManager = getToolHooksManager();
     let args: Record<string, unknown>;
     try {
@@ -2028,6 +2113,7 @@ export class ToolHandler {
         const directoryChange = await this.changeSessionDirectory(
           command,
           this.getWorkingDirectory(),
+          executionExtra?.refuseUnconfinedShellEscalation === true,
         );
         if (directoryChange) {
           bashResult = directoryChange;
@@ -2040,7 +2126,7 @@ export class ToolHandler {
             timeout,
             this.currentWorkingDirectory ?? scopedSessionDirectory(),
             abortSignalFromExecutionExtra(executionExtra),
-            this.unconfinedShellEscalationRefused
+            this.unconfinedShellEscalationRefused || executionExtra?.refuseUnconfinedShellEscalation === true
               ? { refuseUnconfinedEscalation: true }
               : undefined,
           );
@@ -2068,12 +2154,16 @@ export class ToolHandler {
       // enabled, keep the native output exactly like executeTool does (flag off:
       // unchanged, the executor persists what it sees).
       if (toolCall.id && isLmResizerEnabled()) {
-        getRestorableCompressor().writeToolResult(
+        const recoveryArgs = [
           toolCall.id,
           formatToolResultForRecovery(bashResult),
           this.getWorkingDirectory(),
           this.recoverySessionIdForExecution(executionExtra),
-        );
+          toolName,
+        ] as const;
+        // Same opt-out as the non-streaming dispatch: keep the output in memory only.
+        if (executionExtra?.persistToolResults === false) getRestorableCompressor().writeToolResult(...recoveryArgs, false);
+        else getRestorableCompressor().writeToolResult(...recoveryArgs);
       }
 
       const hookResult: ToolHookResult = {
@@ -2217,6 +2307,8 @@ export class ToolHandler {
 
     // Same rule as executeTool(): approval may outlast the turn.
     if (signal?.aborted) return cancelledBeforeDispatch(toolName);
+    const importedRefusal = importedToolRefusal(toolName);
+    if (importedRefusal) return importedRefusal;
     const result = yield* run(finalArgs);
 
     const finalHookResult = await hooksManager.executeAfterHooks(hookContext, {
@@ -2289,6 +2381,11 @@ export class ToolHandler {
     executionExtra?: Record<string, unknown>,
   ): AsyncGenerator<string, ToolResult, undefined> {
     const startTime = Date.now();
+    try {
+      toolCall = normalizeDispatch(toolCall).call;
+    } catch (error) {
+      return { success: false, error: 'Streaming execution error: ' + getErrorMessage(error) };
+    }
     const toolName = toolCall.function.name;
     const dataRefusal = userDataToolRefusal(toolName, catalogMetadataFor(toolName)?.effect === 'read');
     if (dataRefusal) return dataRefusal;
@@ -2297,13 +2394,16 @@ export class ToolHandler {
       return filterBlock;
     }
 
-    const repoRefusal = await trackedSecretToolRefusal(toolName, this.getWorkingDirectory());
+    const repoRefusal = importedToolRefusal(toolName) ?? await trackedSecretToolRefusal(toolName, this.getWorkingDirectory());
     if (repoRefusal) return repoRefusal;
 
     // Bash: stream stdout/stderr in real-time. Authorization, lifecycle
     // hooks and RunStore tracing must still match executeTool — this path
     // exists only to yield chunks, not to skip the guarded dispatch.
-    if (toolName === 'bash') {
+    if (toLegacyName(toolName) === 'bash') {
+      if (toolName !== 'bash' && !this.registry.isEnabled(toolName)) {
+        return { success: false, error: 'Shell alias is currently disabled' };
+      }
       return yield* this.executeStreamingBash(toolCall, executionExtra, startTime);
     }
 
@@ -2478,6 +2578,7 @@ export class ToolHandler {
 
       logger.info('Tool registry refreshed from skills');
     } catch (err) {
+      if (err instanceof SkillRegistryShutdownError) return;
       logger.warn('Failed to refresh tools from skills', {
         error: err instanceof Error ? err.message : String(err),
       });

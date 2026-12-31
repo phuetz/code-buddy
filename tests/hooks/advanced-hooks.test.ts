@@ -1,3 +1,7 @@
+// This suite supplies a fake spawn and tests the command before the OS wrapper.
+vi.mock('../../src/utils/windows-job.js', () => ({
+  windowsJobCommand: (command: string, args: string[], options: object) => ({ command, args, options }),
+}));
 /**
  * Tests for the Advanced Hook System
  *
@@ -15,6 +19,12 @@ jest.mock('../../src/utils/logger.js', () => ({
     info: jest.fn(),
     error: jest.fn(),
   },
+}));
+
+// Git admission is covered with real repos in tracked-secret-admission.test.
+// This unit fixture emits its fake child's events on the next tick.
+vi.mock('../../src/security/tracked-secret-shell.js', () => ({
+  trackedSecretShellRefusal: async () => undefined,
 }));
 
 // child_process.spawn is used by runCommandHook — mock it

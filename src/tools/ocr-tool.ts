@@ -1,3 +1,4 @@
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
 import { resolveSessionPath, sessionDirectory } from '../workspace/workspace-isolation.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import path from 'path';
@@ -200,6 +201,7 @@ export class OCRTool {
    * Check if Tesseract is available
    */
   private async checkTesseract(): Promise<boolean> {
+    if (importedHostRefusal()) return false;
     if (this.tesseractAvailable !== null) {
       return this.tesseractAvailable;
     }
@@ -245,6 +247,7 @@ export class OCRTool {
       // Request TSV output for confidence scores
       args.push('-c', 'tessedit_create_tsv=1');
 
+      assertHostLaunch();
       const tesseract = this.spawnImpl('tesseract', args);
 
       let stdout = '';
@@ -404,6 +407,7 @@ export class OCRTool {
         };
       }
 
+      assertHostLaunch();
       const output = this.execSyncImpl('tesseract --list-langs', { encoding: 'utf8' });
       const lines = output.split('\n').slice(1).filter(l => l.trim());
 
@@ -475,6 +479,7 @@ export class OCRTool {
 
     // For region extraction, we need ImageMagick to crop first
     try {
+      assertHostLaunch();
       this.execSyncImpl('which convert', { stdio: 'ignore' });
     } catch {
       return {
@@ -496,6 +501,7 @@ export class OCRTool {
 
     try {
       // Crop the region using ImageMagick
+      assertHostLaunch();
       this.execFileSyncImpl('convert', [resolvedPath, '-crop', crop, tempPath], { stdio: 'ignore' });
 
       const result = await this.extractText(tempPath, options);
@@ -554,6 +560,7 @@ export class OCRTool {
 
       // Arguments as an array: the image path never reaches a command line parser.
       const stdout = await new Promise<string>((resolve, reject) => {
+        assertHostLaunch();
         this.execFileImpl(
           'powershell',
           ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-ImagePath', imagePath],
@@ -589,6 +596,7 @@ export class OCRTool {
     const startTime = Date.now();
     try {
       const { createWorker } = await this.loadTesseractJs();
+      assertHostLaunch();
       const worker = await createWorker(options.language || 'eng');
       
       const { data } = await worker.recognize(imagePath);

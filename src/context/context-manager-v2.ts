@@ -80,10 +80,10 @@ export interface ContextManagerConfig {
   /** Auto-compact threshold as percentage of context window (e.g., 80 = 80%). Overrides autoCompactThreshold if set. */
   autoCompactPercent?: number;
   /**
-   * Phase post-audit (Claude Code source comparison): when `true`, use
+   * When `true`, use
    * the per-model adaptive buffer helper (`computeAutoCompactThreshold`)
    * INSTEAD of the percent/absolute logic. The helper subtracts a
-   * model-specific buffer (e.g. 13K for Claude Sonnet, 8K for Haiku)
+   * model-specific buffer (from the bundled table)
    * from `maxContextTokens` then optionally applies `autoCompactPercent`.
    * Default `false` to preserve the current backward-compatible behavior.
    */

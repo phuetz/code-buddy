@@ -3,11 +3,11 @@
 Usage: python3 notify-socket-double.py <socket-path> <log-path>
 
 Binds the socket, prints "BOUND" on stdout, then appends every datagram to
-<log-path> as one line: "<monotonic-ms> <field>|<field>|...". A plain recv()
-drops ancillary data, so the kernel closes the barrier pipe that
-`systemd-notify` (without --no-block) waits on: the barrier completes the way
-it does under a real manager. Runs until terminated.
+<log-path> as one line: "<monotonic-ms> <field>|<field>|...". Hold the barrier pipe
+until the log is durable. A plain recv() drops the descriptor too early and
+lets systemd-notify return before its barrier is visible to the test. Runs until terminated.
 """
+import array
 import os
 import socket
 import sys
@@ -19,8 +19,16 @@ sock.bind(path)
 print("BOUND", flush=True)
 with open(log_path, "a", encoding="utf-8") as log:
     while True:
-        data = sock.recv(65536)
+        rights = array.array("i")
+        data, ancillary, flags, _ = sock.recvmsg(65536, socket.CMSG_SPACE(rights.itemsize))
+        if flags & socket.MSG_CTRUNC:
+            raise RuntimeError("truncated notification descriptors")
+        for level, kind, payload in ancillary:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                rights.frombytes(payload)
         fields = data.decode("utf-8", "replace").strip().split("\n")
         log.write(f"{int(time.monotonic() * 1000)} {'|'.join(fields)}\n")
         log.flush()
         os.fsync(log.fileno())
+        for fd in rights:
+            os.close(fd)

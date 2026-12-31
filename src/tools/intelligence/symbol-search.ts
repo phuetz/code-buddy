@@ -1,3 +1,4 @@
+import { previewLines } from '../tool-preview.js';
 /**
  * Symbol Search Tool
  *
@@ -391,7 +392,7 @@ export class SymbolSearch {
 
       try {
         const content = await this.vfs.readFile(filePath, "utf-8");
-        const lines = content.split("\n");
+        const lines = previewLines(content);
 
         // Simple text-based search for the symbol name
         const namePattern = new RegExp(`\\b${this.escapeRegex(symbol.name)}\\b`, "g");
@@ -422,7 +423,6 @@ export class SymbolSearch {
                 end: { line: lineNum + 1, column: match.index + symbol.name.length },
               },
               type: usageType,
-              context: line.trim().slice(0, 100),
             });
           }
         }

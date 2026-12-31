@@ -1,3 +1,4 @@
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { initializeWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ for (const format of ['zip', 'tar'] as const) {
     expect(fs.existsSync(`leak.${format}`)).toBe(false); expect(result.success).toBe(false);
   });
   for (const nested of [false, true]) {
-    it.skipIf(process.platform === 'win32')(`refuses outside source symlink, nested=${nested}, ${format}`, async () => {
+    it.skipIf(!canCreateSymlink())(`refuses outside source symlink, nested=${nested}, ${format}`, async () => {
       fs.mkdirSync('folder'); const name = nested ? 'folder/alias.json' : 'alias.json'; fs.symlinkSync(path.join(root, 'outside.json'), name);
       const result = await new ArchiveTool().create([nested ? 'folder' : name], { outputPath: `leak.${format}`, format });
       expect(fs.existsSync(`leak.${format}`)).toBe(false); expect(result.success).toBe(false);

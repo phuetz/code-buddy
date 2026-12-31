@@ -5,6 +5,7 @@
  * Supports lazy loading, caching, and file watching.
  */
 
+import { SkillRegistryShutdownError, StaleSkillReadError } from './registry-errors.js';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -26,10 +27,13 @@ import {
   type LegacySkill,
 } from './adapters/index.js';
 import {
+  buildSkillFirewallReport,
   scanDeniesInstall,
   scanFile as scanSkillFile,
   scanSkillFirewall,
+  type ScanFinding,
 } from '../security/skill-scanner.js';
+import { foldPathCase, isPathInside, isSamePath } from '../security/path-comparison.js';
 import { getSkillsHub } from './hub.js';
 import {
   awaitSkillRegistryWatchersClosed,
@@ -90,6 +94,57 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function temporaryReadError(error: unknown): boolean {
+  const code = errorCode(error);
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+}
+
+function sourceKey(file: string): string {
+  return file.startsWith('legacy://') ? file : foldPathCase(path.resolve(file));
+}
+
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(errorCode(error) ?? String(error));
+}
+
+function lockedFinding(finding: ScanFinding): boolean {
+  return finding.pattern === 'special-file-not-read' && !!finding.readErrorCode;
+}
+
+// Score each scan independently. The package and file scans can see the same
+// low finding, and an unread directory must not hide a separate refusal.
+function deniesWithoutLocks(file: string, findings: ScanFinding[]): boolean {
+  const remaining = findings.filter(f => !lockedFinding(f));
+  return remaining.length > 0 && buildSkillFirewallReport(file, [
+    { file, findings: remaining, scannedAt: Date.now() },
+  ]).verdict !== 'allow';
+}
+
+// Never infer identity from a zero inode or by following a symbolic link.
+function fileIdentity(file: string): string | undefined {
+  try {
+    const info = fs.lstatSync(file, { bigint: true });
+    if (info.isFile() && info.ino !== 0n) return `${info.dev}:${info.ino}`;
+  } catch {
+    // Discovery is not authorization. The normal read and scanner still run.
+  }
+  return undefined;
+}
+
+function distinctFiles(files: string[]): string[] {
+  if (files.length < 2) return files;
+  const seen = new Set<string>();
+  return files.filter(file => {
+    const id = fileIdentity(file);
+    if (!id) return true;
+    // Different package directories must each pass their own firewall.
+    const key = `${path.dirname(file)}:${id}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 function trackWatcherClose(watcher: fs.FSWatcher): void {
   const closed = new Promise<void>(resolve => {
     watcher.once('close', () => resolve());
@@ -100,22 +155,36 @@ function trackWatcherClose(watcher: fs.FSWatcher): void {
   void closed.then(() => pendingWatcherCloses.delete(closed));
 }
 
+function loadCompletion() {
+  let resolve!: () => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<void>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject, restarted: false };
+}
+
 export class SkillRegistry extends EventEmitter {
   private config: SkillRegistryConfig;
   private skills: Map<string, Skill> = new Map();
   private skillsByTier: Map<SkillTier, Map<string, Skill>> = new Map();
-  private skillOrigins: Map<string, { origin: SkillSourceOrigin; priority: number }> = new Map();
   private candidatesByName: Map<
     string,
-    Map<string, { skill: Skill; origin: SkillSourceOrigin; priority: number }>
+    Map<string, { skill: Skill; origin: SkillSourceOrigin; priority: number; identity?: string; content?: string }>
   > = new Map();
   private watchers: Map<string, fs.FSWatcher> = new Map();
   private loaded: boolean = false;
   private watchingPauses = 0;
   private resumeWatchingAfterPause = false;
-  private watchUnavailableReason: string | null = null;
-  private watchDegradedLogged = false;
-  private watchPassFailed = false;
+  private loadGeneration = 0;
+  private pendingLoad?: ReturnType<typeof loadCompletion>;
+  private changedDuringLoad = false;
+  private watchErrors = new Map<string, { source: string; reason: string; quota: boolean }>();
+  private retryErrors?: Set<string>;
+  // An optional directory absent since startup is not a lost root to poll.
+  private knownWatchRoots = new Set<string>();
+  private missingWatchRoots = new Set<string>();
   private lastOnDemandRescanAt = 0;
 
   private readonly watchFn: typeof fs.watch;
@@ -237,14 +306,8 @@ export class SkillRegistry extends EventEmitter {
     ];
   }
 
-  private getWatchedSources(): Array<{
-    origin: SkillSourceOrigin;
-    tier: SkillTier;
-    path: string;
-  }> {
-    return this.getOrderedSources()
-      .filter((s) => s.tier !== 'bundled' && Boolean(s.dirPath))
-      .map((s) => ({ origin: s.origin, tier: s.tier, path: s.dirPath }));
+  private getWatchedSources() {
+    return this.getOrderedSources().filter(s => s.tier !== 'bundled' && s.dirPath);
   }
 
   private inferSourceOrigin(filePath: string, tier: SkillTier): SkillSourceOrigin {
@@ -256,13 +319,11 @@ export class SkillRegistry extends EventEmitter {
           : 'workspace-codebuddy';
     }
     const resolvedFile = path.resolve(filePath);
-    for (const source of this.getOrderedSources()) {
+    // Overlapping configured roots resolve to the winner of the initial load.
+    for (const source of this.getOrderedSources().reverse()) {
       if (!source.dirPath) continue;
       const resolvedRoot = this.resolvePath(source.dirPath);
-      if (
-        resolvedFile === resolvedRoot ||
-        resolvedFile.startsWith(`${resolvedRoot}${path.sep}`)
-      ) {
+      if (isPathInside(resolvedFile, resolvedRoot)) {
         return source.origin;
       }
     }
@@ -298,32 +359,85 @@ export class SkillRegistry extends EventEmitter {
   // ==========================================================================
 
   /**
-   * Load all skills from all tiers
+   * Overlapping loads share the latest result (including failure). Shutdown
+   * rejects all pending callers with AbortError, even if a read never returns.
    */
-  async load(): Promise<void> {
+  load(): Promise<void> {
     if (this.loaded && this.config.cacheEnabled) {
-      return;
+      return this.pendingLoad?.promise ?? Promise.resolve();
     }
 
+    // Allow one replacement to supersede an in-flight read. Further ordinary
+    // loads must let that pass finish, even when the cache is disabled.
+    if (this.pendingLoad?.restarted) return this.pendingLoad.promise;
+    return this.startLoad();
+  }
+
+  private startLoad(): Promise<void> {
+    if (this.pendingLoad) this.pendingLoad.restarted = true;
+    // Publish the completion before watch errors or other synchronous listeners
+    // can start another pass. No pass waits for an earlier pass to unwind.
+    const pending = this.pendingLoad ??= loadCompletion();
+    const generation = ++this.loadGeneration;
+    void this.loadSources(generation).then(() => {
+      if (generation !== this.loadGeneration) return;
+      this.pendingLoad = undefined;
+      pending.resolve();
+    }, error => {
+      if (generation !== this.loadGeneration) return;
+      this.pendingLoad = undefined;
+      this.loaded = false;
+      this.stopWatching();
+      pending.reject(error);
+    });
+    return pending.promise;
+  }
+
+  /** Join an existing load without starting a new pass or reviving a stopped registry. */
+  async waitForCurrentLoad(): Promise<void> {
+    if (this.pendingLoad) await this.pendingLoad.promise;
+    this.assertLoaded();
+  }
+
+  /** Check again after awaiting a different subsystem during initialization. */
+  assertLoaded(): void {
+    if (!this.loaded) throw new DOMException('Skill registry is no longer loaded', 'AbortError');
+  }
+
+  private async loadSources(generation: number): Promise<void> {
     this.skills.clear();
-    this.skillOrigins.clear();
     this.candidatesByName.clear();
+    this.knownWatchRoots.clear();
+    this.missingWatchRoots.clear();
     for (const tierMap of this.skillsByTier.values()) {
       tierMap.clear();
     }
 
     // Load in explicit priority order (lower priority first, higher priority overwrites)
-    for (const source of this.getOrderedSources()) {
-      await this.loadTier(source.tier, source.dirPath, source.origin);
+    this.loaded = false;
+    this.changedDuringLoad = false;
+    this.watchErrors.clear();
+    // Observe before reading. Coalesce events during the asynchronous load
+    // into a single reconciliation before publishing the registry.
+    if (this.config.watchEnabled) {
+      this.stopWatching();
+      this.startWatching(false);
     }
-
+    const skippedRoots: string[] = [];
+    for (const source of this.getOrderedSources()) {
+      if (generation !== this.loadGeneration) return;
+      await this.loadTier(source.tier, source.dirPath, source.origin, generation, skippedRoots);
+    }
+    if (generation !== this.loadGeneration) return;
+    // A missing root has no observer to tell us it appeared during a later read.
+    if (this.changedDuringLoad || skippedRoots.some(root => fs.existsSync(root))) {
+      if (this.config.watchEnabled) this.startWatching(false);
+      if (generation !== this.loadGeneration) return;
+      this.rescanWatchedTiersSync();
+      if (generation !== this.loadGeneration) return;
+    }
     this.loaded = true;
     this.emit('registry:reloaded', this.skills.size);
-
-    // Start watching if enabled
-    if (this.config.watchEnabled) {
-      this.startWatching();
-    }
   }
 
   /**
@@ -332,7 +446,9 @@ export class SkillRegistry extends EventEmitter {
   private async loadTier(
     tier: SkillTier,
     dirPath: string,
-    origin?: SkillSourceOrigin
+    origin: SkillSourceOrigin,
+    generation: number,
+    skippedRoots: string[]
   ): Promise<void> {
     if (!dirPath) {
       return;
@@ -341,25 +457,42 @@ export class SkillRegistry extends EventEmitter {
     const resolvedPath = this.resolvePath(dirPath);
 
     if (!fs.existsSync(resolvedPath)) {
+      if (tier !== 'bundled') skippedRoots.push(resolvedPath);
       return;
     }
 
+    if (tier !== 'bundled') this.knownWatchRoots.add(resolvedPath);
+
+    // A later tier may have appeared while an earlier one was being read.
+    // Leave refused handles to the normal on-demand retry cycle.
+    if (this.config.watchEnabled && tier !== 'bundled' && !this.watchingPauses &&
+        !this.watchers.has(this.watcherKey(tier, resolvedPath)) &&
+        ![...this.watchErrors.values()].some(error => error.source === sourceKey(resolvedPath)) &&
+        this.isDirectory(resolvedPath)) {
+      this.watchRoot(tier, resolvedPath, false);
+    }
+    if (generation !== this.loadGeneration) return;
+
     let files: string[];
     try {
-      files = await this.findSkillFiles(resolvedPath);
+      const entries = await fs.promises.readdir(resolvedPath, { withFileTypes: true });
+      if (generation !== this.loadGeneration) return;
+      files = this.collectSkillFiles(resolvedPath, entries);
     } catch (error) {
       if (this.isEnoent(error)) return;
       throw error;
     }
 
     for (const file of files) {
+      if (generation !== this.loadGeneration) return;
       try {
-        const skill = await this.loadSkillFile(file, tier);
-        this.registerSkill(skill, origin);
+        const { skill, content } = await this.loadSkillFile(file, tier);
+        if (generation !== this.loadGeneration) return;
+        this.registerSkill(skill, content, origin);
       } catch (error) {
-        if (!this.isEnoent(error)) {
-          this.emit('skill:error', file, error instanceof Error ? error : new Error(String(error)));
-        }
+        if (generation !== this.loadGeneration) return;
+        if (temporaryReadError(error)) this.reportWatchError(file, error);
+        else if (!this.isEnoent(error)) this.emit('skill:error', file, asError(error));
       }
     }
   }
@@ -367,45 +500,41 @@ export class SkillRegistry extends EventEmitter {
   /**
    * Find all SKILL.md files in a directory
    */
-  private async findSkillFiles(dirPath: string): Promise<string[]> {
-    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
-    return this.collectSkillFiles(dirPath, entries);
-  }
-
-  private findSkillFilesSync(dirPath: string): string[] {
-    return this.collectSkillFiles(dirPath, fs.readdirSync(dirPath, { withFileTypes: true }));
-  }
-
-  private collectSkillFiles(dirPath: string, entries: fs.Dirent[]): string[] {
+  private collectSkillFiles(
+    dirPath: string, entries: fs.Dirent[], unread?: Set<string>
+  ): string[] {
+    const generation = this.loadGeneration;
     const files: string[] = [];
-
     for (const entry of entries) {
-      const fullPath = path.join(dirPath, entry.name);
-
+      if (generation !== this.loadGeneration) return [];
+      const file = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
-        const skillFile = path.join(fullPath, 'skill.md');
-        if (fs.existsSync(skillFile)) {
-          files.push(skillFile);
-        }
-        const skillFileUpper = path.join(fullPath, 'SKILL.md');
-        if (fs.existsSync(skillFileUpper)) {
-          files.push(skillFileUpper);
-        }
-      } else if (
-        entry.name.toLowerCase().endsWith('.skill.md') ||
-        entry.name.toLowerCase() === 'skill.md'
-      ) {
-        files.push(fullPath);
+        const manifests = this.childManifests(file);
+        if (manifests) files.push(...manifests);
+        else unread?.add(foldPathCase(file));
+      } else if (this.isSkillFilename(entry.name)) {
+        files.push(file);
       }
     }
+    return distinctFiles(files);
+  }
 
-    return files;
+  private childManifests(directory: string): string[] | undefined {
+    try {
+      return fs.readdirSync(directory)
+        .filter(name => name.toLowerCase() === 'skill.md')
+        .map(name => path.join(directory, name));
+    } catch (error) {
+      if (this.directoryDisappeared(directory, error)) return [];
+      this.reportWatchError(directory, error);
+      return undefined;
+    }
   }
 
   /**
    * Load a single skill file
    */
-  private async loadSkillFile(filePath: string, tier: SkillTier): Promise<Skill> {
+  private async loadSkillFile(filePath: string, tier: SkillTier): Promise<{ skill: Skill; content: string }> {
     const content = await fs.promises.readFile(filePath, 'utf-8');
     const skill = parseSkillFile(content, filePath, tier);
 
@@ -414,70 +543,138 @@ export class SkillRegistry extends EventEmitter {
       throw new Error(`Invalid skill: ${validation.errors.join(', ')}`);
     }
 
-    return skill;
+    return { skill, content };
+  }
+
+  // The parsed name can change, and the previous version can be a hidden
+  // fallback. Revoke by source before notifying listeners or selecting a winner.
+  private revokeSkillFile(file: string, keepName?: string, sharedManifest = false): void {
+    const generation = this.loadGeneration;
+    const source = sourceKey(file);
+    const identity = keepName === undefined ? fileIdentity(file) : undefined;
+    for (const [name, candidates] of this.candidatesByName) {
+      if (generation !== this.loadGeneration) return;
+      if (name === keepName) continue;
+      let active = false;
+      for (const [candidate, record] of candidates) {
+        if (candidate !== source) {
+          if (!identity || record.identity !== identity || fileIdentity(record.skill.sourcePath) !== identity) continue;
+          // A support script belongs to its package, not to every hard link.
+          if (!sharedManifest && sourceKey(this.getFirewallScanTarget(record.skill.sourcePath)) !==
+              sourceKey(this.getFirewallScanTarget(file))) continue;
+        }
+        candidates.delete(candidate);
+        if (this.skills.get(name) === record.skill) active = true;
+      }
+      if (active) this.unload(name);
+      else if (!candidates.size) this.candidatesByName.delete(name);
+    }
   }
 
   /**
    * Register a skill
    */
-  private registerSkill(skill: Skill, explicitOrigin?: SkillSourceOrigin): void {
+  private registerSkill(skill: Skill, content: string | undefined, explicitOrigin?: SkillSourceOrigin): Skill | undefined {
+    const generation = this.loadGeneration;
     // Automatic registration requires an allow verdict; review is not approval.
     // Also block any scan that did not read a regular file.
     // Applies scanSkillFile + scanSkillFirewall identically across all sources
     // (.codebuddy/skills, ~/.codebuddy/skills, .agents/skills, ~/.agents/skills, .claude/skills).
-    if (skill.sourcePath && !skill.sourcePath.startsWith('legacy://') && fs.existsSync(skill.sourcePath)) {
+    // Only in-memory skills may omit the source. Never exempt a file by its spelling.
+    if (content !== undefined || (skill.sourcePath && !skill.sourcePath.startsWith('legacy://'))) {
       try {
-        const scanResult = scanSkillFile(skill.sourcePath);
+        if (content === undefined) throw new Error('Missing skill source');
         const firewallTarget = this.getFirewallScanTarget(skill.sourcePath);
-        const firewallReport = scanSkillFirewall(firewallTarget);
-        const firewallUnread = firewallReport.findings.some(f => f.pattern === 'special-file-not-read');
-        if (scanDeniesInstall(scanResult) || firewallReport.verdict !== 'allow' || firewallUnread) {
-          const unread =
-            scanResult.textRead !== true ||
-            scanResult.findings.some(f => f.pattern === 'special-file-not-read') ||
-            firewallUnread;
-          const detail = unread
-            ? 'the scanner did not read a regular file'
-            : firewallReport.summary;
+        // A temporary exception in either check cannot erase the other's refusal.
+        let readError: string | undefined;
+        function check<T>(scan: () => T): T | undefined {
+          try { return scan(); }
+          catch (error) {
+            if (!temporaryReadError(error)) throw error;
+            readError = errorCode(error);
+            return undefined;
+          }
+        }
+        const report = check(() => scanSkillFirewall(firewallTarget, {
+          manifest: { file: skill.sourcePath, content },
+        }));
+        const result = check(() => scanSkillFile(skill.sourcePath, false, content));
+        const fileDenied = result && scanDeniesInstall(result);
+        const findings = report?.findings ?? [];
+        const unread = findings.some(f => f.pattern === 'special-file-not-read');
+        if (!report || !result || report.verdict !== 'allow' || unread || fileDenied) {
+          const fileLock = result?.findings.find(lockedFinding)?.readErrorCode;
+          const packageLock = findings.find(lockedFinding)?.readErrorCode;
+          const busy = readError ?? fileLock ?? packageLock;
+          const refusedFile = fileDenied && (!fileLock || deniesWithoutLocks(skill.sourcePath, result.findings));
+          const refusedPackage = report && report.verdict !== 'allow' &&
+            (!packageLock || deniesWithoutLocks(firewallTarget, findings));
+          if (busy && !refusedFile && !refusedPackage) {
+            this.reportWatchError(skill.sourcePath, Object.assign(new Error(`Skill scan incomplete: ${busy}`), { code: busy }));
+            return undefined;
+          }
+          const shared = refusedFile || deniesWithoutLocks(skill.sourcePath,
+            findings.filter(f => sourceKey(f.file) === sourceKey(skill.sourcePath)));
+          this.clearFileIncidents(skill.sourcePath);
+          this.revokeSkillFile(skill.sourcePath, undefined, shared);
+          if (generation !== this.loadGeneration) return undefined;
+          const detail = unread || !result?.textRead || !report
+            ? 'the scanner did not read a regular file matching the parsed content'
+            : report.summary;
           this.emit('skill:error', skill.sourcePath, new Error(
             `Skill blocked by security scanner: ${detail}`
           ));
-          return;
+          return undefined;
         }
-      } catch {
+        // Keep the final existence check even after two successful reads.
+        // Unlike existsSync, stat distinguishes a locked file from a removal.
+        if (!fs.statSync(skill.sourcePath).isFile()) throw new Error('Missing skill source');
+      } catch (error) {
+        if (temporaryReadError(error)) {
+          this.reportWatchError(skill.sourcePath, error);
+          return undefined;
+        }
+        this.clearFileIncidents(skill.sourcePath);
+        this.revokeSkillFile(skill.sourcePath);
+        if (generation !== this.loadGeneration) return undefined;
         this.emit('skill:error', skill.sourcePath, new Error(
-          'Skill blocked by security scanner: the scanner did not read a regular file'
+          'Skill blocked by security scanner: the scanner did not read a regular file matching the parsed content'
         ));
-        return;
+        return undefined;
       }
     }
 
     const origin = explicitOrigin ?? this.inferSourceOrigin(skill.sourcePath, skill.tier);
     const priority = SKILL_SOURCE_PRIORITIES[origin];
+    const identity = content === undefined ? undefined : fileIdentity(skill.sourcePath);
+    const key = sourceKey(skill.sourcePath);
+    if (content !== undefined) {
+      this.clearFileIncidents(skill.sourcePath);
+      this.revokeSkillFile(skill.sourcePath, skill.metadata.name);
+      if (generation !== this.loadGeneration) return undefined;
+    }
     let nameCandidates = this.candidatesByName.get(skill.metadata.name);
     if (!nameCandidates) {
       nameCandidates = new Map();
       this.candidatesByName.set(skill.metadata.name, nameCandidates);
     }
-    nameCandidates.set(skill.sourcePath, { skill, origin, priority });
-
-    let existing = this.skills.get(skill.metadata.name);
-    if (
-      existing &&
-      existing.sourcePath !== skill.sourcePath &&
-      existing.sourcePath &&
-      !existing.sourcePath.startsWith('legacy://') &&
-      !fs.existsSync(existing.sourcePath)
-    ) {
-      nameCandidates.delete(existing.sourcePath);
-      this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
-      this.skills.delete(skill.metadata.name);
-      this.skillOrigins.delete(skill.metadata.name);
-      existing = undefined;
+    const existing = this.skills.get(skill.metadata.name);
+    const previous = nameCandidates.get(key);
+    const sameSource = existing && previous?.skill === existing;
+    // Compare the entire checked source, including YAML the parser omits.
+    const unchanged = sameSource && content !== undefined && previous.content === content && existing.tier === skill.tier;
+    if (unchanged) {
+      skill.enabled = existing.enabled;
+      if (existing.sourcePath === skill.sourcePath) skill = existing;
     }
+    nameCandidates.set(key, { skill, origin, priority, identity, content });
 
-    if (existing && existing.sourcePath !== skill.sourcePath) {
-      const existingMeta = this.skillOrigins.get(skill.metadata.name);
+    if (existing && !sameSource && !existing.sourcePath.startsWith('legacy://') &&
+        this.sourceMissing(existing.sourcePath)) {
+      nameCandidates.delete(sourceKey(existing.sourcePath));
+    } else if (existing && !sameSource) {
+      // The active candidate is the single source of truth for its priority.
+      const existingMeta = nameCandidates.get(sourceKey(existing.sourcePath));
       const existingOrigin =
         existingMeta?.origin ?? this.inferSourceOrigin(existing.sourcePath, existing.tier);
       const existingPriority =
@@ -494,7 +691,7 @@ export class SkillRegistry extends EventEmitter {
             ignoredPath: skill.sourcePath,
           }
         );
-        return;
+        return undefined;
       }
 
       logger.info(
@@ -507,23 +704,18 @@ export class SkillRegistry extends EventEmitter {
           overriddenPath: existing.sourcePath,
         }
       );
-
-      if (existing.tier !== skill.tier) {
-        this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
-      }
+    }
+    if (generation !== this.loadGeneration) return undefined;
+    if (existing && existing.tier !== skill.tier) {
+      this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
     }
 
     // Add to main map (overwrites lower priority)
     this.skills.set(skill.metadata.name, skill);
-    this.skillOrigins.set(skill.metadata.name, { origin, priority });
+    this.skillsByTier.get(skill.tier)?.set(skill.metadata.name, skill);
 
-    // Add to tier-specific map
-    const tierMap = this.skillsByTier.get(skill.tier);
-    if (tierMap) {
-      tierMap.set(skill.metadata.name, skill);
-    }
-
-    this.emit('skill:loaded', skill);
+    if (!unchanged) this.emit('skill:loaded', skill);
+    return skill;
   }
 
   /**
@@ -531,9 +723,10 @@ export class SkillRegistry extends EventEmitter {
    * workspace differs from the process cwd used by the default registry.
    */
   async registerSkillFile(filePath: string, tier: SkillTier = 'workspace'): Promise<Skill> {
-    const skill = await this.loadSkillFile(filePath, tier);
-    this.registerSkill(skill);
-    return skill;
+    const generation = this.loadGeneration;
+    const { skill, content } = await this.loadSkillFile(filePath, tier);
+    if (generation !== this.loadGeneration) throw new StaleSkillReadError();
+    return this.registerSkill(skill, content) ?? skill;
   }
 
   /**
@@ -549,8 +742,7 @@ export class SkillRegistry extends EventEmitter {
     if (!validation.valid) {
       throw new Error(`Invalid skill: ${validation.errors.join(', ')}`);
     }
-    this.registerSkill(skill);
-    return skill;
+    return this.registerSkill(skill, content) ?? skill;
   }
 
   // ==========================================================================
@@ -856,7 +1048,7 @@ export class SkillRegistry extends EventEmitter {
       enabled: true,
     };
 
-    this.registerSkill(skill);
+    this.registerSkill(skill, undefined);
   }
 
   /**
@@ -929,13 +1121,18 @@ export class SkillRegistry extends EventEmitter {
       return false;
     }
 
+    const generation = this.loadGeneration;
     try {
-      const reloaded = await this.loadSkillFile(skill.sourcePath, skill.tier);
-      this.registerSkill(reloaded);
-      return true;
+      const { skill: reloaded, content } = await this.loadSkillFile(skill.sourcePath, skill.tier);
+      if (generation !== this.loadGeneration) return false;
+      return this.registerSkill(reloaded, content) !== undefined;
     } catch (error) {
-      if (!this.isEnoent(error)) {
-        this.emit('skill:error', name, error instanceof Error ? error : new Error(String(error)));
+      if (generation !== this.loadGeneration) return false;
+      if (temporaryReadError(error)) this.reportWatchError(skill.sourcePath, error, name);
+      else {
+        this.clearFileIncidents(skill.sourcePath);
+        if (!this.isEnoent(error)) this.emit('skill:error', name, asError(error));
+        else if (this.sourceMissing(skill.sourcePath)) this.revokeSkillFile(skill.sourcePath);
       }
       return false;
     }
@@ -944,9 +1141,9 @@ export class SkillRegistry extends EventEmitter {
   /**
    * Reload all skills
    */
-  async reloadAll(): Promise<void> {
-    this.loaded = false;
-    await this.load();
+  reloadAll(): Promise<void> {
+    // An explicit refresh after a write always needs a new disk read.
+    return this.startLoad();
   }
 
   /**
@@ -959,21 +1156,17 @@ export class SkillRegistry extends EventEmitter {
     }
 
     this.skills.delete(name);
-    this.skillOrigins.delete(name);
-    const tierMap = this.skillsByTier.get(skill.tier);
-    if (tierMap) {
-      tierMap.delete(name);
-    }
+    this.skillsByTier.get(skill.tier)?.delete(name);
 
     const nameCandidates = this.candidatesByName.get(name);
     if (nameCandidates) {
-      nameCandidates.delete(skill.sourcePath);
+      nameCandidates.delete(sourceKey(skill.sourcePath));
       let bestFallback: { skill: Skill; origin: SkillSourceOrigin; priority: number } | undefined;
       for (const [candidatePath, candidate] of [...nameCandidates.entries()]) {
         const exists =
           !candidatePath ||
           candidatePath.startsWith('legacy://') ||
-          fs.existsSync(candidatePath);
+          fs.existsSync(candidate.skill.sourcePath);
         if (!exists) {
           nameCandidates.delete(candidatePath);
           continue;
@@ -984,10 +1177,6 @@ export class SkillRegistry extends EventEmitter {
       }
       if (bestFallback) {
         this.skills.set(name, bestFallback.skill);
-        this.skillOrigins.set(name, {
-          origin: bestFallback.origin,
-          priority: bestFallback.priority,
-        });
         this.skillsByTier.get(bestFallback.skill.tier)?.set(name, bestFallback.skill);
       } else if (nameCandidates.size === 0) {
         this.candidatesByName.delete(name);
@@ -1005,32 +1194,25 @@ export class SkillRegistry extends EventEmitter {
   /**
    * Start watching skill directories
    */
-  private startWatching(): void {
-    this.stopWatching();
+  private startWatching(refreshFiles = true): void {
     if (this.watchingPauses > 0) {
       this.resumeWatchingAfterPause = true;
       return;
     }
 
-    this.watchPassFailed = false;
-    const paths = this.getWatchedSources();
-
-    let attempted = 0;
-    for (const { tier, path: dirPath } of paths) {
-      if (!dirPath) continue;
-
+    const generation = this.loadGeneration;
+    for (const { tier, dirPath } of this.getWatchedSources()) {
+      if (generation !== this.loadGeneration) return;
       const resolved = this.resolvePath(dirPath);
-      if (!fs.existsSync(resolved)) continue;
-
-      attempted += 1;
-      if (this.watchDirectory(tier, resolved, resolved, true)) {
-        this.refreshChildWatchers(tier, resolved);
-      }
+      if (this.isDirectory(resolved)) this.watchRoot(tier, resolved, refreshFiles);
     }
+  }
 
-    if (attempted > 0 && this.watchers.size > 0 && !this.watchPassFailed) {
-      this.watchUnavailableReason = null;
-      this.watchDegradedLogged = false;
+  private watchRoot(tier: SkillTier, root: string, refreshFiles: boolean): void {
+    this.knownWatchRoots.add(root);
+    if (this.watchDirectory(tier, root, root, true)) {
+      this.missingWatchRoots.delete(root);
+      this.refreshChildWatchers(tier, root, refreshFiles);
     }
   }
 
@@ -1054,8 +1236,15 @@ export class SkillRegistry extends EventEmitter {
       return true;
     }
 
+    // A closed handle can still deliver a queued event after a new load.
+    const generation = this.loadGeneration;
     try {
       const watcher = this.watchFn(directory, { recursive: false }, (event, filename) => {
+        if (generation !== this.loadGeneration) return;
+        if (!this.loaded) {
+          this.changedDuringLoad = true;
+          return;
+        }
         if (isRoot) {
           this.handleRootWatchEvent(tier, rootPath, event, filename);
         } else {
@@ -1064,24 +1253,41 @@ export class SkillRegistry extends EventEmitter {
       });
 
       watcher.on('error', error => {
-        this.closeWatcher(key);
-        if (isRoot) {
-          this.removeChildWatchers(tier, rootPath);
-          if (this.isEnoent(error)) {
-            this.unloadSkillsUnder(rootPath, tier);
-          }
-        } else if (this.isEnoent(error)) {
-          this.unloadSkillsUnder(directory, tier);
-        }
-        this.reportWatchError(directory, error);
+        if (generation !== this.loadGeneration) return;
+        this.handleDirectoryWatchError(tier, directory, isRoot, error);
       });
 
       this.watchers.set(key, watcher);
       return true;
     } catch (error) {
-      this.reportWatchError(directory, error);
+      this.handleDirectoryWatchError(tier, directory, isRoot, error);
       return false;
     }
+  }
+
+  private directoryDisappeared(directory: string, error: unknown): boolean {
+    if (errorCode(error) !== 'EPERM') return this.isEnoent(error);
+    // Windows may close a watcher before the parent reports a removal.
+    // existsSync also returns false for access errors, which must be reported.
+    try {
+      fs.statSync(directory);
+      return false;
+    } catch (statError) {
+      return this.isEnoent(statError);
+    }
+  }
+
+  private handleDirectoryWatchError(
+    tier: SkillTier, directory: string, isRoot: boolean, error: unknown
+  ): void {
+    this.closeWatcher(this.watcherKey(tier, directory));
+    if (isRoot) this.removeChildWatchers(tier, directory);
+    if (this.directoryDisappeared(directory, error)) {
+      if (isRoot && this.knownWatchRoots.has(directory)) this.missingWatchRoots.add(directory);
+      this.unloadSkillsUnder(directory, tier);
+      return;
+    }
+    this.reportWatchError(directory, error);
   }
 
   private handleRootWatchEvent(
@@ -1092,6 +1298,7 @@ export class SkillRegistry extends EventEmitter {
   ): void {
     if (!this.loaded || this.watchingPauses > 0) return;
 
+    const generation = this.loadGeneration;
     const name = filename?.toString();
     if (name && path.basename(name) === name) {
       const changedPath = path.join(rootPath, name);
@@ -1099,14 +1306,14 @@ export class SkillRegistry extends EventEmitter {
         this.queueFileChange(tier, changedPath, event);
       } else if (event === 'rename') {
         const childKey = this.watcherKey(tier, changedPath);
-        if (this.watchers.has(childKey)) {
+        if (this.watchers.has(childKey) && this.isDirectory(changedPath) !== undefined) {
           this.closeWatcher(childKey);
           this.unloadSkillsUnder(changedPath, tier);
         }
       }
     }
 
-    this.refreshChildWatchers(tier, rootPath);
+    if (generation === this.loadGeneration) this.refreshChildWatchers(tier, rootPath);
   }
 
   private handleChildWatchEvent(
@@ -1118,10 +1325,13 @@ export class SkillRegistry extends EventEmitter {
   ): void {
     if (!this.loaded || this.watchingPauses > 0) return;
 
-    if (!this.isDirectory(directory)) {
+    const generation = this.loadGeneration;
+    const present = this.isDirectory(directory);
+    if (present === undefined) return;
+    if (!present) {
       this.closeWatcher(this.watcherKey(tier, directory));
       this.unloadSkillsUnder(directory, tier);
-      this.refreshChildWatchers(tier, rootPath);
+      if (generation === this.loadGeneration) this.refreshChildWatchers(tier, rootPath);
       return;
     }
 
@@ -1138,12 +1348,13 @@ export class SkillRegistry extends EventEmitter {
    * Every filesystem lookup is guarded because a directory may disappear at
    * any point between readdir, watch, and the first callback.
    */
-  private refreshChildWatchers(tier: SkillTier, rootPath: string): void {
+  private refreshChildWatchers(tier: SkillTier, rootPath: string, refreshFiles = true): void {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(rootPath, { withFileTypes: true });
     } catch (error) {
-      if (this.isEnoent(error)) {
+      if (this.directoryDisappeared(rootPath, error)) {
+        this.missingWatchRoots.add(rootPath);
         this.closeWatcher(this.watcherKey(tier, rootPath));
         this.removeChildWatchers(tier, rootPath);
         this.unloadSkillsUnder(rootPath, tier);
@@ -1153,6 +1364,8 @@ export class SkillRegistry extends EventEmitter {
       return;
     }
 
+    // A synchronous error or unload listener can itself stop or restart loading.
+    const generation = this.loadGeneration;
     const rootKey = this.watcherKey(tier, rootPath);
     const childKeyPrefix = `${rootKey}${path.sep}`;
     const childDirectories = new Set(
@@ -1162,6 +1375,7 @@ export class SkillRegistry extends EventEmitter {
     );
 
     for (const key of Array.from(this.watchers.keys())) {
+      if (generation !== this.loadGeneration) return;
       if (!key.startsWith(childKeyPrefix)) continue;
 
       const directory = key.slice(`${tier}:`.length);
@@ -1172,25 +1386,36 @@ export class SkillRegistry extends EventEmitter {
     }
 
     for (const directory of childDirectories) {
+      if (generation !== this.loadGeneration) return;
       const key = this.watcherKey(tier, directory);
       if (this.watchers.has(key)) continue;
       const watching = this.watchDirectory(tier, rootPath, directory, false);
+      if (generation !== this.loadGeneration) return;
       // A refused observer must still pick up SKILL.md that already exists.
-      if (watching || this.isDirectory(directory)) {
+      if (refreshFiles && (watching || this.isDirectory(directory))) {
         this.refreshSkillFilesInChild(tier, directory);
       }
     }
   }
 
   private refreshSkillFilesInChild(tier: SkillTier, directory: string): void {
-    for (const name of ['skill.md', 'SKILL.md']) {
-      this.queueFileChange(tier, path.join(directory, name), 'rename');
+    const generation = this.loadGeneration;
+    const files = this.childManifests(directory);
+    if (!files) return;
+    for (const skill of Array.from(this.skillsByTier.get(tier)?.values() ?? [])) {
+      if (generation !== this.loadGeneration) return;
+      const file = path.resolve(skill.sourcePath);
+      if (path.basename(file).toLowerCase() === 'skill.md' && isSamePath(path.dirname(file), directory) &&
+          !files.some(listed => isSamePath(listed, file))) this.revokeSkillFile(file);
     }
+    if (generation !== this.loadGeneration) return;
+    for (const file of distinctFiles(files)) this.queueFileChange(tier, file, 'rename');
   }
 
   private queueFileChange(tier: SkillTier, filePath: string, event: string): void {
+    const generation = this.loadGeneration;
     void this.handleFileChange(tier, filePath, event).catch(error => {
-      this.reportWatchError(filePath, error);
+      if (generation === this.loadGeneration) this.reportWatchError(filePath, error);
     });
   }
 
@@ -1199,22 +1424,36 @@ export class SkillRegistry extends EventEmitter {
     return lower === 'skill.md' || lower.endsWith('.skill.md');
   }
 
-  private isDirectory(directory: string): boolean {
+  // An inaccessible winner must not be displaced by a lower tier during a rescan.
+  private sourceMissing(file: string): boolean {
     try {
-      return fs.statSync(directory).isDirectory();
+      fs.statSync(file);
+      return false;
     } catch (error) {
-      this.reportWatchError(directory, error);
+      if (this.isEnoent(error)) return true;
+      this.reportWatchError(file, error);
       return false;
     }
   }
 
+  private isDirectory(directory: string): boolean | undefined {
+    try {
+      return fs.statSync(directory).isDirectory();
+    } catch (error) {
+      if (this.directoryDisappeared(directory, error)) return false;
+      this.reportWatchError(directory, error);
+      return undefined;
+    }
+  }
+
   private unloadSkillsUnder(directory: string, tier: SkillTier): void {
-    const prefix = `${directory}${path.sep}`;
     const names = Array.from(this.skillsByTier.get(tier)?.values() ?? [])
-      .filter(skill => skill.sourcePath === directory || skill.sourcePath.startsWith(prefix))
+      .filter(skill => isPathInside(path.resolve(skill.sourcePath), directory))
       .map(skill => skill.metadata.name);
 
+    const generation = this.loadGeneration;
     for (const name of names) {
+      if (generation !== this.loadGeneration) return;
       this.unload(name);
     }
   }
@@ -1245,21 +1484,19 @@ export class SkillRegistry extends EventEmitter {
     return errorCode(error) === 'ENOENT';
   }
 
-  private isWatchResourceError(error: unknown): boolean {
-    const code = errorCode(error);
-    return code !== undefined && WATCH_RESOURCE_ERROR_CODES.has(code);
-  }
-
   getWatchHealth(): SkillWatchHealth {
-    return {
-      watcherCount: this.watchers.size,
-      degraded: this.watchUnavailableReason !== null,
-      reason: this.watchUnavailableReason,
-    };
+    // Prefer a failure requiring attention over a watcher quota.
+    let reason: string | null = null;
+    for (const incident of this.watchErrors.values()) {
+      if (reason === null || !incident.quota) reason = incident.reason;
+      if (!incident.quota) break;
+    }
+    return { watcherCount: this.watchers.size, degraded: reason !== null, reason };
   }
 
   private maybeOnDemandRescan(): void {
-    if (!this.loaded || !this.config.watchEnabled || this.watchUnavailableReason === null) {
+    if (!this.loaded || !this.config.watchEnabled || this.retryErrors ||
+        (!this.watchErrors.size && !this.missingWatchRoots.size)) {
       return;
     }
 
@@ -1269,90 +1506,103 @@ export class SkillRegistry extends EventEmitter {
     }
     this.lastOnDemandRescanAt = now;
 
-    if (this.watchingPauses === 0) {
-      this.startWatching();
-      if (this.watchUnavailableReason === null && this.watchers.size > 0) {
-        return;
+    this.retryErrors = new Set();
+    try {
+      if (!this.watchErrors.size &&
+          ![...this.missingWatchRoots].some(root => this.isDirectory(root))) return;
+      // A recovered observer only sees future events. Reconcile missed changes.
+      if (this.watchingPauses === 0) this.startWatching(false);
+      this.rescanWatchedTiersSync();
+    } finally {
+      // Re-arm notifications only for failures that have actually cleared.
+      if (!this.watchingPauses) {
+        for (const id of this.watchErrors.keys()) {
+          if (!this.retryErrors.has(id)) this.watchErrors.delete(id);
+        }
       }
+      this.retryErrors = undefined;
     }
-
-    this.rescanWatchedTiersSync();
   }
 
   private rescanWatchedTiersSync(): void {
-    const seen = new Set<string>();
-    const paths = this.getWatchedSources();
-
-    for (const { tier, path: dirPath } of paths) {
-      if (!dirPath) continue;
+    const generation = this.loadGeneration;
+    for (const { tier, dirPath } of this.getWatchedSources()) {
+      if (generation !== this.loadGeneration) return;
       const resolved = this.resolvePath(dirPath);
-      if (!fs.existsSync(resolved)) continue;
-
+      const unread = new Set<string>();
       let files: string[];
       try {
-        files = this.findSkillFilesSync(resolved);
+        const entries = fs.readdirSync(resolved, { withFileTypes: true });
+        this.knownWatchRoots.add(resolved);
+        files = this.collectSkillFiles(resolved, entries, unread);
       } catch (error) {
-        if (this.isEnoent(error)) continue;
-        this.reportWatchError(resolved, error);
+        // Failure to list a directory does not invalidate its watch handle.
+        if (this.directoryDisappeared(resolved, error)) this.handleDirectoryWatchError(tier, resolved, true, error);
+        else this.reportWatchError(resolved, error);
         continue;
       }
 
+      // Reconcile each readable root independently. A name from another
+      // tier is not evidence that this file still exists.
+      const seen = new Set<string>();
       for (const file of files) {
+        if (generation !== this.loadGeneration) return;
         try {
-          const skill = this.registerSkillFileSync(file, tier);
-          seen.add(skill.metadata.name);
+          this.registerSkillFileSync(file, tier);
+          seen.add(foldPathCase(file));
         } catch (error) {
-          if (!this.isEnoent(error)) {
-            this.emit(
-              'skill:error',
-              file,
-              error instanceof Error ? error : new Error(String(error))
-            );
+          if (temporaryReadError(error)) {
+            seen.add(foldPathCase(file));
+            this.reportWatchError(file, error);
+          } else if (!this.isEnoent(error)) {
+            this.emit('skill:error', file, asError(error));
           }
         }
       }
-    }
-
-    for (const skill of [...this.skills.values()]) {
-      if (skill.tier === 'bundled') continue;
-      if (!seen.has(skill.metadata.name)) this.unload(skill.metadata.name);
+      for (const skill of Array.from(this.skillsByTier.get(tier)?.values() ?? [])) {
+        if (generation !== this.loadGeneration) return;
+        const file = path.resolve(skill.sourcePath);
+        if (isPathInside(file, resolved) && !seen.has(foldPathCase(file)) &&
+            !unread.has(foldPathCase(path.dirname(file)))) this.unload(skill.metadata.name);
+      }
     }
   }
 
-  private reportWatchError(targetPath: string, error: unknown): void {
+  // A definite outcome (including refusal or removal) ends a transient read incident.
+  private clearFileIncidents(file: string): void {
+    const source = sourceKey(file);
+    for (const [id, incident] of this.watchErrors) {
+      if (incident.source === source) this.watchErrors.delete(id);
+    }
+  }
+
+  private reportWatchError(targetPath: string, error: unknown, subject = targetPath): void {
     if (this.isEnoent(error)) return;
 
-    this.watchPassFailed = true;
-    if (this.isWatchResourceError(error)) {
-      const code = errorCode(error) ?? 'ENOSPC';
-      this.watchUnavailableReason = `${code}: ${watchResourceHint()}`;
-      if (!this.watchDegradedLogged) {
-        this.watchDegradedLogged = true;
-        // The on-demand rescan keeps skills current and the user has nothing
-        // to do: a WARN here printed raw JSON above the chat banner. The
-        // reason stays in getWatchHealth().
-        logger.debug(
-          'Skill directory watching unavailable; falling back to on-demand rescan',
-          { directory: targetPath, code, reason: this.watchUnavailableReason }
-        );
+    const failure = asError(error);
+    if (this.config.watchEnabled) {
+      const code = errorCode(error);
+      const source = sourceKey(targetPath);
+      const key = `${source}:${code ?? failure.message}`;
+      this.retryErrors?.add(key);
+      const previous = this.watchErrors.get(key);
+      if (previous) {
+        if (!previous.quota) previous.reason = failure.message;
+        return;
       }
-    } else if (this.watchUnavailableReason === null) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.watchUnavailableReason = message;
-      if (!this.watchDegradedLogged) {
-        this.watchDegradedLogged = true;
-        logger.warn(
+      // Quota exhaustion needs no user action. Keep it out of the chat banner.
+      const quota = code !== undefined && WATCH_RESOURCE_ERROR_CODES.has(code);
+      const reason = quota ? `${code}: ${watchResourceHint()}` : failure.message;
+      const log = !quota || ![...this.watchErrors.values()].some(incident => incident.quota);
+      this.watchErrors.set(key, { source, reason, quota });
+      if (log) {
+        logger[quota ? 'debug' : 'warn'](
           'Skill directory watching unavailable; falling back to on-demand rescan',
-          { directory: targetPath, reason: message }
+          { directory: targetPath, code, reason }
         );
       }
     }
-
-    this.emit(
-      'skill:error',
-      targetPath,
-      error instanceof Error ? error : new Error(String(error))
-    );
+    this.emit('skill:error', subject, failure);
   }
 
   /**
@@ -1363,35 +1613,20 @@ export class SkillRegistry extends EventEmitter {
     filePath: string,
     event: string
   ): Promise<void> {
-    if (event === 'rename') {
-      // File deleted or renamed
-      const skill = Array.from(this.skills.values()).find(s => s.sourcePath === filePath);
-      if (skill) {
-        this.unload(skill.metadata.name);
-      }
-
-      // Check if file exists (renamed to)
-      if (fs.existsSync(filePath)) {
-        try {
-          const newSkill = await this.loadSkillFile(filePath, tier);
-          this.registerSkill(newSkill);
-        } catch {
-          // Invalid skill file
+    if (event !== 'rename' && event !== 'change') return;
+    const generation = this.loadGeneration;
+    try {
+      await this.registerSkillFile(filePath, tier);
+    } catch (error) {
+      if (generation !== this.loadGeneration) return;
+      if (temporaryReadError(error)) this.reportWatchError(filePath, error);
+      else {
+        this.clearFileIncidents(filePath);
+        if (event === 'rename' || (this.isEnoent(error) && this.sourceMissing(filePath))) {
+          this.revokeSkillFile(filePath);
         }
-      }
-    } else if (event === 'change') {
-      // File modified
-      const skill = Array.from(this.skills.values()).find(s => s.sourcePath === filePath);
-      if (skill) {
-        await this.reload(skill.metadata.name);
-      } else {
-        // New file
-        try {
-          const newSkill = await this.loadSkillFile(filePath, tier);
-          this.registerSkill(newSkill);
-        } catch {
-          // Invalid skill file
-        }
+        if (generation !== this.loadGeneration) return;
+        if (!this.isEnoent(error)) this.emit('skill:error', filePath, asError(error));
       }
     }
   }
@@ -1409,7 +1644,7 @@ export class SkillRegistry extends EventEmitter {
       if (this.watchingPauses === 0 && this.resumeWatchingAfterPause && this.loaded) {
         // Removal events were deliberately missed while handles were closed.
         for (const skill of [...this.skills.values()]) {
-          if (!fs.existsSync(skill.sourcePath)) this.unload(skill.metadata.name);
+          if (this.sourceMissing(skill.sourcePath)) this.unload(skill.metadata.name);
         }
         this.startWatching();
       }
@@ -1478,10 +1713,17 @@ export class SkillRegistry extends EventEmitter {
    * Shutdown registry
    */
   shutdown(): void {
+    this.loadGeneration++;
+    this.pendingLoad?.reject(new SkillRegistryShutdownError());
+    this.pendingLoad = undefined;
+    this.changedDuringLoad = false;
     this.stopWatching();
     this.skills.clear();
-    this.skillOrigins.clear();
-    this.skillsByTier.clear();
+    this.candidatesByName.clear();
+    this.watchErrors.clear();
+    for (const tierMap of this.skillsByTier.values()) tierMap.clear();
+    this.knownWatchRoots.clear();
+    this.missingWatchRoots.clear();
     this.loaded = false;
   }
 }

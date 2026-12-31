@@ -1,3 +1,4 @@
+import { isPermissionBypassDisabled } from '../../config/managed-settings.js';
 import { ChatEntry } from "../../agent/codebuddy-agent.js";
 import { getAutonomyManager, SAFE_MODE_PATHS, type AutonomyLevel } from "../../utils/autonomy-manager.js";
 import { getSlashCommandManager } from "../slash-commands.js";
@@ -145,6 +146,13 @@ export async function handleHelp(args: string[] = []): Promise<CommandHandlerRes
   };
 }
 
+function bypassRefusal(): CommandHandlerResult {
+  return {
+    handled: true, failed: true,
+    entry: { type: 'assistant', content: 'Permission bypass refused by managed policy.', timestamp: new Date() },
+  };
+}
+
 /**
  * YOLO Mode - Full auto-execution with guardrails
  */
@@ -154,6 +162,9 @@ export function handleYoloMode(args: string[]): CommandHandlerResult {
 
   let content: string;
 
+  if (action && ['on', 'safe', 'resume'].includes(action) && isPermissionBypassDisabled()) {
+    return bypassRefusal();
+  }
   switch (action) {
     case "on":
       autonomyManager.enableYOLO(false);
@@ -297,6 +308,7 @@ export function handleAutonomy(args: string[]): CommandHandlerResult {
   const level = args[0]?.toLowerCase() as AutonomyLevel;
 
   if (level && ["suggest", "confirm", "auto", "full", "yolo"].includes(level)) {
+    if ((level === 'full' || level === 'yolo') && isPermissionBypassDisabled()) return bypassRefusal();
     autonomyManager.setLevel(level);
 
     const descriptions: Record<AutonomyLevel, string> = {

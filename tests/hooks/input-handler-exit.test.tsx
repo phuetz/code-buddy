@@ -22,9 +22,10 @@ const enabled = vi.hoisted(() => ({ value: false }));
 vi.mock('../../src/memory/user-model.js', () => ({ runUserDialecticInference: inference }));
 vi.mock('../../src/config/feature-flags.js', () => ({ isFeatureEnabled: () => enabled.value }));
 
-afterEach(() => { vi.restoreAllMocks(); inference.mockClear(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); inference.mockClear(); });
 
-it.each([false, true])('waits for enabled session inference before exiting, opt-in=%s', async (optIn) => {
+it.each([[false, false], [true, false], [false, true], [true, true]])('waits for session inference=%s before exiting, finalize=%s', async (optIn, finalize) => {
+  vi.stubEnv('CODEBUDDY_LEARNING_FINALIZE', finalize ? 'true' : undefined);
   enabled.value = optIn;
   let finishInference!: () => void;
   if (optIn) inference.mockImplementationOnce(() => new Promise<void>(resolve => { finishInference = resolve; }));
@@ -46,12 +47,17 @@ it.each([false, true])('waits for enabled session inference before exiting, opt-
     stdout: stdout as unknown as NodeJS.WriteStream, stderr: stdout as unknown as NodeJS.WriteStream, debug: true, patchConsole: false });
   try {
     await vi.waitFor(() => expect(editor!).toBeDefined());
-    void editor!.handleInputSubmit('exit');
+    const exited = vi.fn();
+    void app.waitUntilExit().then(exited);
+    void editor!.handleInputSubmit(optIn ? 'exit' : 'quit');
     if (optIn) {
       await vi.waitFor(() => expect(inference).toHaveBeenCalledTimes(1));
       expect(exit).not.toHaveBeenCalled();
       finishInference();
     } else expect(inference).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 500 });
+    if (finalize) {
+      expect(exit).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(exited).toHaveBeenCalled(), { timeout: 500 });
+    } else await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(0), { timeout: 500 });
   } finally { app.unmount(); stdin.destroy(); stdout.destroy(); }
 });

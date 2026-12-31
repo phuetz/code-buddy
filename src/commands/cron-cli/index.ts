@@ -12,7 +12,7 @@
  *   buddy cron resume <id> [--json]
  *   buddy cron run <id> [--json]
  *   buddy cron update <id> [--name <name>] [--every <ms>|--cron <expr>|--at <iso>]
- *   buddy cron remove <id>
+ *   buddy cron remove <id> --yes
  *   buddy cron add <name> --every <ms>|--cron <expr>|--at <iso>
  *        [--message <text> | --watchdog <json|@file> | --script <json|@file> | --skill <id>]
  *        [--skill-request <text>] [--then <jobId>] [--pre-check <json|@file>]
@@ -55,18 +55,26 @@ async function getLoadedCronScheduler(): Promise<CronScheduler> {
   return scheduler;
 }
 
-function findCronJob(jobs: CronJob[], id: string): CronJob | undefined {
-  return jobs.find((j) => j.id === id || j.id.startsWith(id));
-}
-
 function missingCronJob(id: string): never {
   console.error(`Cron job not found: ${id}`);
   process.exit(1);
 }
 
 function requireCronJob(jobs: CronJob[], id: string): CronJob {
-  const job = findCronJob(jobs, id);
-  if (!job) missingCronJob(id);
+  const normalizedId = id.trim();
+  if (!normalizedId) {
+    console.error('Cron job id must not be empty');
+    process.exit(1);
+  }
+  const exact = jobs.find((job) => job.id === normalizedId);
+  if (exact) return exact;
+  const matches = jobs.filter((job) => job.id.startsWith(normalizedId));
+  if (matches.length > 1) {
+    console.error(`Cron job id prefix is ambiguous: ${normalizedId}`);
+    process.exit(1);
+  }
+  const job = matches[0];
+  if (!job) missingCronJob(normalizedId);
   return job;
 }
 
@@ -286,10 +294,16 @@ export function registerCronCommands(
 
   cron
     .command('remove <id>')
-    .description('Remove a cron job by id (or id prefix)')
-    .action(async (id: string) => {
+    .description('Remove a cron job by id or unique prefix (requires --yes)')
+    .option('-y, --yes', 'confirm permanent removal')
+    .action(async (id: string, opts: { yes?: boolean }) => {
       const scheduler = await getLoadedCronScheduler();
       const job = requireCronJob(scheduler.listJobs(), id);
+      if (!opts.yes) {
+        console.error(`Removal requires confirmation. Re-run with --yes to remove cron job ${job.id}.`);
+        process.exit(1);
+        return;
+      }
       if (!await scheduler.removeJob(job.id)) return missingCronJob(id);
       console.log(`Cron job removed: [${job.id.slice(0, 8)}] ${job.name}`);
     });

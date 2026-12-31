@@ -36,7 +36,7 @@ describe('audit 10 novembre — sortie du bac', () => {
     expect(isSandboxBoundaryFailure({ ...result, exitCode: 2, stdout: 'Read-only file system' })).toBe(false);
   });
 
-  it.each([1, 2])('BL-2/BL-10 : un refus de statut %i impose forcePrompt', async (exitCode) => {
+  it.each([1, 2])('BL-2/BL-10 : un refus de statut %i ne propose jamais l’hôte', async (exitCode) => {
     setSandboxCapabilityProbe(() => ({
       landlock: false, bubblewrap: true, seatbelt: false, docker: false, recommended: 'bubblewrap',
     }));
@@ -49,9 +49,8 @@ describe('audit 10 novembre — sortie du bac', () => {
     const result = await new BashTool().execute('echo canary');
     expect(attempt).toHaveBeenCalled();
     expect(result.success).toBe(false);
-    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({
-      operation: 'Run command outside the workspace sandbox', forcePrompt: true,
-    }), 'bash');
+    expect(prompt).not.toHaveBeenCalled();
+    expect(result.error).toContain('Read-only file system');
   });
 
   it('BL-5 : code_exec ne fait pas partie des outils sûrs', () => {

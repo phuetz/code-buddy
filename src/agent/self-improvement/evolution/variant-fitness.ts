@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../security/imported-skill-host.js';
 /**
  * Variant fitness harness (Phase A of git-versioned evolutionary self-improvement).
  *
@@ -169,6 +170,7 @@ export function runProc(
       return;
     }
     try {
+      assertHostLaunch();
       child = spawn(cmd, args, {
         cwd: ctx.checkoutDir, env: ctx.env ?? process.env,
         detached: !windows,

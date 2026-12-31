@@ -8,6 +8,7 @@
  * - Event emission for monitoring
  */
 
+import { importedToolRefusal } from '../../security/imported-skill-host.js';
 import { getWorkspaceIsolation, scopedSessionDirectory } from '../../workspace/workspace-isolation.js';
 import { resolveSessionPathArguments } from './session-path-arguments.js';
 import { trackedSecretToolRefusal } from '../../security/tracked-secret-shell.js';
@@ -302,7 +303,7 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
       return result;
     }
 
-    const refusal = await trackedSecretToolRefusal(name, context?.cwd);
+    const refusal = importedToolRefusal(name) ?? await trackedSecretToolRefusal(name, context?.cwd);
     if (refusal) return { ...refusal, toolName: name, duration: 0, timestamp: new Date(), context };
 
     if (!entry.isEnabled()) {
@@ -337,6 +338,8 @@ export class FormalToolRegistry extends EventEmitter implements IToolRegistry {
 
     // Execute
     const startTime = Date.now();
+    const finalRefusal = importedToolRefusal(name);
+    if (finalRefusal) return { ...finalRefusal, toolName: name, duration: 0, timestamp: new Date(), context };
     let toolResult: ToolResult;
 
     try {

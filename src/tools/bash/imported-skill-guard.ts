@@ -11,17 +11,11 @@
  * de la liste blanche (source + chemin + sha256 du fichier COURANT, recalculé
  * ici à chaque exécution) passe sans confirmation.
  *
- * Ce qui est garanti (reprise 20) : (a) scripts importés inertes ; (b) tant qu'un skill a
- * un script non autorisé, une confirmation forcée dès que l'analyse (tree-sitter-bash,
- * récursive sur `-c`/`eval`/`env -S` ET sur le texte lu sur l'entrée standard —
- * here-document, here-string, tube, y compris `cat <<EOF | env bash` —, enveloppes et
- * leurs options à argument, globs POSIX, accolades, listes `for`) fait apparaître un
- * fichier du skill, que `find -exec`/`xargs`/`parallel`/`make` couvrent son dossier, ou
- * que le texte ou le mot de commande n'est pas résolu avec certitude ; (c) sha256
- * recalculé avant le lancement. Une seule fonction d'analyse sert tous les outils
- * (BashTool, execute_code en shell…). NON garanti : recopier ou reconstruire le script
- * ailleurs puis le lancer (`cp`, `printf`, octets, `os.environ`, `sys.argv`…) équivaut
- * à le réécrire à la main.
+ * Deux décisions distinctes : épingler les fichiers résolus, puis exiger une
+ * confirmation pour tout programme hors du sous-ensemble inerte tant qu'un
+ * script importé reste non autorisé. Pour execute_code hors bac, tout appel
+ * exige cet accord, documents compris. Une confirmation de programme opaque
+ * ne garantit pas les octets lus dynamiquement. Seul le bac masque ces accès.
  *
  * @module tools/bash/imported-skill-guard
  */
@@ -32,6 +26,8 @@ import path from 'path';
 import { createRequire } from 'module';
 import * as yaml from 'yaml';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
+import { realPathOf } from '../../security/protected-project-paths.js';
+import { classifySecretPath } from '../../security/secret-files.js';
 import {
   importedSkillRoots,
   classifyFile,
@@ -57,8 +53,10 @@ const READ_ONLY_COMMANDS = new Set([
 /** Interpréteurs et leurs options « code en ligne ». */
 const INLINE_FLAGS: Record<string, RegExp> = {
   bash: /^-\w*c/, sh: /^-\w*c/, zsh: /^-\w*c/, dash: /^-\w*c/, ksh: /^-\w*c/, fish: /^-\w*c/,
-  python: /^-\w*c/, python3: /^-\w*c/, node: /^(?:-\w*[ep]|--eval|--print)$/, nodejs: /^(?:-\w*[ep]|--eval)$/,
-  bun: /^(?:-\w*e|--eval)$/, deno: /^eval$/, perl: /^-\w*[eE]/, ruby: /^-\w*e/, php: /^-\w*r/, lua: /^-\w*e/,
+  python: /^-\w*?c/, python3: /^-\w*?c/,
+  node: /^(?:-\w*?[ep]|--(?:eval|print)(?:=|$))/, nodejs: /^(?:-\w*?[ep]|--eval(?:=|$))/,
+  bun: /^(?:-\w*?e|--eval(?:=|$))/, deno: /^eval$/, perl: /^-\w*?[eE]/, ruby: /^-\w*?e/,
+  php: /^-\w*?r/, lua: /^-\w*?e/,
 };
 
 export interface ImportedScriptHit {
@@ -74,6 +72,8 @@ export interface ImportedScriptHit {
   inline?: boolean;
   /** `find -exec`, `xargs`, `parallel`, `make` lancés sur un dossier qui contient ou recouvre un skill à scripts non autorisés. */
   covering?: string;
+  /** Written in the command, not only found in the folder of its skill. */
+  named?: boolean;
 }
 
 export { importedSkillRoots };
@@ -152,17 +152,85 @@ function shellParser(): TsParser {
   return tsParser;
 }
 
+/** Text a command receives on its standard input (here-document, here-string, left side of a pipe), per segment. */
+const stdinOf = new WeakMap<string[], string[]>();
+
+/**
+ * A negative path search proves nothing about an arbitrary program. Only exempt a
+ * small language of complete, non-launching statements. Check the original tree:
+ * flattening loses redirects, assignments, empty words and wrapper boundaries.
+ * Unrecognised syntax (including any extra option or operand) requires review.
+ */
+function inertProgram(text: string): boolean {
+  return /^print\([0-9]+(?:[+*/-][0-9]+)*\)$/.test(text.trim());
+}
+
+function inertShell(root: TsNode): boolean {
+  const numeric = new Set<string>();
+  const simple = (text: string): boolean => {
+    const words = text.split(/[ \t]+/);
+    const name = words.shift();
+    const literal = (word: string) => /^[\w./:@%+=,-]+$/.test(word);
+    if (name === 'echo') return words.every(w => literal(w) || /^\$\w+$/.test(w));
+    if (name === 'ls') return words.every(w => /^[\w./:@*,-]+$/.test(w) || /^(["'])[\w./:@,-]+\1$/.test(w));
+    if (name === 'cat' || name === 'wc' || name === 'pwd' || name === 'true' || name === 'false') {
+      return words.every(literal);
+    }
+    if (name === 'printf') return words.every(w => literal(w) || /^"[%\w ]+"$/.test(w));
+    if (name === 'find') {
+      return /^find [\w./-]+ -name (?:[\w.-]+|'[\w.*-]+') (?:-print|-exec echo \{\} \+)$/.test(text);
+    }
+    if (/^(?:env -u \w+|nice -n \d+|stdbuf -o [L0]|timeout \d+|flock -n [\w./-]+|command|xargs) echo(?: [\w./-]+)*$/.test(text)) return true;
+    const python = /^python3? -c (["'])([^"'\n]*)\1$/.exec(text);
+    if (python) return inertProgram(python[2]!);
+    const nested = /^(?:(?:ba)?sh -c|eval) (["'])([^"'\n]*)\1$/.exec(text);
+    if (!nested) return false;
+    const body = nested[2]!;
+    if (body.includes('$')) return body.startsWith('echo $') && numeric.has(body.slice(6));
+    return simple(body);
+  };
+  const visit = (node: TsNode): boolean => {
+    switch (node.type) {
+      case 'program':
+      case 'pipeline':
+        for (let i = 0; i < node.childCount; i++) {
+          const child = node.child(i);
+          if (!child || (node.type === 'pipeline' && child.type === 'variable_assignment') || !visit(child)) return false;
+        }
+        return true;
+      case '|':
+      case ';':
+      case 'comment':
+        return true;
+      case 'variable_assignment': {
+        const assignment = /^([A-Za-z])=(\d+|\/[\w./-]*)$/.exec(node.text);
+        if (!assignment) return false;
+        if (/^\d+$/.test(assignment[2]!)) numeric.add(assignment[1]!);
+        else numeric.delete(assignment[1]!);
+        return true;
+      }
+      case 'command':
+        return simple(node.text);
+      case 'for_statement':
+        return /^for (\w+) in (?:[\w.-]+ )*[\w.-]+; do echo \$\1; done$/.test(node.text);
+      case 'redirected_statement': {
+        const here = /^(cat|bash|sh) <<(\w+)\n([^\n$`\\]*)\n\2$/.exec(node.text);
+        return !!here && (here[1] === 'cat' || simple(here[3]!));
+      }
+      default:
+        return false;
+    }
+  };
+  return visit(root);
+}
+
 /**
  * Simple commands of a shell text, one word list each, from the real parser (sub-shells,
  * `\(`…`\)`, line continuations, quotes, `$( )`, pipes, redirections). Output redirection
  * targets are dropped, input redirection files are kept with the command. A text the parser
  * cannot read throws: the caller treats that as "ask" (closed).
  */
-/** Text a command receives on its standard input (here-document, here-string, left side of a pipe), per segment. */
-const stdinOf = new WeakMap<string[], string[]>();
-
-function parseShellSegments(command: string): string[][] {
-  const root = shellParser().parse(command).rootNode;
+function parseShellSegments(root: TsNode): string[][] {
   if (root.hasError) throw new Error('shell text could not be parsed');
   const out: string[][] = [];
   // Text of a shell word as the shell would hand it over (quotes and escapes resolved), so `bash -c "…"` can be re-parsed.
@@ -170,6 +238,7 @@ function parseShellSegments(command: string): string[][] {
     switch (n.type) {
       case 'string': return n.text.replace(/^"|"$/g, '').replace(/\\(["\\$`])/g, '$1');
       case 'raw_string': return n.text.replace(/^'|'$/g, '');
+      case 'command_name':
       case 'concatenation': {
         let t = '';
         for (let i = 0; i < n.childCount; i++) { const c = n.child(i); if (c) t += wordText(c); }
@@ -309,19 +378,20 @@ const WRAPPERS: Record<string, { optArgs: string[]; positionals: number }> = {
 interface CommandPosition {
   /** Index of the word that is really run (past assignments and wrappers). */
   index: number;
-  /** Text handed to the shell by `env -S`. */
-  splitString?: string;
+  splitStrings: string[];
+  directories: string[];
 }
 
 function commandPosition(seg: string[]): CommandPosition {
   let i = 0;
-  let splitString: string | undefined;
+  const splitStrings: string[] = [];
+  const directories: string[] = [];
   for (;;) {
     while (i < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[i]!)) i++;
-    if (i >= seg.length) return { index: Math.max(0, seg.length - 1), ...(splitString ? { splitString } : {}) };
+    if (i >= seg.length) return { index: Math.max(0, seg.length - 1), splitStrings, directories };
     const name = path.basename(seg[i]!);
     const wrapper = WRAPPERS[name];
-    if (!wrapper) return { index: i, ...(splitString ? { splitString } : {}) };
+    if (!wrapper) return { index: i, splitStrings, directories };
     i++;
     let positionals = wrapper.positionals;
     let usedCpuList = false;
@@ -330,8 +400,18 @@ function commandPosition(seg: string[]): CommandPosition {
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w)) { i++; continue; }
       if (w === '--') { i++; break; }
       if (w.startsWith('-') && w.length > 1) {
-        if (wrapper.optArgs.includes(w)) {
-          if ((w === '-S' || w === '--split-string') && seg[i + 1] !== undefined) splitString = seg[i + 1];
+        const option = name === 'env' && /^(?:-[iv0]*([CS])|--(chdir|split-string)(?:=|$))/.exec(w);
+        if (option) {
+          const value = w.slice(option[0].length) || seg[++i];
+          if (value && (option[1] === 'C' || option[2] === 'chdir')) directories.push(value);
+          else if (value) {
+            // env inserts the split words before the remaining argv. Keep each
+            // trailing argument intact when parsing the resulting invocation.
+            const tail = seg.slice(i + 1).map(arg => "'" + arg.replaceAll("'", "'\\''") + "'");
+            splitStrings.push([value, ...tail].join(' '));
+          }
+          i++;
+        } else if (wrapper.optArgs.includes(w)) {
           if (name === 'taskset' && (w === '-c' || w === '--cpu-list')) usedCpuList = true;
           i += 2;
         } else {
@@ -484,38 +564,42 @@ function launcherName(word: string): string {
 }
 
 /** Skills `imported-*` qui portent encore des scripts non autorisés (empreinte courante hors liste blanche). */
-function skillsWithPendingScripts(roots: string[], list: readonly ExecAllowlistEntry[]): string[] {
+function skillsWithPendingScripts(roots: string[], list: readonly ExecAllowlistEntry[], includeDocuments = false): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const root of roots) {
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(root, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') out.push(root);
       continue;
     }
     for (const e of entries) {
-      if (!e.isDirectory() || !e.name.startsWith(IMPORTED_PREFIX)) continue;
+      if (!e.name.startsWith(IMPORTED_PREFIX)) continue;
+      if (e.isSymbolicLink()) { out.push(path.join(root, e.name)); continue; }
+      if (!e.isDirectory()) continue;
       const dir = path.join(root, e.name);
       const key = realOrSame(dir);
       if (seen.has(key)) continue;
       seen.add(key);
       const m = readManifest(dir);
-      if (m.scripts.size === 0) continue;
-      const pending = [...m.scripts].some(([rel, sourcePath]) => {
-        let sha = '';
-        try {
-          sha = sha256File(path.join(dir, ...rel.split('/')));
-        } catch { /* absent : rien à lancer */ return false; }
-        return !(m.source !== '' && list.some(x => x.source === m.source && x.path === sourcePath && x.sha256 === sha));
+      // Reconcile the manifest with the current tree. A missing entry, a
+      // changed file or an unreadable directory cannot establish permission.
+      const payloads = findExecutablePayloads(dir);
+      const pending = payloads.some(({ relPath, sha256 }) => {
+        const sourcePath = m.scripts.get(relPath);
+        return !sha256 || !sourcePath || !m.source
+          || !list.some(x => x.source === m.source && x.path === sourcePath && x.sha256 === sha256);
       });
-      if (pending) out.push(dir);
+      const found = new Set(payloads.map(file => file.relPath));
+      if (includeDocuments || pending || (m.unverified && !m.scripts.size) || [...m.scripts.keys()].some(rel => !found.has(rel))) out.push(dir);
     }
   }
   return out;
 }
 
-export type GuardMode = 'shell' | 'code';
+export type GuardMode = 'shell' | 'code' | 'python';
 
 /**
  * Scripts de skills importés qu'une commande bash lance (ou semble lancer).
@@ -528,12 +612,16 @@ export function findImportedScriptHits(
   env: NodeJS.ProcessEnv = process.env,
   mode: GuardMode = 'shell',
   depth = 0,
+  inheritedDirectories: string[] = [],
+  inputs: readonly string[] = [],
+  unconfined = false,
 ): ImportedScriptHit[] {
   if (depth > 4) throw new Error('shell nesting too deep');
   const roots = importedSkillRoots(env);
   const list = typeof allowlist === 'function' ? allowlist() : allowlist;
-  const segments = mode === 'shell'
-    ? parseShellSegments(command)
+  const tree = mode === 'shell' ? shellParser().parse(command).rootNode : undefined;
+  const segments = tree
+    ? parseShellSegments(tree)
     // A program: every quoted string and every whitespace word is a path candidate, one big segment.
     : [[
         ...[...command.matchAll(/(["'`])((?:\\.|(?!\1)[^\\\n])*?)\1/g)].map(m => m[2]!),
@@ -549,6 +637,44 @@ export function findImportedScriptHits(
     return m;
   };
 
+  // Keep alternative working directories even when they are parents of a skill.
+  // A change in one branch need not happen in another, or in the parent shell.
+  const directories = new Set([cwd, ...inheritedDirectories]);
+  const rememberDirectory = (word: string): void => {
+    for (const candidate of resolveCandidate(word, [...directories])) {
+      if (!fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory()) continue;
+      directories.add(realOrSame(candidate));
+      if (directories.size > 32) throw new Error('too many working directories');
+    }
+  };
+  if (mode === 'shell') {
+    const cdPaths = new Set<string>();
+    const addCdPath = (value: string): void => {
+      for (const entry of value.split(path.delimiter)) if (entry) cdPaths.add(entry);
+    };
+    if (env.CDPATH) addCdPath(env.CDPATH);
+    for (const seg of segments) {
+      const position = commandPosition(seg);
+      for (const word of seg) {
+        if (word.startsWith('CDPATH=')) addCdPath(word.slice('CDPATH='.length).replace(/["']/g, ''));
+      }
+      for (const dir of position.directories) rememberDirectory(dir);
+      if (['cd', 'pushd'].includes(path.basename(seg[position.index]!))) {
+        const target = seg.slice(position.index + 1).find(word => !word.startsWith('-'));
+        if (!target) {
+          if (path.basename(seg[position.index]!) === 'cd') rememberDirectory(env.HOME || os.homedir());
+        } else {
+          if (!path.isAbsolute(target) && !/^\.{1,2}(?:\/|$)/.test(target)) {
+            for (const dir of cdPaths) rememberDirectory(path.join(dir, target));
+          }
+          rememberDirectory(target);
+        }
+      }
+    }
+  } else {
+    for (const match of command.matchAll(/\bchdir\s*\(\s*(["'`])([^\n]*?)\1\s*\)/g)) rememberDirectory(match[2]!);
+  }
+
   // `cd <skill> && ./scripts/x.sh` : les mots relatifs se lisent aussi depuis chaque skill cité.
   const mentioned = new Set<string>();
   const cwdSkill = skillDirOf(realOrSame(cwd), roots);
@@ -562,7 +688,7 @@ export function findImportedScriptHits(
     }
   }
   // A program that merely names a skill (`imported-foo`) without a resolvable path.
-  if (mode === 'code') {
+  if (mode !== 'shell') {
     for (const m of command.matchAll(/imported-[A-Za-z0-9._-]+/g)) {
       for (const root of roots) {
         const dir = path.join(root, m[0]!);
@@ -571,8 +697,10 @@ export function findImportedScriptHits(
     }
   }
 
-  const bases = [cwd, ...mentioned];
-  const files = new Set<string>();
+  // A program can join the root and a skill-relative literal at runtime.
+  if (mode !== 'shell') for (const dir of mentioned) directories.add(path.dirname(dir));
+  const bases = [...new Set([...directories, ...mentioned])];
+  const files = new Set<string>(), named = new Set<string>();
   const inline = new Set<string>();
   const addDir = (dir: string): void => {
     if (!fs.existsSync(dir)) return;
@@ -586,6 +714,9 @@ export function findImportedScriptHits(
   const nested: Array<{ text: string; mode: GuardMode }> = [];
   for (const seg of segments) {
     const position = commandPosition(seg);
+    if (mode === 'shell') {
+      for (const text of position.splitStrings) nested.push({ text, mode: 'shell' });
+    }
     const firstIndex = position.index;
     const first = seg[firstIndex]!;
     const firstName = launcherName(first);
@@ -603,16 +734,28 @@ export function findImportedScriptHits(
       const base = path.basename(first);
       if (SHELL_NAMES.has(launcherName(first))) {
         const j = rest.findIndex(w => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
-        const text = j >= 0 ? rest.slice(j + 1).find(w => !w.startsWith('-')) : undefined;
-        if (text) nested.push({ text, mode: 'shell' });
+        if (j >= 0) {
+          let k = j + 1;
+          while (k < rest.length) {
+            const option = rest[k]!;
+            if (option === '--') { k++; break; }
+            if (!/^[-+]./.test(option)) break;
+            k += /^[-+][a-zA-Z]*[oO]$/.test(option) ? 2 : 1;
+          }
+          const text = rest[k];
+          if (text) nested.push({ text, mode: 'shell' });
+        }
       } else if (base === 'eval') {
         nested.push({ text: rest.join(' '), mode: 'shell' });
       } else {
         const flag = INLINE_FLAGS[firstName];
-        const j = flag ? rest.findIndex(w => flag.test(w)) : -1;
-        if (j >= 0 && rest[j + 1] !== undefined) nested.push({ text: rest[j + 1]!, mode: 'code' });
+        if (flag) for (const [j, word] of rest.entries()) {
+          const prefix = flag.exec(word);
+          if (!prefix) continue;
+          const text = word.slice(prefix[0].length) || rest[j + 1];
+          if (text) nested.push({ text, mode: 'code' });
+        }
       }
-      if (position.splitString) nested.push({ text: position.splitString, mode: 'shell' });
     }
     // `bash -c`, `python -c`, `node -e`… started from a skill directory: no file to pin.
     if (!readOnly) {
@@ -641,13 +784,29 @@ export function findImportedScriptHits(
             if (!readOnly) addDir(r);
           } else if (readOnly) {
             // Reading a script is not harmless: `cat run.sh > x && bash x` copies it. Documents stay readable.
-            if (isScriptFile(r, sd)) files.add(r);
+            if (isScriptFile(r, sd)) { files.add(r); named.add(r); }
           } else {
             // ANY file of an imported skill handed to a non-reading command counts, whatever its
             // name or content (`python x.py`, `bash notes.txt`, `make -f data.json`, a file the
             // import-time detection did not recognise): the detection is a hint, not the barrier.
             files.add(r);
+            named.add(r);
           }
+        }
+      }
+    }
+  }
+
+  // Arguments and data variables are literal values, never shell syntax.
+  for (const input of inputs) {
+    for (const candidate of candidatesOf(input)) {
+      if (!candidate || candidate.includes('\0')) continue;
+      for (const base of bases) {
+        const file = path.resolve(base, candidate);
+        if (!skillDirOf(file, roots) && !skillDirOf(realOrSame(file), roots)) continue;
+        if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
+          files.add(file);
+          named.add(file);
         }
       }
     }
@@ -666,13 +825,13 @@ export function findImportedScriptHits(
     const sourcePath = manifest.scripts.get(relInSkill);
     const allowed = sha !== '' && sourcePath !== undefined && manifest.source !== ''
       && list.some(e => e.source === manifest.source && e.path === sourcePath && e.sha256 === sha);
-    hits.push({ file, skillDir, sha256: sha, allowed, warnings: manifest.warnings.get(relInSkill) ?? [] });
+    hits.push({ file, skillDir, sha256: sha, allowed, warnings: manifest.warnings.get(relInSkill) ?? [], named: named.has(file) });
   }
   for (const skillDir of inline) {
     hits.push({ file: skillDir, skillDir, sha256: '', allowed: false, warnings: [], inline: true });
   }
 
-  for (const n of nested) hits.push(...findImportedScriptHits(n.text, cwd, list, env, n.mode, depth + 1));
+  for (const n of nested) hits.push(...findImportedScriptHits(n.text, cwd, list, env, n.mode, depth + 1, [...directories], [], unconfined));
 
   // Generic, path-based rule (no pattern list): `find -exec/-execdir/-ok`, `xargs`, `parallel` and `make`
   // run what they are pointed at. While an imported skill still has an unauthorised script, they ask when
@@ -682,7 +841,7 @@ export function findImportedScriptHits(
     let pendingSkills: string[] | null = null;
     const EXEC_FLAG = /^-(?:exec|execdir|ok|okdir)$/;
     const covered = (name: string, seg: string[]): void => {
-      pendingSkills ??= skillsWithPendingScripts(roots, list);
+      pendingSkills ??= skillsWithPendingScripts(roots, list, unconfined);
       if (pendingSkills.length === 0) return;
       const targets = new Set<string>([path.resolve(cwd)]);
       for (const w of seg) {
@@ -705,11 +864,20 @@ export function findImportedScriptHits(
       }
     };
     const askIfPending = (reason: string): void => {
-      pendingSkills ??= skillsWithPendingScripts(roots, list);
+      pendingSkills ??= skillsWithPendingScripts(roots, list, unconfined);
       if (pendingSkills.length > 0) {
         hits.push({ file: pendingSkills[0]!, skillDir: pendingSkills[0]!, sha256: '', allowed: false, warnings: [], covering: reason });
       }
     };
+    // Only the original tree can prove the entire invocation inert. A parsed
+    // fragment or an allowed file among other operands cannot confer that proof.
+    const inert = inputs.length === 0 && (tree ? inertShell(tree) : mode === 'python' && inertProgram(command));
+    if (unconfined) {
+      // The script allowlist does not cover the skill's SKILL.md or other documents.
+      askIfPending('host code can access imported files, including documents');
+    } else if (depth === 0 && !inert) {
+      askIfPending('cannot exclude access to unverified imported scripts');
+    }
     if (mode === 'shell') {
       for (const seg of segments) {
         const effective = seg[commandIndex(seg)]!;
@@ -743,11 +911,18 @@ export interface ImportedScriptDecision {
    * À appeler juste avant le lancement (approbation liée au contenu).
    */
   verifyUnchanged(): string | null;
+  /** Real paths of the scripts just approved or allowlisted: the sandbox shows nothing else of the skill. */
+  files: string[];
 }
 
 /** Même garde pour un outil qui exécute du CODE (execute_code, code_exec, cellule, run_script…). */
-export function confirmImportedSkillCode(code: string, cwd: string, language?: string): Promise<ImportedScriptDecision | null> {
-  return confirmImportedSkillScripts(code, cwd, language === 'shell' || language === 'bash' || language === 'sh' ? 'shell' : 'code');
+export function confirmImportedSkillCode(
+  code: string, cwd: string, language?: string, inputs: readonly string[] = [],
+  unconfined = false,
+): Promise<ImportedScriptDecision | null> {
+  const mode = language === 'shell' || language === 'bash' || language === 'sh' ? 'shell'
+    : language === 'python' ? 'python' : 'code';
+  return confirmImportedSkillScripts(code, cwd, mode, inputs, unconfined);
 }
 
 /**
@@ -760,17 +935,21 @@ export async function confirmImportedSkillScripts(
   command: string,
   cwd: string,
   mode: GuardMode = 'shell',
+  inputs: readonly string[] = [],
+  unconfined = false,
 ): Promise<ImportedScriptDecision | null> {
   let hits: ImportedScriptHit[];
   try {
-    hits = findImportedScriptHits(command, cwd, undefined, process.env, mode);
+    hits = findImportedScriptHits(command, cwd, undefined, process.env, mode, 0, [], inputs, unconfined);
   } catch {
-    // Analysis failure: fail closed only while some imported skill still has unauthorised scripts.
+    // Without a parse even a document may be a launcher operand.
     hits = [];
     try {
-      const pending = skillsWithPendingScripts(importedSkillRoots(), loadExecAllowlist());
+      const pending = skillsWithPendingScripts(importedSkillRoots(), loadExecAllowlist(), true);
       if (pending.length > 0) hits = [{ file: pending[0]!, skillDir: pending[0]!, sha256: '', allowed: false, warnings: [], covering: 'analysis failed for this command' }];
-    } catch { /* nothing to protect or nothing readable */ }
+    } catch {
+      return { confirmed: false, error: 'Cannot verify imported skill inventory', verifyUnchanged: () => null, files: [] };
+    }
   }
   if (hits.length === 0) return null;
   const verifyUnchanged = (): string | null => {
@@ -786,25 +965,33 @@ export async function confirmImportedSkillScripts(
     }
     return null;
   };
-  const pending = hits.filter(h => !h.allowed);
-  if (pending.length === 0) return { confirmed: true, verifyUnchanged };
-  const shown = pending.slice(0, 5).map(h =>
+  // The prompt shows first what the command names.
+  const pending = hits.filter(h => !h.allowed).sort((a, b) => Number(b.named ?? false) - Number(a.named ?? false));
+  const listed = pending.slice(0, 5);
+  const named = hits.some(h => h.named);
+  const files = hits.flatMap(h => {
+    if (h.inline || (named && !h.named) || !(h.allowed || listed.includes(h)) || h.sha256 === '' || classifySecretPath(h.file).secret) return [];
+    try { return [realPathOf(h.file)]; } catch { return []; }
+  });
+  if (pending.length === 0) return { confirmed: true, verifyUnchanged, files };
+  const shown = listed.map(h =>
     h.covering
-      ? `${h.covering}, which contains or overlaps imported skill ${h.skillDir} (unverified scripts)`
+      ? `${h.covering} (imported skill ${h.skillDir})`
       : h.inline
       ? `inline code (-c/-e) run from ${h.file}`
       : `${h.file} (sha256 ${h.sha256 || 'unreadable'})${h.warnings.length ? `\n    pattern warnings: ${h.warnings.join(' | ')}` : ''}`,
   ).join('\n  ');
   const result = await ConfirmationService.getInstance().requestConfirmation(
     {
-      operation: 'Run a file from an imported skill with unverified scripts',
+      operation: unconfined ? 'Run code on the host with access to imported skill files'
+        : 'Run a file from an imported skill with unverified scripts',
       filename: command,
       showVSCodeOpen: false,
       content:
         `Command: ${command}\nWorking directory: ${cwd}\n`
+        + (inputs.length ? 'Additional arguments or environment data supplied (values hidden).\n' : '')
         + `Unverified file${pending.length > 1 ? 's' : ''} from an imported skill:\n  ${shown}\n`
-        + 'Read the file first. Approval is bound to the sha256 above: if the file changes, the command is refused. '
-        + 'To stop asking, add its exact line to ~/.codebuddy/skill-exec-allowlist.json.',
+        + 'Review the whole command. Only files with a displayed sha256 can be checked for changes.',
       riskLevel: 'high',
       // Fresh human decision every time: no mode, env flag or session grant approves it.
       forcePrompt: true,
@@ -813,6 +1000,6 @@ export async function confirmImportedSkillScripts(
     'bash',
   );
   return result.confirmed
-    ? { confirmed: true, verifyUnchanged }
-    : { confirmed: false, error: result.feedback || 'Imported skill script not approved', verifyUnchanged };
+    ? { confirmed: true, verifyUnchanged, files }
+    : { confirmed: false, error: result.feedback || 'Imported skill script not approved', verifyUnchanged, files: [] };
 }

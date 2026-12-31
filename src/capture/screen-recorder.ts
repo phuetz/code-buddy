@@ -187,6 +187,7 @@ export class ScreenRecorder {
       p.on('exit', () => resolve());
       try {
         // `q` on stdin is the clean ffmpeg stop; fall back to SIGINT.
+        p.stdin?.on?.('error', () => {});
         p.stdin?.write('q');
         p.stdin?.end();
       } catch {

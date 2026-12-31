@@ -1,3 +1,5 @@
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
+import { previewLines } from './tool-preview.js';
 import { modelHttp } from '../providers/model-http.js';
 import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import * as path from "path";
@@ -80,7 +82,10 @@ export class MorphEditorTool {
         const confirmationResult = await this.confirmationService.requestConfirmation(
           {
             operation: "Edit file with Morph Fast Apply",
-            filename: targetFile,
+            filename: resolvedPath,
+            approvalKey: buildToolApprovalKey('file', {
+              path: resolvedPath, before: initialCode, instructions, codeEdit,
+            }, process.cwd()),
             showVSCodeOpen: false,
             content: `Instructions: ${instructions}\n\nEdit:\n${codeEdit}`,
           },
@@ -191,7 +196,7 @@ export class MorphEditorTool {
         }
 
         const content = await this.vfs.readFile(resolvedPath, "utf-8");
-        const lines = content.split("\n");
+        const lines = previewLines(content);
 
         if (viewRange) {
           const [start, end] = viewRange;

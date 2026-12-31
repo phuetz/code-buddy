@@ -10,10 +10,20 @@ import {
   calculateCompletedSupervisionWindowMs,
   registerAutonomousCodeCommand,
 } from '../../src/commands/cli/autonomous-code-command.js';
-import { saveCheckpoint } from '../../src/agent/autonomous/checkpoint-manager.js';
+import { agenticCodingTaskContractSchema } from '../../src/agent/autonomous/agentic-coding-contract.js';
+import { fingerprintProposal, readEditTargets } from '../../src/agent/autonomous/edit-fingerprints.js';
+import { getCheckpointPath, loadCheckpoint, saveCheckpoint } from '../../src/agent/autonomous/checkpoint-manager.js';
+import { CodeBuddyClient } from '../../src/codebuddy/client.js';
+import { executePeerChain } from '../../src/tools/peer-chain-tool.js';
 import { removeTestDirAsync } from '../helpers/tmp.js';
 
 const execFileAsync = promisify(execFile);
+
+// The real function, observed: a preview must not even contact a Fleet peer.
+vi.mock('../../src/tools/peer-chain-tool.js', async importOriginal => {
+  const original = await importOriginal<typeof import('../../src/tools/peer-chain-tool.js')>();
+  return { ...original, executePeerChain: vi.fn(original.executePeerChain) };
+});
 
 let consoleLogSpy: ReturnType<typeof vi.spyOn>;
 let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
@@ -47,6 +57,17 @@ async function createTaskFile(overrides: Record<string, unknown> = {}): Promise<
     ...overrides,
   }), 'utf8');
   return { repo, taskFile };
+}
+
+// Earlier releases saved initialized checkpoints even for read-only calls.
+// Seed those explicitly so legacy resume coverage does not depend on a new write.
+async function seedInitialCheckpoint(runId: string, taskFile: string, runVerification = false) {
+  const contract = agenticCodingTaskContractSchema.parse(JSON.parse(await fs.readFile(taskFile, 'utf8')));
+  await saveCheckpoint({
+    runId, contract, step: 'initialized', timestamp: new Date().toISOString(),
+    options: { runId, taskFile, runVerification },
+    proposalHashes: contract.edits.length ? fingerprintProposal(contract, await readEditTargets(contract)) : undefined,
+  });
 }
 
 function createProducerTrace(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -1349,7 +1370,7 @@ describe('autonomous-code CLI command', () => {
     }));
     expect(generateEditProposalMock).toHaveBeenCalledWith(expect.objectContaining({
       fleet: expect.objectContaining({ mode: 'data_only_delegated_slices' }),
-    }));
+    }), undefined, ['docs/...']);
   });
 
   it('rejects generated proposals when required Fleet collaboration did not complete', async () => {
@@ -4247,6 +4268,7 @@ describe('autonomous-code CLI command', () => {
       taskFile,
       '--autonomy-preset',
       'overnight',
+      '--apply-edits',
       '--json',
     ]);
 
@@ -4302,7 +4324,7 @@ describe('autonomous-code CLI command', () => {
       checkpointPath: output.checkpointPath,
       kind: 'agentic-coding-overnight-manifest',
       auditCommand: ['buddy', 'autonomous-code', '--audit-overnight-manifest', output.overnightManifestPath, '--json'],
-      resumeCommand: ['buddy', 'autonomous-code', '--resume-from-manifest', output.overnightManifestPath, '--json'],
+      resumeCommand: ['buddy', 'autonomous-code', '--resume-from-manifest', output.overnightManifestPath, '--apply-edits', '--json'],
       runId: output.runId,
       status: 'ready',
       superviseCommand: [
@@ -4318,6 +4340,7 @@ describe('autonomous-code CLI command', () => {
         '3',
         '--supervise-max-error-cycles',
         '3',
+        '--apply-edits',
         '--json',
       ],
     }));
@@ -4376,6 +4399,7 @@ describe('autonomous-code CLI command', () => {
       taskFile,
       '--autonomy-preset',
       'overnight',
+      '--apply-edits',
       '--json',
     ]);
 
@@ -4398,7 +4422,7 @@ describe('autonomous-code CLI command', () => {
     expect(output.status).toBe('ready');
     expect(manifest.checkpointPath).toBe(output.checkpointPath);
     expect(manifest.checkpointPath).not.toContain('[REDACTED');
-    expect(manifest.resumeCommand).toEqual(['buddy', 'autonomous-code', '--resume-from-manifest', output.overnightManifestPath, '--json']);
+    expect(manifest.resumeCommand).toEqual(['buddy', 'autonomous-code', '--resume-from-manifest', output.overnightManifestPath, '--apply-edits', '--json']);
     expect(manifest.resumeCommand[3]).not.toContain('[REDACTED');
     expect(manifest.runId).toBe(output.runId);
     expect(checkpoint.contract.repo).toBe(repo);
@@ -4446,7 +4470,7 @@ describe('autonomous-code CLI command', () => {
     expect(output.overnightManifestPath).toBe(manifestFile);
     expect(output.reportPath).toBe(reportFile);
     expect(manifest.runId).toBe(output.runId);
-    expect(manifest.resumeCommand).toEqual(['buddy', 'autonomous-code', '--resume-from-manifest', manifestFile, '--json']);
+    expect(manifest.resumeCommand).toBeNull();
     expect(manifest.fleet).toEqual(expect.objectContaining({
       chainRoles: ['research', 'code', 'review', 'safe'],
       policy: 'delegated-slices',
@@ -4559,7 +4583,7 @@ describe('autonomous-code CLI command', () => {
     }));
   });
 
-  it('replays the manifest execution profile when resuming without CLI action flags', async () => {
+  it('reuses the manifest execution profile with explicit --apply-edits', async () => {
     const program = createProgram();
     const { repo, taskFile } = await createTaskFile({ fleetPolicy: 'delegated-slices' });
     const runId = 'manifest-execution-profile-run-id';
@@ -4631,6 +4655,7 @@ describe('autonomous-code CLI command', () => {
       'autonomous-code',
       '--resume-from-manifest',
       manifestFile,
+      '--apply-edits',
       '--json',
     ]);
 
@@ -4864,6 +4889,7 @@ describe('autonomous-code CLI command', () => {
       'autonomous-code',
       '--supervise-from-manifest',
       manifestFile,
+      '--apply-edits',
       '--supervise-cycles',
       '1',
       '--supervise-sleep-ms',
@@ -5067,6 +5093,7 @@ describe('autonomous-code CLI command', () => {
       'autonomous-code',
       '--supervise-from-manifest',
       manifestFile,
+      '--apply-edits',
       '--require-overnight-readiness',
       '--json',
     ]);
@@ -5578,6 +5605,7 @@ describe('autonomous-code CLI command', () => {
       overnightManifestPath: string;
       runId: string;
     };
+    await seedInitialCheckpoint(created.runId, taskFile);
     consoleLogSpy.mockClear();
     const superviseProgram = createProgram();
     registerAutonomousCodeCommand(superviseProgram);
@@ -5746,6 +5774,7 @@ describe('autonomous-code CLI command', () => {
       overnightManifestPath: string;
       runId: string;
     };
+    await seedInitialCheckpoint(created.runId, taskFile);
     consoleLogSpy.mockClear();
     const superviseProgram = createProgram();
     registerAutonomousCodeCommand(superviseProgram);
@@ -5973,6 +6002,7 @@ describe('autonomous-code CLI command', () => {
       overnightManifestPath: string;
       runId: string;
     };
+    await seedInitialCheckpoint(created.runId, taskFile);
     consoleLogSpy.mockClear();
     const superviseProgram = createProgram();
     registerAutonomousCodeCommand(superviseProgram);
@@ -6119,6 +6149,8 @@ describe('autonomous-code CLI command', () => {
     );
     const program = createProgram();
     const runId = 'supervision-error-run-id';
+    // The supervisor starts from a readable run, then the runner fails mid-cycle.
+    await seedInitialCheckpoint(runId, (await createTaskFile()).taskFile);
     const manifestFile = path.join(tempRoot, 'ops', 'error-overnight.json');
     await fs.mkdir(path.dirname(manifestFile), { recursive: true });
     await fs.writeFile(manifestFile, JSON.stringify({
@@ -6547,6 +6579,964 @@ describe('autonomous-code CLI command', () => {
     expect(errorOutput).toContain('--autonomy-preset must be one of: standard, overnight');
     expect(process.exitCode).toBe(1);
     process.exitCode = 0;
+  });
+
+  it.each(['checkpoint', 'manifest'])('verifies a resumed %s without inheriting edit permission', async source => {
+    const { repo, taskFile } = await createTaskFile({
+      edits: [{ type: 'replace_text', path: 'docs/readme.md', find: 'old', replace: 'new' }],
+    });
+    const target = path.join(repo, 'docs/readme.md');
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, 'old');
+    const runId = 'verify-existing-edits';
+    const invoke = async (...args: string[]) => {
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      consoleLogSpy.mockClear();
+      await program.parseAsync(['node', 'test', 'autonomous-code', ...args, '--json']);
+      return JSON.parse(getLogOutput());
+    };
+    expect(await invoke('--task-file', taskFile, '--run-id', runId, '--apply-edits')).toMatchObject({ status: 'edited' });
+    const before = await loadCheckpoint(runId);
+    expect(before).toMatchObject({ step: 'applied', options: { applyEdits: true } });
+
+    let resumeArgs = ['--resume', runId];
+    if (source === 'manifest') {
+      const manifestFile = path.join(tempRoot, 'overnight.json');
+      await fs.writeFile(manifestFile, JSON.stringify({
+        kind: 'agentic-coding-overnight-manifest', schemaVersion: 1, autonomyPreset: 'overnight',
+        runId, artifacts: {}, executionProfile: { applyEdits: true },
+      }));
+      resumeArgs = ['--resume-from-manifest', manifestFile];
+    }
+    expect(await invoke(...resumeArgs, '--run-verification')).toMatchObject({ status: 'verified', editRequested: false });
+    expect(await fs.readFile(target, 'utf8')).toBe('new');
+    expect(await loadCheckpoint(runId)).toEqual(before);
+  });
+
+  it.each([
+    ['--preview-edits', 'pending', 'previewed'],
+    ['--run-verification', 'pending', 'blocked'],
+    ['--run-verification', 'failing', 'verification_failed'],
+  ])('%s on a manifest that allows edits changes no file (%s)', async (flag, state, status) => {
+    const { repo, taskFile } = await createTaskFile({
+      verification: ['node -e "process.exit(1)"'],
+      edits: [{ type: 'replace_text', path: 'docs/readme.md', find: 'old', replace: 'new' }],
+    });
+    const target = path.join(repo, 'docs/readme.md');
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    await fs.writeFile(target, 'old');
+    const chat = vi.spyOn(CodeBuddyClient.prototype, 'chat').mockRejectedValue(new Error('unexpected model call'));
+    const runId = 'manifest-read-only';
+    const invoke = async (...args: string[]) => {
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      consoleLogSpy.mockClear();
+      await program.parseAsync(['node', 'test', 'autonomous-code', ...args, '--json']);
+      return JSON.parse(getLogOutput());
+    };
+    await invoke('--task-file', taskFile, '--run-id', runId, '--apply-edits');
+    if (state === 'pending') {
+      await fs.writeFile(target, 'old');
+      await saveCheckpoint({ ...(await loadCheckpoint(runId))!, step: 'proposal_generated' });
+    }
+    const manifestFile = path.join(tempRoot, 'overnight.json');
+    await fs.writeFile(manifestFile, JSON.stringify({
+      kind: 'agentic-coding-overnight-manifest', schemaVersion: 1, autonomyPreset: 'overnight',
+      runId, artifacts: {}, executionProfile: { applyEdits: true, runVerification: true },
+    }));
+    const snapshot = async () => Promise.all([target, manifestFile, getCheckpointPath(runId)].map(file => fs.readFile(file, 'utf8')));
+    const before = await snapshot();
+    const output = await invoke('--resume-from-manifest', manifestFile, flag);
+    expect(output).toMatchObject({ status, editRequested: false });
+    if (flag === '--preview-edits') expect(output.verification).toEqual([]);
+    expect(await snapshot()).toEqual(before);
+    expect(chat).not.toHaveBeenCalled();
+    chat.mockRestore();
+  });
+
+  describe('files of a saved run', () => {
+    const readmeEdit = { type: 'replace_text', path: 'docs/readme.md', find: 'old', replace: 'new' };
+    const invoke = async (...args: string[]) => {
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      consoleLogSpy.mockClear();
+      consoleErrorSpy.mockClear();
+      await program.parseAsync(['node', 'test', 'autonomous-code', ...args, '--json']);
+      const output = getLogOutput();
+      if (!output) throw new Error(`No output: ${consoleErrorSpy.mock.calls.flat().join(' ')}`);
+      return JSON.parse(output);
+    };
+    const prepare = async (overrides: Record<string, unknown> = {}) => {
+      const task = await createTaskFile(overrides);
+      await fs.mkdir(path.join(task.repo, 'docs'), { recursive: true });
+      await fs.writeFile(path.join(task.repo, 'docs/readme.md'), 'old');
+      return task;
+    };
+    const readAll = async (directory: string) => Object.fromEntries(await Promise.all(
+      (await fs.readdir(directory)).sort().map(async file => [file, await fs.readFile(path.join(directory, file), 'utf8')]),
+    ));
+
+    const resumeArgs = async (mode: string, manifest: string) => {
+      if (mode === '--resume-from-manifest') return [mode, manifest];
+      if (mode === '--supervise-from-manifest') return [mode, manifest, '--supervise-cycles', '1'];
+      const recovery = path.join(tempRoot, 'recovery.json');
+      await fs.writeFile(recovery, JSON.stringify({
+        kind: 'agentic-coding-supervision-recovery', sourceManifestPath: manifest, summary: { requestedCycles: 1 },
+      }));
+      return [mode, recovery];
+    };
+    const supervised = ['--supervise-from-manifest', '--recover-from-supervision'];
+    const modes = ['--resume-from-manifest', ...supervised];
+
+    it('preserves overnight files when a preview reuses a run id', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const args = ['--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'collision'];
+      expect((await invoke(...args, '--apply-edits')).status).toBe('edited');
+      const directory = path.dirname(getCheckpointPath('collision'));
+      const before = await readAll(directory);
+      expect((await invoke(...args, '--preview-edits')).status).toBe('blocked');
+      expect(await readAll(directory)).toEqual(before);
+    });
+
+    it.each(['--preview-edits', '--run-verification'])('protects every named output and bundle member on %s', async action => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const state = getCheckpointPath('named');
+      const bundle = path.join(tempRoot, 'bundle');
+      const approval = path.join(tempRoot, 'approval.json');
+      const first = await invoke('--task-file', taskFile, '--run-id', 'named', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--approval-file', approval, '--proposal-loop-artifacts-dir', bundle);
+      const snapshot = async () => [await readRun('named'), await readAll(bundle), await fs.readFile(approval, 'utf8')];
+      const before = await snapshot();
+      const flags = ['edit-proposal-review', 'approval-decision-prompt', 'proposal-prompt', 'proposal-loop',
+        'proposal-loop-canvas', 'proposal-loop-next-action', 'proposal-loop-cowork-import',
+        'proposal-loop-cowork-import-check', 'proposal-loop-cowork-workspace', 'workflow-builder-prompt',
+        'workflow-builder-proposal-canvas'];
+      await invoke('--resume', 'named', action, '--approval-file', approval, '--workflow-file', first.overnightManifestPath,
+        '--proposal-loop-artifacts-dir', bundle, '--report-file', path.join(bundle, 'seed-report.json'),
+        ...flags.flatMap(name => ['--' + name + '-file', state]));
+      expect(await snapshot()).toEqual(before);
+      const copy = path.join(tempRoot, 'copy.json');
+      await invoke('--resume', 'named', action, '--approval-file', copy, '--proposal-loop-artifacts-dir', path.dirname(state));
+      expect(await fs.readFile(copy, 'utf8')).toBeTruthy();
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it('refuses a mismatched checkpoint id before replacing the overnight diagnostics', async () => {
+      const { taskFile } = await prepare();
+      await invoke('--task-file', taskFile, '--run-id', 'mismatch', '--autonomy-preset', 'overnight', '--apply-edits');
+      const file = getCheckpointPath('mismatch');
+      await fs.writeFile(file, JSON.stringify({ ...await loadCheckpoint('mismatch'), runId: 'other' }));
+      const before = await readRun('mismatch');
+      expect(await refused('--resume', 'mismatch', '--apply-edits', '--autonomy-preset', 'overnight')).toContain('runId');
+      expect(await readRun('mismatch')).toEqual(before);
+      expect(await loadCheckpoint('other')).toBeNull();
+    });
+
+    it('refuses a generated proposal or its implicit trace on a saved file before generation', async () => {
+      const { taskFile } = await prepare();
+      const state = getCheckpointPath('generation');
+      const trace = path.join(tempRoot, 'edit-proposal-producer-trace.json');
+      await invoke('--task-file', taskFile, '--run-id', 'generation', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--report-file', trace);
+      const before = [await readRun('generation'), await fs.readFile(trace, 'utf8')];
+      for (const file of [state, path.join(tempRoot, 'new.json')]) {
+        expect(await refused('--resume', 'generation', '--preview-edits', '--generate-edit-proposal-file', file))
+          .toContain('new proposal and trace destination');
+      }
+      expect([await readRun('generation'), await fs.readFile(trace, 'utf8')]).toEqual(before);
+    });
+
+    it.each(['import-check', 'workspace'])('refuses dependent Cowork %s before writing any file', async kind => {
+      const { taskFile } = await prepare();
+      const saved = path.join(tempRoot, 'import.json');
+      const report = path.join(tempRoot, 'preview.json');
+      const dependent = path.join(tempRoot, 'dependent.json');
+      await invoke('--task-file', taskFile, '--run-id', 'named', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--proposal-loop-cowork-import-file', saved);
+      const before = await fs.readFile(saved);
+      expect(await refused('--resume', 'named', '--preview-edits', '--proposal-loop-cowork-import-file', saved,
+        '--proposal-loop-cowork-' + kind + '-file', dependent, '--report-file', report))
+        .toContain('requires --proposal-loop-cowork-import-file');
+      expect(await fs.readFile(saved)).toEqual(before);
+      for (const file of [report, dependent]) await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('protects a custom manifest and its outputs when a preview reuses its id', async () => {
+      const { taskFile } = await prepare();
+      const manifest = path.join(tempRoot, 'external.json');
+      const report = path.join(tempRoot, 'existing.json');
+      const args = ['--task-file', taskFile, '--run-id', 'occupied', '--overnight-manifest-file', manifest,
+        '--report-file', report];
+      await invoke(...args, '--apply-edits');
+      const snapshot = () => Promise.all([manifest, report].map(file => fs.readFile(file, 'utf8')));
+      const before = await snapshot();
+      await invoke(...args, '--preview-edits');
+      expect((await snapshot()).map((value, i) => value === before[i])).toEqual([true, true]);
+    });
+
+    it.each([false, true])('protects an occupied output id and its custom report (resume %s)', async resume => {
+      const { taskFile } = await prepare();
+      const report = path.join(tempRoot, 'existing.json');
+      const first = await invoke('--task-file', taskFile, '--run-id', 'occupied', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--report-file', report);
+      await seedInitialCheckpoint('source', taskFile);
+      const snapshot = async () => [await readRun('occupied'), await fs.readFile(report, 'utf8')];
+      const before = await snapshot();
+      await invoke(...(resume ? ['--resume', 'source'] : ['--task-file', taskFile]), '--run-id', 'occupied',
+        '--autonomy-preset', 'overnight', '--preview-edits', '--report-file', report,
+        ...(resume ? [] : ['--overnight-manifest-file', first.overnightManifestPath]));
+      expect(await snapshot()).toEqual(before);
+    });
+
+    it.each(supervised)('%s keeps custom diagnostic references during preview', async mode => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const paths = ['report', 'workflow-events', 'workflow-progress'].map(name => path.join(tempRoot, name + '.json'));
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--apply-edits',
+        '--report-file', paths[0]!, '--workflow-events-file', paths[1]!, '--workflow-progress-file', paths[2]!);
+      const manifest = first.overnightManifestPath;
+      const snapshot = () => Promise.all(paths.map(file => fs.readFile(file, 'utf8')));
+      const before = await snapshot();
+      const output = await invoke(...await resumeArgs(mode, manifest), '--preview-edits');
+      expect(output).toMatchObject({ status: 'previewed', editRequested: false });
+      expect(await snapshot()).toEqual(before);
+      expect(JSON.parse(await fs.readFile(manifest, 'utf8'))).toMatchObject({
+        executionProfile: { applyEdits: true },
+        artifacts: { reportPath: paths[0], workflowEventsPath: paths[1], workflowProgressPath: paths[2] },
+      });
+    });
+
+    const requests = modes.flatMap(mode => [false, true].map(requestReport => ({ mode, requestReport })));
+    it.each(requests)('$mode refuses a saved write (report requested: $requestReport)', async ({ mode, requestReport }) => {
+      const { repo, taskFile } = await prepare({
+        edits: [readmeEdit],
+        verification: ['node -e "require(\'node:fs\').writeFileSync(\'docs/ran\', \'yes\')"'],
+      });
+      const runId = 'pending-manifest';
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', runId);
+      await seedInitialCheckpoint(runId, taskFile);
+      const checkpointPath = getCheckpointPath(runId);
+      const checkpoint = (await loadCheckpoint(runId))!;
+      await saveCheckpoint({ ...checkpoint, options: { ...checkpoint.options, applyEdits: true } });
+      const manifestPath = first.overnightManifestPath;
+      const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+      const dispatchFile = path.join(tempRoot, 'dispatch.json');
+      await fs.writeFile(dispatchFile, '{}');
+      manifest.executionProfile = {
+        applyEdits: true, runVerification: true, editProposalProducerDispatchFile: dispatchFile,
+      };
+      await fs.writeFile(manifestPath, JSON.stringify(manifest));
+      const snapshot = async () => ({
+        docs: await readAll(path.join(repo, 'docs')),
+        savedRun: await readAll(path.dirname(checkpointPath)),
+        dispatch: await fs.readFile(dispatchFile, 'utf8'),
+      });
+      const before = await snapshot();
+      const reportFile = path.join(tempRoot, 'requested-report.json');
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      await program.parseAsync([
+        'node', 'test', 'autonomous-code', ...await resumeArgs(mode, manifestPath), '--json',
+        ...(requestReport ? ['--report-file', reportFile] : []),
+      ]);
+
+      expect(await snapshot()).toEqual(before);
+      await expect(fs.stat(reportFile)).rejects.toMatchObject({ code: 'ENOENT' });
+      const errorOutput = consoleErrorSpy.mock.calls.flat().join(' ');
+      const exitCode = process.exitCode;
+      process.exitCode = 0;
+      expect(errorOutput).toContain('would apply edits and run the saved verification commands');
+      expect(errorOutput).toContain('Add --apply-edits');
+      expect(exitCode).toBe(1);
+    });
+
+    it.each(modes)('%s requires fresh permission to complete pending edits', async mode => {
+      const { repo, taskFile } = await prepare({ edits: [readmeEdit], verification: ['node --version'] });
+      const target = path.join(repo, 'docs/readme.md');
+      const runId = 'pending-edits';
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', runId);
+      await seedInitialCheckpoint(runId, taskFile);
+      const manifest = first.overnightManifestPath;
+      const saved = JSON.parse(await fs.readFile(manifest, 'utf8'));
+      saved.executionProfile = { applyEdits: true, runVerification: true };
+      await fs.writeFile(manifest, JSON.stringify(saved));
+      const args = await resumeArgs(mode, manifest);
+      const before = await loadCheckpoint(runId);
+      for (const flag of ['--preview-edits', '--run-verification']) {
+        const output = await invoke(...args, flag);
+        expect(output.editRequested).toBe(false);
+        expect(output.status).toBe(flag === '--preview-edits' ? 'previewed' : 'blocked');
+        expect(await fs.readFile(target, 'utf8')).toBe('old');
+        expect(await loadCheckpoint(runId)).toEqual(before);
+      }
+      expect((await invoke(...args, '--apply-edits')).status).toBe('verified');
+      expect(await fs.readFile(target, 'utf8')).toBe('new');
+    });
+
+    it.each(modes)('%s does not rewrite a saved proposal dispatch when previewing a manifest', async mode => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const dispatchFile = path.join(tempRoot, 'dispatch.json');
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--apply-edits',
+        '--edit-proposal-producer-dispatch-file', dispatchFile);
+      const before = await fs.readFile(dispatchFile, 'utf8');
+
+      const output = await invoke(...await resumeArgs(mode, first.overnightManifestPath), '--preview-edits');
+      expect(output).toMatchObject({ status: 'previewed', editRequested: false });
+      expect(await fs.readFile(dispatchFile, 'utf8')).toBe(before);
+    });
+
+    it.each([
+      [['--apply-edits'], '--preview-edits'],
+      [['--apply-edits'], '--run-verification'],
+      [['--run-verification'], '--preview-edits'],
+    ])('a run saved with %s keeps them during %s', async (saved, flag) => {
+      const { taskFile } = await prepare(saved.includes('--apply-edits') ? { edits: [readmeEdit] } : {});
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'kept', ...saved);
+      if (!saved.includes('--apply-edits')) await seedInitialCheckpoint(first.runId, taskFile, true);
+      const directory = path.dirname(getCheckpointPath('kept'));
+      const before = await readAll(directory);
+      expect(Object.keys(before)).toEqual(expect.arrayContaining(['overnight-manifest.json', 'report.json', 'workflow-events.json', 'workflow-progress.json']));
+      const output = await invoke('--resume-from-manifest', first.overnightManifestPath, flag);
+      expect(output.status).toBe(flag === '--run-verification' ? 'verified' : saved.includes('--apply-edits') ? 'previewed' : 'ready');
+      expect(output.editRequested).toBe(false);
+      const after = await readAll(directory);
+      expect(after).toEqual(before);
+      // A file named by the call is still written.
+      const reportFile = path.join(tempRoot, 'asked.json');
+      await invoke('--resume-from-manifest', first.overnightManifestPath, flag, '--report-file', reportFile);
+      expect(JSON.parse(await fs.readFile(reportFile, 'utf8')).editRequested).toBe(false);
+      expect(await readAll(directory)).toEqual(before);
+    });
+
+    const readRun = (runId: string) => readAll(path.dirname(getCheckpointPath(runId)));
+    /** Runs a call that must stop with an error, and returns what it printed. */
+    const refused = async (...args: string[]) => {
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      consoleErrorSpy.mockClear();
+      await program.parseAsync(['node', 'test', 'autonomous-code', ...args, '--json']);
+      const exitCode = process.exitCode;
+      process.exitCode = 0;
+      expect(exitCode).toBe(1);
+      return consoleErrorSpy.mock.calls.flat().join(' ');
+    };
+    const writingCheck = ['node -e "require(\'node:fs\').writeFileSync(\'docs/ran\', \'yes\')"'];
+
+    // With edits a preview ends the watch. Without edits the run stays `ready`: that stop also
+    // writes a handoff and calls Fleet peers. It has no proposal, so it cannot carry a Fleet proof.
+    it.each(supervised.flatMap(mode => (['previewed', 'ready'] as const).map(status => ({ mode, status }))))(
+      '$mode keeps the files of the saved night during a preview ($status)', async ({ mode, status }) => {
+        const proven = status === 'previewed';
+        const proposalFile = path.join(tempRoot, 'night-proposal.json');
+        await fs.writeFile(proposalFile, JSON.stringify({ summary: 'Update', edits: [readmeEdit] }));
+        await fs.writeFile(path.join(tempRoot, 'edit-proposal-producer-trace.json'), JSON.stringify(createProducerTrace()));
+        const { taskFile } = await prepare({ fleetPolicy: 'delegated-slices' });
+        const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'night', '--apply-edits',
+          ...(proven ? ['--edit-proposal-file', proposalFile, '--require-fleet-collaboration'] : []));
+        const manifestPath = first.overnightManifestPath;
+        const directory = path.dirname(manifestPath);
+        const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+        const at = Date.parse('2026-12-28T21:00:00.000Z');
+        const cycles = Array.from({ length: 961 }, (_, index) => ({
+          consecutiveErrorCycles: 0, index: index + 1, progressSignature: 'saved', runId: 'night', stalledCycles: 1,
+          status: 'ready', timestamp: new Date(at + index * 30_000).toISOString(),
+        }));
+        const limits = { maxErrorCycles: 3, maxStalledCycles: 961, requestedCycles: 961, sleepMs: 30_000 };
+        const proof = {
+          completedPeerChainCalls: 1, completedRoutePeerCalls: 0, expectedCollaboration: true, proven: true,
+        };
+        manifest.supervision = {
+          ...limits, completedCycles: 961, cycles, fleetCollaborationProof: proof,
+          sourceManifestPath: manifestPath, stoppedReason: 'cycle_limit',
+        };
+        manifest.artifacts.supervisionEventsPath = path.join(directory, 'supervision-events.jsonl');
+        await fs.writeFile(manifestPath, JSON.stringify(manifest));
+        await fs.writeFile(manifest.artifacts.supervisionEventsPath, cycles.map((cycle, index) => JSON.stringify({
+          ...limits, kind: 'agentic-coding-supervision-cycle', schemaVersion: 1, cycle, fleetCollaborationProof: proof,
+          sourceManifestPath: manifestPath, ...(index === 960 ? { stoppedReason: 'cycle_limit' } : {}),
+        })).join('\n') + '\n');
+        for (const name of ['supervision-recovery', 'supervision-fleet-triage', 'supervision-fleet-triage-result']) {
+          await fs.writeFile(path.join(directory, name + '.json'), '"saved"');
+        }
+        const audit = async () => (await invoke('--audit-overnight-manifest', manifestPath)).status;
+        expect(await audit()).toBe(proven ? 'completion_proven' : 'not_ready');
+        const args = await resumeArgs(mode, manifestPath);
+        // The recovery mode keeps its handoff, and the triage beside it, in the parent folder.
+        const handoffs = mode === '--recover-from-supervision' ? tempRoot : directory;
+        const read = async () => ({
+          run: await readAll(directory),
+          handoffs: await Promise.all(['recovery.json', 'supervision-recovery.json', 'supervision-fleet-triage.json', 'supervision-fleet-triage-result.json']
+            .map(name => fs.readFile(path.join(handoffs, name), 'utf8').catch(() => null))),
+        });
+        const before = await read();
+        vi.mocked(executePeerChain).mockClear();
+
+        const output = await invoke(...args, '--preview-edits');
+        expect(output.status).toBe(status);
+        expect(output.supervision.stoppedReason).toBe(proven ? 'terminal_status' : 'cycle_limit');
+        expect(await read()).toEqual(before);
+        expect(executePeerChain).not.toHaveBeenCalled();
+        expect(await audit()).toBe(proven ? 'completion_proven' : 'not_ready');
+
+        if (!proven) {
+          // The same stop, once allowed to continue the run, does use these files and the peers.
+          vi.mocked(executePeerChain).mockResolvedValueOnce({ success: false, error: 'no peer' });
+          expect((await invoke(...args, '--apply-edits')).status).toBe('ready');
+          expect(executePeerChain).toHaveBeenCalledTimes(1);
+          const after = await read();
+          expect(after.run['supervision-events.jsonl']).not.toBe(before.run['supervision-events.jsonl']);
+          expect(after.handoffs.filter((text, index) => text !== before.handoffs[index])).toHaveLength(3);
+        }
+      });
+
+    it.each(supervised)('%s writes the handoff named by a preview with the saved permissions', async mode => {
+      const { taskFile } = await prepare();
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'handoff', '--apply-edits');
+      const before = await readRun('handoff');
+      const args = await resumeArgs(mode, first.overnightManifestPath);
+      const eventsFile = path.join(tempRoot, 'asked-events.jsonl');
+      const recoveryFile = path.join(tempRoot, 'asked-recovery.json');
+      const output = await invoke(...args, '--preview-edits', '--supervision-events-file', eventsFile, '--supervision-recovery-file', recoveryFile);
+      expect(output).toMatchObject({ status: 'ready', supervisionEventsPath: eventsFile, supervisionRecoveryPath: recoveryFile });
+      expect((await fs.readFile(eventsFile, 'utf8')).trim().split('\n')).toHaveLength(1);
+      const { actions } = JSON.parse(await fs.readFile(recoveryFile, 'utf8')) as { actions: Array<{ command?: string[]; type: string }> };
+      for (const type of ['resume_once', 'restart_supervision']) {
+        expect(actions.find(action => action.type === type)?.command).toContain('--apply-edits');
+      }
+      expect(await readRun('handoff')).toEqual(before);
+      await invoke(...args, '--preview-edits', '--supervision-recovery-file', recoveryFile);
+      const unlogged = JSON.parse(await fs.readFile(recoveryFile, 'utf8')) as { actions: Array<{ type: string }> };
+      expect(unlogged.actions.map(action => action.type)).not.toContain('inspect_supervision_events');
+      expect(await refused(...args, '--preview-edits', '--supervision-fleet-triage-result-file', path.join(tempRoot, 'result.json')))
+        .toContain('--supervision-fleet-triage-file');
+    });
+
+    it.each(modes)('%s still prepares the dispatch of a profile that never applied edits', async mode => {
+      const { taskFile } = await prepare();
+      const dispatchFile = path.join(tempRoot, 'dispatch.json');
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight',
+        '--edit-proposal-producer-dispatch-file', dispatchFile);
+      await seedInitialCheckpoint(first.runId, taskFile);
+      await fs.writeFile(dispatchFile, '"stale"');
+      const output = await invoke(...await resumeArgs(mode, first.overnightManifestPath));
+      expect(output.editProposalProducerDispatchPath).toBe(dispatchFile);
+      expect(JSON.parse(await fs.readFile(dispatchFile, 'utf8'))).toMatchObject({ kind: expect.any(String) });
+      expect(JSON.parse(await fs.readFile(first.overnightManifestPath, 'utf8')).artifacts.editProposalProducerDispatchPath).toBe(dispatchFile);
+    });
+
+    it.each(modes)('%s runs the saved checks only when this call asks for them', async mode => {
+      const { repo, taskFile } = await prepare({ verification: writingCheck });
+      const ran = path.join(repo, 'docs/ran');
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'checks-only');
+      await seedInitialCheckpoint(first.runId, taskFile);
+      const saved = JSON.parse(await fs.readFile(first.overnightManifestPath, 'utf8'));
+      saved.executionProfile = { runVerification: true };
+      await fs.writeFile(first.overnightManifestPath, JSON.stringify(saved));
+      const before = await readRun('checks-only');
+      const args = await resumeArgs(mode, first.overnightManifestPath);
+      expect(await refused(...args)).toMatch(/would run the saved verification commands.*--run-verification/);
+      expect(await invoke(...args, '--preview-edits')).toMatchObject({ status: 'ready', verification: [], verificationRequested: false });
+      await expect(fs.stat(ran)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readRun('checks-only')).toEqual(before);
+      expect((await invoke(...args, '--run-verification')).status).toBe('verified');
+      expect(await fs.readFile(ran, 'utf8')).toBe('yes');
+    });
+
+    /** A run killed after its first checkpoint, before any edit was written. */
+    const interrupted = async (runId: string, ...args: string[]) => {
+      const { repo, taskFile } = await prepare({ edits: [readmeEdit], verification: writingCheck });
+      await seedInitialCheckpoint(runId, taskFile);
+      const checkpoint = (await loadCheckpoint(runId))!;
+      const options = { applyEdits: true, runVerification: true, ...Object.fromEntries(args.map(key => [key, true])) };
+      await saveCheckpoint({ ...checkpoint, options: { ...checkpoint.options, maxIterations: 7, verificationTimeoutMs: 45_000, ...options } });
+      return { repo, target: path.join(repo, 'docs/readme.md'), ran: path.join(repo, 'docs/ran') };
+    };
+
+    it('a bare --resume reports pending edits instead of a ready run', async () => {
+      const { target, ran } = await interrupted('bare');
+      const before = await readRun('bare');
+      const output = await invoke('--resume', 'bare');
+      expect(output).toMatchObject({ status: 'blocked', autoExecutable: false, editRequested: false, verificationRequested: false });
+      expect(output.blockedReasons.join(' ')).toContain('--apply-edits');
+      expect(await fs.readFile(target, 'utf8')).toBe('old');
+      await expect(fs.stat(ran)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await readRun('bare')).toEqual(before);
+    });
+
+    it('--resume --apply-edits keeps the checks and the budgets of the saved run', async () => {
+      const { target, ran } = await interrupted('guards');
+      const output = await invoke('--resume', 'guards', '--apply-edits');
+      expect(output).toMatchObject({
+        status: 'verified', autonomyBudgets: { maxIterations: 7, verificationTimeoutMs: 45_000 },
+      });
+      expect(await fs.readFile(target, 'utf8')).toBe('new');
+      expect(await fs.readFile(ran, 'utf8')).toBe('yes');
+    });
+
+    it('keeps an explicit 120000 ms timeout on preview and write under overnight', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--run-id', 'bounded', '--apply-edits',
+        '--verification-timeout-ms', '120000', '--max-cost-usd', '1', '--max-iterations', '3');
+      expect(first.status).toBe('edited');
+      const args = ['--resume', 'bounded', '--autonomy-preset', 'overnight'];
+      const budgets = { maxCostUsd: 1, maxIterations: 3, verificationTimeoutMs: 120_000 };
+      expect(await invoke(...args, '--preview-edits')).toMatchObject({ status: 'previewed', autonomyBudgets: budgets });
+      expect(await invoke(...args, '--apply-edits')).toMatchObject({ status: 'edited', autonomyBudgets: budgets });
+      expect(await invoke(...args, '--preview-edits', '--verification-timeout-ms', '150000'))
+        .toMatchObject({ status: 'previewed', autonomyBudgets: { ...budgets, verificationTimeoutMs: 150_000 } });
+    });
+
+    it('keeps the tighter budget when a manifest and a checkpoint disagree', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--run-id', 'limits', '--apply-edits',
+        '--autonomy-preset', 'overnight', '--max-iterations', '3', '--max-cost-usd', '1');
+      expect(first.status).toBe('edited');
+      const file = first.overnightManifestPath;
+      const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+      manifest.autonomyBudgets = { maxCostUsd: 2, maxIterations: 7, verificationTimeoutMs: 45_000 };
+      await fs.writeFile(file, JSON.stringify(manifest));
+      expect(await invoke('--resume-from-manifest', file, '--preview-edits')).toMatchObject({
+        status: 'previewed', autonomyBudgets: { maxCostUsd: 1, maxIterations: 3, verificationTimeoutMs: 45_000 },
+      });
+    });
+
+    it.each([
+      ['standard', '--preview-edits'], ['standard', '--apply-edits'],
+      ['overnight', '--preview-edits'], ['overnight', '--apply-edits'],
+    ])('--resume uses adjacent limits under %s with %s', async (preset, action) => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--run-id', 'adjacent', '--apply-edits',
+        '--autonomy-preset', 'overnight', '--max-iterations', '2');
+      const checkpoint = (await loadCheckpoint('adjacent'))!;
+      await saveCheckpoint({ ...checkpoint, options: { ...checkpoint.options, maxCostUsd: undefined } });
+      const file = first.overnightManifestPath;
+      const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+      manifest.autonomyBudgets = { maxCostUsd: 1, maxIterations: 3, verificationTimeoutMs: 45_000 };
+      await fs.writeFile(file, JSON.stringify(manifest));
+      const args = ['--resume', 'adjacent', ...(preset === 'overnight' ? ['--autonomy-preset', preset] : []), action];
+      const limits = { maxCostUsd: 1, maxIterations: 2, verificationTimeoutMs: 45_000 };
+      expect((await invoke(...args)).autonomyBudgets).toEqual(limits);
+      expect((await invoke(...args, '--max-cost-usd', '2')).autonomyBudgets).toEqual({ ...limits, maxCostUsd: 2 });
+    });
+
+    it('enforces a zero adjacent budget before any resumed edit or check', async () => {
+      const { target, ran } = await interrupted('zero');
+      const file = path.join(path.dirname(getCheckpointPath('zero')), 'overnight-manifest.json');
+      await fs.writeFile(file, JSON.stringify({
+        kind: 'agentic-coding-overnight-manifest', runId: 'zero', autonomyBudgets: { maxCostUsd: 0 },
+      }));
+      const output = await invoke('--resume', 'zero', '--apply-edits');
+      expect(output.status).toBe('blocked');
+      expect(output.blockedReasons.join(' ')).toMatch(/cost budget/i);
+      expect(await fs.readFile(target, 'utf8')).toBe('old');
+      await expect(fs.stat(ran)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.each([undefined, { maxCostUsd: 9, maxIterations: 2 }])(
+      'an alternate manifest cannot lift adjacent limits (%j)', async autonomyBudgets => {
+        const { target, ran } = await interrupted('bounded-copy');
+        const base = { kind: 'agentic-coding-overnight-manifest', runId: 'bounded-copy' };
+        const file = path.join(path.dirname(getCheckpointPath(base.runId)), 'overnight-manifest.json');
+        await fs.writeFile(file, JSON.stringify({
+          ...base, autonomyBudgets: { maxCostUsd: 0, maxIterations: 4, verificationTimeoutMs: 2000 },
+        }));
+        const copy = path.join(tempRoot, 'copy.json');
+        await fs.writeFile(copy, JSON.stringify({ ...base, autonomyBudgets }));
+        const output = await invoke('--resume-from-manifest', copy, '--apply-edits');
+        expect(output.status).toBe('blocked');
+        expect(output.blockedReasons.join(' ')).toMatch(/cost budget/i);
+        expect(output.autonomyBudgets).toEqual({
+          maxCostUsd: 0, maxIterations: autonomyBudgets?.maxIterations ?? 4, verificationTimeoutMs: 2000,
+        });
+        expect(await fs.readFile(target, 'utf8')).toBe('old');
+        await expect(fs.stat(ran)).rejects.toMatchObject({ code: 'ENOENT' });
+      });
+
+    it.each(['{', '{"kind":"other"}'])('rejects a malformed adjacent manifest even with a copy (%s)', async content => {
+      const { target } = await interrupted('invalid-copy');
+      const file = path.join(path.dirname(getCheckpointPath('invalid-copy')), 'overnight-manifest.json');
+      await fs.writeFile(file, content);
+      const copy = path.join(tempRoot, 'copy.json');
+      await fs.writeFile(copy, JSON.stringify({ kind: 'agentic-coding-overnight-manifest', runId: 'invalid-copy' }));
+      const before = await readRun('invalid-copy');
+      expect(await refused('--resume-from-manifest', copy, '--apply-edits')).toContain('adjacent overnight manifest');
+      expect(await readRun('invalid-copy')).toEqual(before);
+      expect(await fs.readFile(target, 'utf8')).toBe('old');
+    });
+
+    it('does not silently ignore an invalid or unrelated adjacent manifest', async () => {
+      const { target } = await interrupted('invalid');
+      const file = path.join(path.dirname(getCheckpointPath('invalid')), 'overnight-manifest.json');
+      for (const [runId, maxIterations, message] of [
+        ['invalid', -1, 'maxIterations'], ['another', 4, 'runId'],
+      ] as const) {
+        await fs.writeFile(file, JSON.stringify({
+          kind: 'agentic-coding-overnight-manifest', runId, autonomyBudgets: { maxIterations },
+        }));
+        const before = await readRun('invalid');
+        expect(await refused('--resume', 'invalid', '--apply-edits')).toContain(message);
+        expect(await readRun('invalid')).toEqual(before);
+        expect(await fs.readFile(target, 'utf8')).toBe('old');
+      }
+    });
+
+    it('naming a preset does not widen the budgets of the saved run', async () => {
+      await interrupted('preset');
+      const checkpoint = (await loadCheckpoint('preset'))!;
+      const budgets = { maxCostUsd: 1, maxIterations: 3, verificationTimeoutMs: 30_000 };
+      await saveCheckpoint({ ...checkpoint, options: { ...checkpoint.options, ...budgets } });
+      const args = ['--resume', 'preset', '--autonomy-preset', 'overnight'];
+      expect((await invoke(...args, '--preview-edits')).autonomyBudgets).toEqual(budgets);
+      expect((await invoke(...args, '--apply-edits', '--max-iterations', '5')).autonomyBudgets).toEqual({ ...budgets, maxIterations: 5 });
+    });
+
+    it('naming a preset still completes the budgets that the saved run left to their defaults', async () => {
+      const { taskFile } = await prepare();
+      expect((await invoke('--task-file', taskFile, '--run-id', 'defaults', '--apply-edits')).status).toBe('ready');
+      const output = await invoke('--resume', 'defaults', '--autonomy-preset', 'overnight', '--preview-edits');
+      expect(output.status).toBe('ready');
+      expect(output.autonomyBudgets).toEqual({ maxCostUsd: 10, maxIterations: 16, verificationTimeoutMs: 300_000 });
+    });
+
+    it('a terminal manifest does not turn a saved check into a new request', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--apply-edits', '--run-verification');
+      expect(first.status).toBe('verified');
+      const report = await invoke('--resume-from-manifest', first.overnightManifestPath, '--apply-edits');
+      expect(report).toMatchObject({ status: 'verified', verificationRequested: false, verification: first.verification });
+    });
+
+    it('a named preview manifest does not advertise inherited checks', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight',
+        '--run-id', 'copy', '--apply-edits', '--run-verification');
+      expect(first.status).toBe('verified');
+      const before = await readRun('copy');
+      const copy = path.join(tempRoot, 'preview.json');
+      const output = await invoke('--resume-from-manifest', first.overnightManifestPath,
+        '--preview-edits', '--overnight-manifest-file', copy);
+      expect(output).toMatchObject({ status: 'verified', verificationRequested: false, editRequested: false });
+      const manifest = JSON.parse(await fs.readFile(copy, 'utf8'));
+      expect(manifest.executionProfile).toMatchObject({ previewEdits: true, applyEdits: false, runVerification: false });
+      for (const command of [manifest.resumeCommand, manifest.superviseCommand]) {
+        expect(command).toContain('--preview-edits');
+        expect(command).not.toContain('--run-verification');
+        expect(command).not.toContain('--apply-edits');
+      }
+      expect(await readRun('copy')).toEqual(before);
+    });
+
+    it('preparing a proposal keeps the files of a run saved with checks', async () => {
+      const { repo, taskFile } = await prepare({ verification: writingCheck });
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'prepared', '--run-verification');
+      await seedInitialCheckpoint(first.runId, taskFile, true);
+      await fs.unlink(path.join(repo, 'docs/ran'));
+      const before = await readRun('prepared');
+      vi.doMock('../../src/agent/autonomous/edit-proposal-producer.js', () => ({
+        generateEditProposalWithTrace: vi.fn(async () => ({
+          proposal: { summary: 'Update', edits: [readmeEdit], risks: [], verificationNotes: [] }, trace: createProducerTrace(),
+        })),
+      }));
+      const proposalFile = path.join(tempRoot, 'prepared.json');
+      const copy = path.join(tempRoot, 'proposal-manifest.json');
+      const output = await invoke('--resume-from-manifest', first.overnightManifestPath, '--generate-edit-proposal-file', proposalFile,
+        '--overnight-manifest-file', copy);
+      expect(output).toMatchObject({ status: 'ready', verificationRequested: false });
+      const manifest = JSON.parse(await fs.readFile(copy, 'utf8'));
+      expect(manifest.executionProfile.runVerification).toBe(false);
+      expect(manifest.resumeCommand).not.toContain('--run-verification');
+      expect(manifest.superviseCommand).not.toContain('--run-verification');
+      expect(output.generatedEditProposalPath).toBe(proposalFile);
+      expect(JSON.parse(await fs.readFile(proposalFile, 'utf8')).edits).toHaveLength(1);
+      expect(await readRun('prepared')).toEqual(before);
+      await expect(fs.stat(path.join(repo, 'docs/ran'))).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('--resume --apply-edits keeps the approval required by the saved run', async () => {
+      const { target } = await interrupted('approval', 'requireApproval');
+      const output = await invoke('--resume', 'approval', '--apply-edits');
+      expect(output.status).toBe('blocked');
+      expect(output.blockedReasons.join(' ')).toContain('approval decision file is required');
+      expect(await fs.readFile(target, 'utf8')).toBe('old');
+    });
+
+    it('a preview by run id keeps the files of a run whose manifest is elsewhere', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const manifest = path.join(tempRoot, 'elsewhere.json');
+      await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'elsewhere', '--apply-edits', '--overnight-manifest-file', manifest);
+      const before = [await readRun('elsewhere'), await fs.readFile(manifest, 'utf8')];
+      const output = await invoke('--resume', 'elsewhere', '--autonomy-preset', 'overnight', '--preview-edits');
+      expect(output).toMatchObject({ status: 'previewed', editRequested: false });
+      expect(output.overnightManifestPath).toBeUndefined();
+      expect([await readRun('elsewhere'), await fs.readFile(manifest, 'utf8')]).toEqual(before);
+    });
+
+    it('a manifest older than the last write does not let a preview replace the run files', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'older-manifest');
+      await seedInitialCheckpoint(first.runId, taskFile);
+      expect((await invoke('--resume', 'older-manifest', '--apply-edits')).status).toBe('edited');
+      const before = await readRun('older-manifest');
+      for (const mode of modes) {
+        expect((await invoke(...await resumeArgs(mode, first.overnightManifestPath), '--preview-edits')).status).toBe('previewed');
+        expect(await readRun('older-manifest')).toEqual(before);
+      }
+      // The manifest promises no write, but the checkpoint waits for one: a bare call reports it.
+      const checkpoint = (await loadCheckpoint('older-manifest'))!;
+      await saveCheckpoint({ ...checkpoint, step: 'proposal_generated' });
+      const waiting = await readRun('older-manifest');
+      for (const mode of modes) {
+        expect((await invoke(...await resumeArgs(mode, first.overnightManifestPath))).status).toBe('blocked');
+        expect(await readRun('older-manifest')).toEqual(waiting);
+      }
+    });
+
+    it.each(['.bak', '.tmp.2147483647.abc'])('reads %s without repairing a damaged run, even before CLI refusal', async suffix => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const args = ['--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'recovered'];
+      const first = await invoke(...args, '--apply-edits');
+      expect(first.status).toBe('edited');
+      const file = getCheckpointPath('recovered');
+      await fs.copyFile(file, file + suffix);
+      await fs.writeFile(file, '{"broken":');
+      const before = await readRun('recovered');
+      expect(await refused('--resume-from-manifest', first.overnightManifestPath)).toContain('would apply edits');
+      expect(await readRun('recovered')).toEqual(before);
+      expect((await invoke('--resume', 'recovered', '--preview-edits')).status).toBe('previewed');
+      expect(await readRun('recovered')).toEqual(before);
+      expect((await invoke(...args, '--preview-edits')).status).toBe('blocked');
+      expect(await readRun('recovered')).toEqual(before);
+    });
+
+    it('does not recreate a missing state file from its backup on a reused run id', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const args = ['--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'absent'];
+      expect((await invoke(...args, '--apply-edits')).status).toBe('edited');
+      const file = getCheckpointPath('absent');
+      await fs.rename(file, file + '.bak');
+      const before = await readRun('absent');
+      expect((await invoke(...args, '--preview-edits')).status).toBe('blocked');
+      expect(await readRun('absent')).toEqual(before);
+      expect((await invoke('--resume', 'absent', '--preview-edits')).status).toBe('previewed');
+      expect(await readRun('absent')).toEqual(before);
+    });
+
+    it.each(['', '--preview-edits', '--run-verification'])('a new read-only call saves no checkpoint (%s)', async flag => {
+      const { taskFile } = await prepare();
+      const output = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'fresh', ...(flag ? [flag] : []));
+      expect(output.status).toBe(flag === '--run-verification' ? 'verified' : 'ready');
+      await expect(fs.stat(getCheckpointPath('fresh'))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(output.checkpointPath).toBeUndefined();
+      expect(JSON.parse(await fs.readFile(output.overnightManifestPath, 'utf8'))).toMatchObject({
+        checkpointPath: null, resumeCommand: null, superviseCommand: null,
+      });
+      expect((await invoke('--resume', 'fresh', '--apply-edits')).status).toBe('validation_failed');
+    });
+
+    it('a preview keeps a damaged checkpoint and its diagnostics', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const args = ['--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'damaged'];
+      await invoke(...args, '--apply-edits');
+      await fs.writeFile(getCheckpointPath('damaged'), '{"runId": "damaged", "contr');
+      const before = await readRun('damaged');
+      expect((await invoke(...args, '--preview-edits')).status).toBe('blocked');
+      expect(await readRun('damaged')).toEqual(before);
+    });
+
+    it('a preview by run id keeps the diagnostics of a damaged checkpoint', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'damaged-resume', '--apply-edits',
+        '--overnight-manifest-file', path.join(tempRoot, 'elsewhere.json'));
+      await fs.writeFile(getCheckpointPath('damaged-resume'), '{"runId": "damaged-resume", "contr');
+      const before = await readRun('damaged-resume');
+      const output = await invoke('--resume', 'damaged-resume', '--autonomy-preset', 'overnight', '--preview-edits');
+      expect(output.status).toBe('validation_failed');
+      expect(await readRun('damaged-resume')).toEqual(before);
+    });
+
+    it.each(['--resume', ...modes])('%s --apply-edits preserves a damaged run and its supervision', async mode => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--run-id', 'broken', '--autonomy-preset', 'overnight', '--apply-edits');
+      const manifest = first.overnightManifestPath;
+      await invoke('--supervise-from-manifest', manifest, '--supervise-cycles', '1', '--apply-edits');
+      expect(JSON.parse(await fs.readFile(manifest, 'utf8')).supervision.completedCycles).toBe(1);
+      const state = getCheckpointPath('broken');
+      await fs.writeFile(state, '{');
+      await fs.writeFile(state + '.bak', '{');
+      expect(await loadCheckpoint('broken')).toBeNull();
+      const before = await readRun('broken');
+      const args = mode === '--resume' ? [mode, 'broken', '--autonomy-preset', 'overnight'] : await resumeArgs(mode, manifest);
+      expect((await invoke(...args, '--apply-edits')).status).toBe('validation_failed');
+      expect(await readRun('broken')).toEqual(before);
+    });
+
+    it('replaying healthy supervision and recovery commands as previews preserves the audit', async () => {
+      const { taskFile } = await prepare({ fleetPolicy: 'delegated-slices' });
+      const dispatch = path.join(path.dirname(getCheckpointPath('healthy')), 'dispatch.json');
+      const first = await invoke('--task-file', taskFile, '--run-id', 'healthy', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--edit-proposal-producer-dispatch-file', dispatch);
+      const file = first.overnightManifestPath;
+      vi.mocked(executePeerChain).mockResolvedValueOnce({ success: false, error: 'no peer' });
+      await invoke('--supervise-from-manifest', file, '--supervise-cycles', '1', '--apply-edits');
+      const { superviseCommand, resumeCommand, artifacts } = JSON.parse(await fs.readFile(file, 'utf8'));
+      for (const flag of ['--supervision-events-file', '--supervision-recovery-file', '--supervision-fleet-triage-file',
+        '--supervision-fleet-triage-result-file', '--edit-proposal-producer-dispatch-file']) {
+        expect(superviseCommand).toContain(flag);
+      }
+      const audit = async () => (await invoke('--audit-overnight-manifest', file)).eventAudit;
+      expect(await audit()).toMatchObject({ matchesSupervision: true, eventCount: 1 });
+      const before = await readRun('healthy');
+      vi.mocked(executePeerChain).mockClear();
+      const recoverCommand = [...superviseCommand];
+      recoverCommand.splice(2, 2, '--recover-from-supervision', artifacts.supervisionRecoveryPath);
+      for (const command of [superviseCommand, recoverCommand, resumeCommand]) {
+        const args = command.slice(2).map((arg: string) => arg === '--apply-edits' ? '--preview-edits' : arg);
+        expect((await invoke(...args)).status).toBe('ready');
+        expect(executePeerChain).not.toHaveBeenCalled();
+        expect(await audit()).toMatchObject({ matchesSupervision: true, eventCount: 1 });
+        expect(await readRun('healthy')).toEqual(before);
+      }
+    });
+
+    it('replaying healthy supervision for checks alone leaves named diagnostics intact', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--run-id', 'checks-replay', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--edit-proposal-producer-dispatch-file', path.join(path.dirname(getCheckpointPath('checks-replay')), 'dispatch.json'));
+      const file = first.overnightManifestPath;
+      await invoke('--supervise-from-manifest', file, '--supervise-cycles', '1', '--apply-edits');
+      const { superviseCommand, artifacts } = JSON.parse(await fs.readFile(file, 'utf8'));
+      const before = await readRun('checks-replay');
+      const args = superviseCommand.slice(2).map((arg: string) => arg === '--apply-edits' ? '--run-verification' : arg);
+      const result = await invoke(...args, '--overnight-manifest-file', file, '--report-file', artifacts.reportPath,
+        '--workflow-events-file', artifacts.workflowEventsPath, '--workflow-progress-file', artifacts.workflowProgressPath);
+      expect(result).toMatchObject({ status: 'verified', verificationRequested: true, editRequested: false });
+      expect(await readRun('checks-replay')).toEqual(before);
+      expect((await invoke('--audit-overnight-manifest', file)).eventAudit.matchesSupervision).toBe(true);
+    });
+
+    it.each(['segments', 'profile only', 'directory alias'])('protects saved dispatch aliases by run id (%s)', async kind => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const state = getCheckpointPath('alias');
+      const directory = path.dirname(state);
+      const dispatch = path.join(directory, 'dispatch.json');
+      const first = await invoke('--task-file', taskFile, '--run-id', 'alias', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--edit-proposal-producer-dispatch-file', dispatch);
+      const saved = JSON.parse(await fs.readFile(first.overnightManifestPath, 'utf8'));
+      let output = dispatch;
+      if (kind === 'directory alias') {
+        const link = path.join(tempRoot, 'alias-dir');
+        await fs.symlink(directory, link, process.platform === 'win32' ? 'junction' : 'dir');
+        output = path.join(link, 'dispatch.json');
+      } else if (kind === 'segments') {
+        saved.artifacts.editProposalProducerDispatchPath = directory + '//sub/../dispatch.json';
+        delete saved.executionProfile.editProposalProducerDispatchFile;
+      } else {
+        delete saved.artifacts.editProposalProducerDispatchPath;
+      }
+      await fs.writeFile(first.overnightManifestPath, JSON.stringify(saved));
+      await fs.writeFile(state, '{');
+      await fs.writeFile(state + '.bak', '{');
+      const before = await readRun('alias');
+      const result = await invoke('--resume', 'alias', '--apply-edits', '--edit-proposal-producer-dispatch-file', output);
+      expect(result.status).toBe('validation_failed');
+      expect(result.editProposalProducerDispatchPath).toBeUndefined();
+      expect(await readRun('alias')).toEqual(before);
+    });
+
+    it('replaying the stored supervision command cannot overwrite evidence of an unreadable run', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const state = getCheckpointPath('replay');
+      const dispatch = path.join(path.dirname(state), 'dispatch.json');
+      const first = await invoke('--task-file', taskFile, '--run-id', 'replay', '--autonomy-preset', 'overnight',
+        '--apply-edits', '--edit-proposal-producer-dispatch-file', dispatch);
+      await invoke('--supervise-from-manifest', first.overnightManifestPath, '--supervise-cycles', '1', '--apply-edits');
+      const { superviseCommand } = JSON.parse(await fs.readFile(first.overnightManifestPath, 'utf8'));
+      expect(superviseCommand).toContain('--supervision-events-file');
+      expect(superviseCommand).toContain('--edit-proposal-producer-dispatch-file');
+      await fs.writeFile(state, '{');
+      await fs.writeFile(state + '.bak', '{');
+      const before = await readRun('replay');
+      const copy = path.join(tempRoot, 'failed.json');
+      const failed = await invoke(...superviseCommand.slice(2), '--report-file', copy);
+      expect(failed.status).toBe('validation_failed');
+      expect(JSON.parse(await fs.readFile(copy, 'utf8')).status).toBe('validation_failed');
+      expect(await readRun('replay')).toEqual(before);
+    });
+
+    it('says that a preview left the manifest unchanged', async () => {
+      const { taskFile } = await prepare({ edits: [readmeEdit] });
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--apply-edits');
+      const program = createProgram();
+      registerAutonomousCodeCommand(program);
+      consoleLogSpy.mockClear();
+      await program.parseAsync(['node', 'test', 'autonomous-code', '--supervise-from-manifest', first.overnightManifestPath, '--preview-edits']);
+      expect(getLogOutput()).toContain(`Overnight manifest kept unchanged: ${first.overnightManifestPath}`);
+      expect(getLogOutput()).not.toContain('undefined');
+    });
+
+    it('a run saved with checks only is updated when its checks run again', async () => {
+      const { taskFile } = await prepare();
+      const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight', '--run-id', 'checks', '--run-verification');
+      await seedInitialCheckpoint(first.runId, taskFile, true);
+      const output = await invoke('--resume-from-manifest', first.overnightManifestPath, '--run-verification');
+      expect(output).toMatchObject({ status: 'verified', reportPath: first.reportPath, overnightManifestPath: first.overnightManifestPath });
+      expect(JSON.parse(await fs.readFile(first.reportPath, 'utf8')).generatedAt).toBe(output.generatedAt);
+    });
+
+    it.each(['--run-verification', '--apply-edits'])('a relative proposal file is recognized on resume with %s', async flag => {
+      const { taskFile } = await prepare();
+      const proposalFile = path.join(tempRoot, 'prop.json');
+      await fs.writeFile(proposalFile, JSON.stringify({ summary: 'Update', edits: [readmeEdit] }));
+      const first = await invoke('--task-file', taskFile, '--edit-proposal-file', path.relative(process.cwd(), proposalFile),
+        '--autonomy-preset', 'overnight', '--run-id', 'relative', '--apply-edits');
+      expect(first.status).toBe('edited');
+      const output = await invoke('--resume-from-manifest', first.overnightManifestPath, flag, '--run-verification');
+      expect(output.blockedReasons).toEqual([]);
+      expect(output.status).toBe('verified');
+    });
+
+    it('recognizes the relative proposal file of an older checkpoint', async () => {
+      const { taskFile } = await prepare();
+      const proposalFile = path.join(tempRoot, 'prop.json');
+      await fs.writeFile(proposalFile, JSON.stringify({ summary: 'Update', edits: [readmeEdit] }));
+      await invoke('--task-file', taskFile, '--edit-proposal-file', proposalFile, '--run-id', 'older', '--apply-edits');
+      const saved = (await loadCheckpoint('older'))!;
+      await saveCheckpoint({ ...saved, options: { ...saved.options, editProposalFile: path.relative(process.cwd(), proposalFile) } });
+      const output = await invoke('--resume', 'older', '--edit-proposal-file', proposalFile, '--run-verification');
+      expect(output.status).toBe('verified');
+    });
+
+    it('nothing is written before the requested proposal exists', async () => {
+      const { repo, taskFile } = await prepare({
+        task: 'Step 1 then step 2',
+        verification: ["node -e \"process.exit(require('fs').readFileSync('docs/readme.md','utf8')==='new'?0:1)\""],
+      });
+      const chat = vi.spyOn(CodeBuddyClient.prototype, 'chat').mockRejectedValue(new Error('unexpected model call'));
+      const atGeneration: unknown[] = [];
+      vi.doMock('../../src/agent/autonomous/edit-proposal-producer.js', () => ({
+        generateEditProposalWithTrace: vi.fn(async () => {
+          atGeneration.push(chat.mock.calls.length, await fs.readFile(path.join(repo, 'docs/readme.md'), 'utf8'), (await loadCheckpoint('generated'))?.step);
+          return { proposal: { summary: 'Update', edits: [{ ...readmeEdit, expectedOccurrences: 1 }], risks: [], verificationNotes: [] }, trace: createProducerTrace() };
+        }),
+      }));
+      const output = await invoke('--task-file', taskFile, '--generate-edit-proposal-file', path.join(tempRoot, 'generated.json'),
+        '--apply-edits', '--run-verification', '--run-id', 'generated');
+      expect(atGeneration).toEqual([0, 'old', undefined]);
+      expect(chat).not.toHaveBeenCalled();
+      expect(output.status).toBe('verified');
+      expect(await fs.readFile(path.join(repo, 'docs/readme.md'), 'utf8')).toBe('new');
+      chat.mockRestore();
+    });
+  });
+
+  it('the help warns about manifests that enable verification alone', () => {
+    const program = createProgram();
+    registerAutonomousCodeCommand(program);
+    const command = program.commands.find(item => item.name() === 'autonomous-code')!;
+    let help = '';
+    command.configureOutput({ writeOut: text => { help += text; } });
+    command.outputHelp();
+    expect(help).toContain('If a manifest enables edits or verification');
   });
 
   it('can resume a run using --resume <runId>', async () => {

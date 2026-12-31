@@ -1,3 +1,4 @@
+import { hostCommandRefusalSync } from '../security/host-command-sync.js';
 /**
  * Background Task Manager
  *
@@ -74,6 +75,8 @@ export class BackgroundTaskManager {
    * Returns the task ID.
    */
   launchTask(command: string): string {
+    const refusal = hostCommandRefusalSync();
+    if (refusal) throw new Error(refusal);
     this.counter++;
     const id = `bg-${this.counter}`;
 

@@ -7,7 +7,7 @@ import { checkAutomaticNetwork } from '../../providers/model-egress.js';
  * and its sandbox, and receives no undocumented flags.
  */
 
-import { spawn } from 'node:child_process';
+import { spawnTimed } from '../../utils/child-timeout.js';
 import { StringDecoder } from 'node:string_decoder';
 import { CLIENT_RUNTIME } from '../../config/client-runtime.js';
 import { advisorEnvironment, childStopper } from './advisor-process.js';
@@ -111,7 +111,7 @@ export class AgyCliProvider implements Provider {
       throw new Error('agy-cli: invalid request timeout');
     }
     checkAutomaticNetwork('agy CLI');
-    const child = spawn(this.binaryPath, [
+    const child = spawnTimed(this.binaryPath, [
       '--print', formatMessagesForAgy(messages),
       '--mode', 'plan', '--sandbox',
       '--model', options?.model ?? this.model,
@@ -123,14 +123,21 @@ export class AgyCliProvider implements Provider {
     });
     const stop = childStopper(child, CLIENT_RUNTIME.advisorProcess.agyGraceMs);
     let closed = false;
-    const exit = new Promise<number | null>((resolve) => child.once('close', (code) => {
+    let release!: (code: number | null) => void;
+    const exit = new Promise<number | null>(resolve => { release = resolve; });
+    child.once('close', code => {
+      if (closed) return;
       closed = true;
-      resolve(code);
-    }));
+      release(code);
+    });
     let failure: Error | undefined;
     const fail = (error: Error) => {
       failure ??= error;
-      stop();
+      void stop();
+      if (!closed) {
+        closed = true;
+        release(null);
+      }
     };
     const timeout = setTimeout(() => fail(new Error(`agy-cli: timeout after ${timeoutMs}ms`)), timeoutMs);
     const abort = () => fail(new Error('agy-cli: request aborted'));
@@ -163,13 +170,13 @@ export class AgyCliProvider implements Provider {
       const code = await exit;
       if (failure) throw failure;
       if (code !== 0) throw mapAgyError(code, Buffer.concat(stderrChunks).toString('utf8') || preview);
+    } catch (error) {
+      // An abort or a timeout closes stdout: report its cause, not the closed pipe.
+      throw failure ?? error;
     } finally {
       clearTimeout(timeout);
       options?.signal?.removeEventListener('abort', abort);
-      if (!closed) {
-        stop();
-        await exit;
-      }
+      if (failure || !closed) await stop();
     }
   }
 }

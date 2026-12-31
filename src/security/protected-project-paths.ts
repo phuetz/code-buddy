@@ -5,6 +5,7 @@
  * Le reste de `.codebuddy/` (mémoire, `/init`) reste inscriptible.
  */
 import fs from 'node:fs';
+import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
 import path from 'node:path';
 import { foldPathCase, isPathInside, pathForPlatform } from './path-comparison.js';
 
@@ -108,4 +109,13 @@ export function rootForms(root: string): string[] {
 
 export function protectedProjectPathMessage(display: string): string {
   return `Refusé : « ${display} » est protégé. Les outils d'édition ne peuvent pas modifier .git/ ni .codebuddy/hooks.json ni .codebuddy/settings.json du projet. (sec-default)`;
+}
+
+/** Resolve even a future profile through its nearest existing ancestor. */
+export function sandboxProfilePath(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const profile = getConfiguredCodeBuddyHome(env);
+  if (!profile) return undefined;
+  const target = canonicalViaExistingAncestor(profile);
+  if (!target) throw new Error('Cannot resolve sandbox profile');
+  return target;
 }

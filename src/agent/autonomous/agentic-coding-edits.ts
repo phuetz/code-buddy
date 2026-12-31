@@ -1,3 +1,5 @@
+import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Edit application + verification execution for the agentic-coding runner.
  *
@@ -18,8 +20,10 @@ import fs from 'node:fs/promises';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { redactSecrets } from '../../security/data-redaction.js';
+import { validateCommand as validateShell } from '../../tools/bash/command-validator.js';
 import { validateCommand } from '../../utils/input-validation/command-validator.js';
-import { isPathAllowedByContract, resolveRepoPath } from './agentic-coding-paths.js';
+import { isPathAllowedByContract, resolveScopedFile } from './agentic-coding-paths.js';
+import { readTargetIdentity } from './edit-fingerprints.js';
 import type { AgenticCodingTaskContract } from './agentic-coding-contract.js';
 import type {
   AgenticCodingEditResult,
@@ -71,6 +75,7 @@ function countOccurrences(value: string, search: string): number {
 
 export async function applyDeclaredEdits(
   contract: AgenticCodingTaskContract,
+  attemptedWrites?: Set<string>,
 ): Promise<AgenticCodingEditResult[]> {
   isApplyingEdits = true;
   try {
@@ -87,19 +92,9 @@ export async function applyDeclaredEdits(
         continue;
       }
 
-      const resolved = resolveRepoPath(contract.repo, edit.path);
-      if (!resolved.path) {
-        results.push({
-          occurrences: 0,
-          path: edit.path,
-          reason: resolved.reason ?? 'edit path failed repository safety check',
-          status: 'blocked',
-        });
-        continue;
-      }
-
       try {
-        const current = await fs.readFile(resolved.path, 'utf8');
+        const { real } = await resolveScopedFile(contract.repo, edit.path, contract.allowedPaths);
+        const current = await fs.readFile(real, 'utf8');
         const occurrences = countOccurrences(current, edit.find);
 
         if (occurrences !== edit.expectedOccurrences) {
@@ -112,7 +107,9 @@ export async function applyDeclaredEdits(
           continue;
         }
 
-        await fs.writeFile(resolved.path, current.split(edit.find).join(edit.replace), 'utf8');
+        // A rejected write can already have truncated the file.
+        attemptedWrites?.add(edit.path);
+        await fs.writeFile(real, current.split(edit.find).join(edit.replace), 'utf8');
         results.push({
           occurrences,
           path: edit.path,
@@ -138,6 +135,7 @@ export async function previewDeclaredEdits(
   contract: AgenticCodingTaskContract,
 ): Promise<AgenticCodingEditPreview[]> {
   const previews: AgenticCodingEditPreview[] = [];
+  const staged = new Map<string, string>();
 
   for (const edit of contract.edits) {
     if (!isPathAllowedByContract(edit.path, contract.allowedPaths)) {
@@ -152,21 +150,10 @@ export async function previewDeclaredEdits(
       continue;
     }
 
-    const resolved = resolveRepoPath(contract.repo, edit.path);
-    if (!resolved.path) {
-      previews.push({
-        after: '',
-        before: '',
-        occurrences: 0,
-        path: edit.path,
-        reason: resolved.reason ?? 'edit path failed repository safety check',
-        status: 'blocked',
-      });
-      continue;
-    }
-
     try {
-      const current = await fs.readFile(resolved.path, 'utf8');
+      const { real } = await resolveScopedFile(contract.repo, edit.path, contract.allowedPaths);
+      const identity = await readTargetIdentity(real);
+      const current = staged.get(identity) ?? await fs.readFile(real, 'utf8');
       const occurrences = countOccurrences(current, edit.find);
 
       if (occurrences !== edit.expectedOccurrences) {
@@ -181,8 +168,10 @@ export async function previewDeclaredEdits(
         continue;
       }
 
+      const next = current.split(edit.find).join(edit.replace);
+      staged.set(identity, next);
       previews.push({
-        after: truncateOutput(current.split(edit.find).join(edit.replace)),
+        after: truncateOutput(next),
         before: truncateOutput(current),
         occurrences,
         path: edit.path,
@@ -219,19 +208,32 @@ function isCommandNotFound(error: any, stderr: string): boolean {
   );
 }
 
+/**
+ * Nobody is there to approve: only a check that the operator wrote in advance, word for
+ * word (`written`), may run, even when its form is unknown. A refusal still holds.
+ */
 export async function runVerificationCommands(
   contract: AgenticCodingTaskContract,
   timeoutMs: number,
+  written: readonly string[] = [],
 ): Promise<AgenticCodingVerificationResult[]> {
   const results: AgenticCodingVerificationResult[] = [];
 
   for (const command of contract.verification) {
-    const validation = validateCommand(command);
-    if (!validation.valid) {
+    const planned = written.includes(command);
+    const refusal = planned && await refuseTrackedSecretExecution(contract.repo);
+    if (refusal) {
+      results.push({ command, exitCode: 1, reason: refusal.error, status: 'blocked', stderr: '', stdout: '' });
+      continue;
+    }
+    const validation = planned ? validateCommand(command)
+      : { valid: false, error: 'This check was not written in advance by the operator' };
+    const shell = validation.valid && validateShell(command, undefined, { cwd: contract.repo });
+    if (!shell || (!shell.valid && !shell.unknown)) {
       results.push({
         command,
         exitCode: 1,
-        reason: validation.error ?? 'command failed validation',
+        reason: (shell ? shell.reason : validation.error) ?? 'command failed validation',
         status: 'blocked',
         stderr: '',
         stdout: '',
@@ -240,6 +242,7 @@ export async function runVerificationCommands(
     }
 
     try {
+      assertHostLaunch();
       const result = await execAsync(command, {
         cwd: contract.repo,
         timeout: timeoutMs,

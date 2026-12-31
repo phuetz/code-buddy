@@ -149,6 +149,36 @@ describe('scrubValue', () => {
     expect(scrubValue(undefined)).toBe(undefined);
   });
 
+  it('omits unread objects at the error depth limit', () => {
+    let error = new Error('failed', { cause: { note: 'unread' } });
+    for (let i = 0; i < 5; i++) error = new Error('wrap', { cause: error });
+    let out = scrubValue(error) as Error;
+    for (let i = 0; i < 5; i++) out = out.cause as Error;
+    expect(out.cause).toBe('[cause not shown]');
+    const short = new Error('failed', { cause: { note: 'ok' } });
+    expect(scrubValue(short)).toBe(short);
+  });
+
+  it('omits unread descendants of error causes, metadata and aggregate items', () => {
+    const leaf = { note: 'unread' };
+    const detail = { response: leaf };
+    const error = Object.assign(new AggregateError([detail], 'failed', { cause: detail }), {
+      metadata: { items: [leaf] },
+    });
+    let wrapped: Error = error;
+    for (let i = 0; i < 4; i++) wrapped = new Error('wrap', { cause: wrapped });
+    let out = scrubValue(wrapped) as Error;
+    for (let i = 0; i < 4; i++) out = out.cause as Error;
+    expect(out.cause).toEqual({ response: '[cause not shown]' });
+    expect((out as AggregateError).errors).toEqual([{ response: '[cause not shown]' }]);
+    expect((out as typeof error).metadata.items).toBe('[cause not shown]');
+    expect(detail.response).toBe(leaf);
+    const nested = new Error('failed', { cause: { values: [[[{ detail }]]] } });
+    expect((scrubValue(nested) as Error).cause).toEqual({ values: [[[{ detail: '[cause not shown]' }]]] });
+    const unreadable = { get note() { throw new Error('unavailable'); } };
+    expect((scrubValue(new Error('failed', { cause: unreadable })) as Error).cause).toBe('[cause not shown]');
+  });
+
   it('never throws on a cyclic object (depth-bounded)', () => {
     const cyclic: Record<string, unknown> = { token: SECRETS.stripe };
     cyclic.self = cyclic;

@@ -1,3 +1,6 @@
+import * as path from 'path';
+import { mkdtempSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCoreModule, resolveCoreEntry } from '../src/main/utils/core-loader';
 import {
@@ -7,8 +10,15 @@ import {
   getAutonomyModelTierForReview,
   getAutonomyServiceLogsForReview,
   installAutonomyServiceForReview,
+  resolveNodeBinary,
+  runAutonomyTickForReview,
+  stopAutonomyTicks,
   uninstallAutonomyServiceForReview,
 } from '../src/main/autonomy/autonomy-daemon-bridge';
+
+const execTick = vi.hoisted(() => vi.fn());
+const taskkill = vi.hoisted(() => vi.fn());
+vi.mock('child_process', () => ({ execFile: execTick, spawn: taskkill }));
 
 vi.mock('../src/main/utils/core-loader', () => ({
   loadCoreModule: vi.fn(),
@@ -57,6 +67,26 @@ function makeInstaller(overrides: Partial<InstallerStub> = {}): InstallerStub {
 beforeEach(() => {
   mockedLoadCoreModule.mockReset();
   mockedResolveCoreEntry.mockReset();
+});
+
+it('stops only ticks still active at quit', async () => {
+  mockedResolveCoreEntry.mockReturnValue('/repo/dist/index.js');
+  const done = { kill: vi.fn() };
+  const running = { kill: vi.fn() };
+  execTick.mockReturnValueOnce(done).mockReturnValueOnce(running);
+  const first = runAutonomyTickForReview();
+  const second = runAutonomyTickForReview();
+  execTick.mock.calls[0]![3](null, '{}', '');
+  await first;
+  stopAutonomyTicks();
+  stopAutonomyTicks();
+  expect(done.kill).not.toHaveBeenCalled();
+  expect(running.kill).toHaveBeenCalledOnce();
+  execTick.mock.calls[1]![3](new Error('stopped'), '', '');
+  await expect(second).resolves.toMatchObject({ ok: false });
+  const late = runAutonomyTickForReview();
+  expect(execTick).toHaveBeenCalledTimes(2);
+  await expect(late).resolves.toMatchObject({ ok: false, error: expect.stringMatching(/shutting down/i) });
 });
 
 describe('autonomy daemon status', () => {
@@ -234,6 +264,45 @@ describe('autonomy service logs', () => {
       Object.defineProperty(process, 'platform', original);
     }
   }
+
+  it('resolves a quoted Windows PATH directory in Electron', async () => {
+    await withPlatform('win32', async () => {
+      const electron = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+      const dir = mkdtempSync(path.join(tmpdir(), 'node test-'));
+      writeFileSync(path.join(dir, 'node.exe'), '', { mode: 0o755 });
+      Object.defineProperty(process.versions, 'electron', { configurable: true, value: 'test' });
+      vi.stubEnv('PATH', '"' + dir + '"');
+      try {
+        expect(resolveNodeBinary()?.execPath).toBe(path.join(dir, 'node.exe'));
+      } finally {
+        vi.unstubAllEnvs();
+        if (electron) Object.defineProperty(process.versions, 'electron', electron);
+        else Reflect.deleteProperty(process.versions, 'electron');
+      }
+    });
+  });
+
+  it('targets only the live Windows tick tree, once', async () => {
+    vi.resetModules();
+    const bridge = await import('../src/main/autonomy/autonomy-daemon-bridge');
+    await withPlatform('win32', async () => {
+      mockedResolveCoreEntry.mockReturnValue('/repo/dist/index.js');
+      const exited = { pid: 321, exitCode: 0, kill: vi.fn() };
+      const running = { pid: 654, exitCode: null, kill: vi.fn() };
+      execTick.mockReturnValueOnce(exited).mockReturnValueOnce(running);
+      taskkill.mockReturnValue({ on: vi.fn() });
+      const first = bridge.runAutonomyTickForReview();
+      const second = bridge.runAutonomyTickForReview();
+      bridge.stopAutonomyTicks();
+      bridge.stopAutonomyTicks();
+      execTick.mock.calls[0]![3](null, '{}', '');
+      execTick.mock.calls[1]![3](new Error('stopped'), '', '');
+      await Promise.all([first, second]);
+      expect(taskkill).toHaveBeenCalledExactlyOnceWith('taskkill', ['/pid', '654', '/T', '/F'], expect.anything());
+      expect(exited.kill).not.toHaveBeenCalled();
+      expect(running.kill).not.toHaveBeenCalled();
+    });
+  });
 
   it('tails the systemd user unit through journalctl on Linux', async () => {
     await withPlatform('linux', async () => {

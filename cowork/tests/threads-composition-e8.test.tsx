@@ -206,6 +206,8 @@ describe('E8 reprise 3 — liste des fils : sessions externes reçues après le 
     } as unknown as Window['electronAPI'];
     const { unmount } = render(React.createElement(ThreadList));
     unmount();
+    // Let the DOM deliver the events already queued by the previous tests: React reads window for each of them.
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => nodeSetImmediate(resolve));
     const rejections: unknown[] = [];
     const onRejection = (reason: unknown) => { rejections.push(reason); };
     process.on('unhandledRejection', onRejection);

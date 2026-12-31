@@ -53,6 +53,13 @@ describe('checkUserDenyRules', () => {
     expect(checkUserDenyRules('git push --force origin main').denied).toBe(true);
   });
 
+  it('stops applying an expired rule, in every spelling', () => {
+    for (const [expiresAt, denied] of [['2020-01-01T00:00:00Z', false], ['2999-01-01T00:00:00Z', true]] as const) {
+      writeStore([{ id: '1', pattern: 'git log --stat', type: 'prefix', decision: 'deny', enabled: true, expiresAt }]);
+      for (const text of ['git log --stat', 'git log -1 --stat']) expect(checkUserDenyRules(text).denied, text).toBe(denied);
+    }
+  });
+
   it('ignores disabled patterns, allow patterns and a missing store', () => {
     writeStore([
       { id: '1', pattern: 'rm -rf', type: 'prefix', decision: 'deny', enabled: false },
@@ -100,6 +107,8 @@ describe('checkUserDenyRules', () => {
 
     expect(checkUserDenyRules('custom-deploy production', projectA).denied).toBe(true);
     expect(checkUserDenyRules('custom-deploy production', projectB).denied).toBe(false);
+    expect(validateCommand('custom-deploy production', 'bash', { cwd: projectA }).reason ?? '').toMatch(/user deny rule/);
+    expect(validateCommand('custom-deploy production', 'bash', { cwd: projectB })).toMatchObject({ valid: false, unknown: true });
   });
 });
 
@@ -119,4 +128,13 @@ describe('validateCommand integration (the seam both bash paths run)', () => {
     writeStore([]);
     expect(validateCommand('echo hello').valid).toBe(true);
   });
+});
+
+it('applies the operator restriction to additional path spellings', () => {
+  writeStore([{ id: '1', pattern: path.join(home, 'sub', 'private'), type: 'prefix', decision: 'deny', enabled: true }]);
+  for (const line of ['cd sub && cat private/file', 'rg -ifsub/private/file', 'cat "sub/pri\\\nvate/file"']) {
+    expect(checkUserDenyRules(line, home).denied, line).toBe(true);
+  }
+  writeStore([{ id: '2', pattern: 'git status', type: 'exact', decision: 'deny', enabled: true }]);
+  expect(checkUserDenyRules('git sta\\\ntus').denied).toBe(true);
 });

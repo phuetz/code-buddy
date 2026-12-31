@@ -1,3 +1,4 @@
+import { directoryLink } from '../setup/platform-fixtures.js';
 import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,11 +63,11 @@ describe('fast-glob : borner les motifs avant le parsing récursif', () => {
     expect(await fg('src/*.ts', { cwd: root, absolute: true })).toEqual([path.join(root, 'src', '[literal].ts')]);
   });
 
-  it.skipIf(process.platform === 'win32')('does not traverse a directory symlink when disabled', async () => {
+  it('does not traverse a directory symlink when disabled', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'cb-safe-glob-'));
     await mkdir(path.join(root, 'real'));
     await writeFile(path.join(root, 'real', 'file.ts'), '');
-    await symlink(path.join(root, 'real'), path.join(root, 'link'), 'dir');
+    await symlink(path.join(root, 'real'), path.join(root, 'link'), directoryLink);
     const options = { cwd: root, followSymbolicLinks: false };
     expect(await fg('**/*.ts', options)).toEqual(['real/file.ts']);
     expect(fg.sync('**/*.ts', options)).toEqual(['real/file.ts']);

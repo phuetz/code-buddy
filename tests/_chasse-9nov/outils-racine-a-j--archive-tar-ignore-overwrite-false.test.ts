@@ -18,7 +18,8 @@ beforeEach(() => {
   initializeWorkspaceIsolation({ directory: dir });
   fs.mkdirSync(path.join(dir, 'src'));
   fs.writeFileSync(path.join(dir, 'src', 'a.txt'), 'NEW\n');
-  execFileSync('tar', ['cf', path.join(dir, 'pack.tar'), '-C', path.join(dir, 'src'), 'a.txt'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  fs.writeFileSync(path.join(dir, 'src', 'new.txt'), 'ADDED');
+  execFileSync('tar', ['cf', path.join(dir, 'pack.tar'), '-C', path.join(dir, 'src'), 'a.txt', 'new.txt'], { stdio: ['ignore', 'pipe', 'pipe'] });
   const zip = new AdmZip();
   zip.addFile('a.txt', Buffer.from('NEW\n'));
   zip.writeZip(path.join(dir, 'pack.zip'));
@@ -30,7 +31,7 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-describe.skipIf(process.platform === 'win32')('archive extract overwrite:false', () => {
+describe('archive extract overwrite:false', () => {
   it('ZIP (témoin) : conserve le fichier existant', async () => {
     await new ArchiveTool().extract('pack.zip', { outputDir: 'out', overwrite: false });
     expect(fs.readFileSync(path.join(dir, 'out', 'a.txt'), 'utf8')).toBe('OLD-USER-DATA\n');
@@ -39,5 +40,7 @@ describe.skipIf(process.platform === 'win32')('archive extract overwrite:false',
   it('TAR : conserve le fichier existant', async () => {
     const result = await new ArchiveTool().extract('pack.tar', { outputDir: 'out', overwrite: false });
     expect(fs.readFileSync(path.join(dir, 'out', 'a.txt'), 'utf8'), JSON.stringify(result)).toBe('OLD-USER-DATA\n');
+    expect(result.success, result.error).toBe(true);
+    expect(fs.readFileSync(path.join(dir, 'out', 'new.txt'), 'utf8')).toBe('ADDED');
   });
 });

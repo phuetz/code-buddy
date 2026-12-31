@@ -133,10 +133,12 @@ export function registerUtilityCommands(program: Command): void {
     .action(async (options: { deep?: boolean; fix?: boolean; json?: boolean }) => {
       const { SecurityAuditor } = await import('../../security/security-audit.js');
       const auditor = new SecurityAuditor();
-      const result = await auditor.audit(options.deep);
+      let result = await auditor.audit(options.deep);
+      let fixResult: Awaited<ReturnType<typeof auditor.fix>> | undefined;
 
       if (options.fix) {
-        const fixResult = await auditor.fix(result);
+        fixResult = await auditor.fix(result);
+        result = await auditor.audit(options.deep);
         if (!options.json) {
           console.log(`\nFixed ${fixResult.fixed} permission issue(s).`);
           for (const err of fixResult.errors) {
@@ -147,12 +149,12 @@ export function registerUtilityCommands(program: Command): void {
       }
 
       if (options.json) {
-        console.log(JSON.stringify(result, null, 2));
+        console.log(JSON.stringify({ ...result, ...(fixResult ? { fix: fixResult } : {}) }, null, 2));
       } else {
         console.log(SecurityAuditor.formatResult(result));
       }
 
-      if (!result.passed) process.exit(1);
+      if (!result.passed || (fixResult?.errors.length ?? 0) > 0) process.exit(1);
     });
 
   // Onboard command

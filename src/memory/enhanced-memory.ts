@@ -187,6 +187,22 @@ export class EnhancedMemoryInitializationError extends Error {
   }
 }
 
+function isJson(content: string): boolean {
+  try {
+    JSON.parse(content);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A damaged file is rewritten later: keep what it holds, once per content. */
+async function keepDamagedCopy(file: string, content: string): Promise<void> {
+  const copy = `${file}.corrupt-${crypto.createHash('sha256').update(content).digest('hex').slice(0, 16)}`;
+  if (await fs.pathExists(copy)) return;
+  await writeFileAtomic(copy, content, { mode: 0o600 });
+}
+
 const DEFAULT_CONFIG: MemoryConfig = {
   enabled: true,
   maxMemories: 10000,
@@ -227,13 +243,17 @@ export class EnhancedMemory extends EventEmitter {
   private disposed = false;
   private pendingDisposeSave: Promise<void> | null = null;
   private initialized = false;
+  /** Files present on disk that could not be read: never written over. */
+  private readonly unread = new Set<string>();
+  /** The check of unread files in progress: concurrent writers wait for it. */
+  private recheck: Promise<void> | null = null;
   /** Resolves when initialize() finished (dirs ensured, stores loaded). */
   private readonly ready: Promise<void>;
 
   constructor(config: Partial<MemoryConfig> = {}) {
     super();
     this.config = { ...DEFAULT_CONFIG, ...config };
-    this.dataDir = config.dataDir ?? getDefaultMemoryDataDir();
+    this.dataDir = path.resolve(config.dataDir ?? getDefaultMemoryDataDir());
 
     // Initialize SQLite repository if enabled
     if (this.config.useSQLite) {
@@ -297,11 +317,28 @@ export class EnhancedMemory extends EventEmitter {
     await fs.ensureDir(path.join(this.dataDir, 'projects'));
     await fs.ensureDir(path.join(this.dataDir, 'memories'));
 
+    for (const file of await this.findUnreadableFiles()) this.unread.add(file);
+    await this.loadStores();
+
+    this.initialized = true;
+    if (this.disposed) return;
+
+    // Start decay timer
+    this.decayIntervalId = setInterval(() => {
+      void this.applyDecay().catch((error) => logger.warn('Memory decay was not saved', { error: String(error) }));
+    }, 3600000); // Every hour
+    this.decayIntervalId.unref?.();
+  }
+
+  private async loadStores(): Promise<void> {
     await this.loadMemories();
     await this.loadProjects();
     await this.loadUserProfile();
     await this.loadSummaries();
+    await this.loadQualifier();
+  }
 
+  private async loadQualifier(): Promise<void> {
     // Load GPR state if exists
     const qualifierPath = path.join(this.dataDir, 'bayesian-state.json');
     const qualifierState = await readTextAtomic(qualifierPath, '');
@@ -312,13 +349,6 @@ export class EnhancedMemory extends EventEmitter {
         logger.error(`Failed to load bayesian-state: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-
-    this.initialized = true;
-    if (this.disposed) return;
-
-    // Start decay timer
-    this.decayIntervalId = setInterval(() => this.applyDecay(), 3600000); // Every hour
-    this.decayIntervalId.unref?.();
   }
 
   /**
@@ -380,25 +410,24 @@ export class EnhancedMemory extends EventEmitter {
       return;
     }
 
-    const files = await fs.readdir(projectsDir);
+    let files: string[];
+    try {
+      files = await fs.readdir(projectsDir);
+    } catch (error) {
+      logger.warn('Project memories could not be listed', { error: String(error) });
+      return;
+    }
 
     // Load project files in parallel for better performance
     const jsonFiles = files.filter(file => file.endsWith('.json'));
-    const loadResults = await Promise.allSettled(
-      jsonFiles.map(async file => {
-        const project = await readJsonAtomic<ProjectMemory | null>(path.join(projectsDir, file), null, {
-          isValid: (value): value is ProjectMemory => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
-        });
-        return project;
-      })
-    );
+    await Promise.allSettled(jsonFiles.map(file => this.loadProject(path.join(projectsDir, file))));
+  }
 
-    for (const result of loadResults) {
-      if (result.status === 'fulfilled' && result.value) {
-        this.projects.set(result.value.projectId, result.value);
-      }
-      // Skip rejected promises (invalid files)
-    }
+  private async loadProject(file: string): Promise<void> {
+    const project = await readJsonAtomic<ProjectMemory | null>(file, null, {
+      isValid: (value): value is ProjectMemory => Boolean(value && typeof value === 'object' && !Array.isArray(value)),
+    });
+    if (project) this.projects.set(project.projectId, project);
   }
 
   /**
@@ -424,6 +453,84 @@ export class EnhancedMemory extends EventEmitter {
   }
 
   /**
+   * Files that must not be written over: those that cannot be read, and the
+   * damaged ones whose content could not be copied aside.
+   */
+  private async findUnreadableFiles(): Promise<Set<string>> {
+    const found = new Set<string>();
+    const projects = path.join(this.dataDir, 'projects');
+    const names = ['memory-index.json', 'summaries.json', 'user-profile.json', 'bayesian-state.json'];
+    const files = names.map((name) => path.join(this.dataDir, name));
+    try {
+      files.push(...(await fs.readdir(projects)).filter((name) => name.endsWith('.json')).map((name) => path.join(projects, name)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') found.add(projects);
+    }
+    for (const file of files) {
+      try {
+        const content = await fs.readFile(file, 'utf8');
+        if (content.trim() && !isJson(content)) await keepDamagedCopy(file, content);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') found.add(file);
+      }
+    }
+    return found;
+  }
+
+  /** Load one store whose file can be read again. */
+  private async loadStore(file: string): Promise<void> {
+    const projects = path.join(this.dataDir, 'projects');
+    if (file === projects) return this.loadProjects();
+    if (path.dirname(file) === projects) return this.loadProject(file);
+    const loaders: Record<string, () => Promise<void>> = {
+      'memory-index.json': () => this.loadMemories(),
+      'summaries.json': () => this.loadSummaries(),
+      'user-profile.json': () => this.loadUserProfile(),
+      'bayesian-state.json': () => this.loadQualifier(),
+    };
+    await loaders[path.basename(file)]?.();
+  }
+
+  /**
+   * A file stays listed as unread until what it holds is in memory again:
+   * nothing can be written over it in between.
+   */
+  private async checkUnreadAgain(): Promise<void> {
+    const found = await this.findUnreadableFiles();
+    for (const file of found) this.unread.add(file);
+    for (const file of [...this.unread]) {
+      if (found.has(file)) continue;
+      await this.loadStore(file);
+      this.unread.delete(file);
+    }
+  }
+
+  private isRootStore(file: string): boolean {
+    return path.dirname(file) === this.dataDir && file !== path.join(this.dataDir, 'projects');
+  }
+
+  private refuseOverUnread(files: Iterable<string>): void {
+    const kept = [...files].filter((file) => this.unread.has(file));
+    if (kept.length > 0) {
+      throw new Error(`Nothing written, memory files could not be read: ${kept.join(', ')}`);
+    }
+  }
+
+  /**
+   * Called before any change: a write that would be refused must change
+   * nothing. A file that can be read again is loaded first.
+   */
+  private async assertWritable(projectId?: string): Promise<void> {
+    if (this.unread.size === 0) return;
+    this.recheck ??= this.checkUnreadAgain().finally(() => { this.recheck = null; });
+    await this.recheck;
+    const projects = path.join(this.dataDir, 'projects');
+    this.refuseOverUnread([...this.unread].filter((file) =>
+      this.isRootStore(file) || (projectId !== undefined
+        && (file === projects || file === path.join(projects, `${projectId}.json`)))));
+  }
+
+  /**
    * Save all data
    */
   private async saveAll(): Promise<void> {
@@ -432,6 +539,7 @@ export class EnhancedMemory extends EventEmitter {
         'EnhancedMemory initialize did not complete; refusing to persist an unloaded store',
       );
     }
+    this.refuseOverUnread([...this.unread].filter((file) => this.isRootStore(file)));
     // Save all data files in parallel for better performance
     const saveOperations: Promise<void>[] = [
       // Save memory index
@@ -484,6 +592,7 @@ export class EnhancedMemory extends EventEmitter {
     expiresIn?: number; // days
   }): Promise<MemoryEntry> {
     await this.ready;
+    await this.assertWritable(options.projectId ?? this.currentProjectId ?? undefined);
     // Everything below is written to disk and injected into later prompts.
     options = {
       ...options,
@@ -781,8 +890,15 @@ export class EnhancedMemory extends EventEmitter {
       memory.accessCount++;
       memory.lastAccessedAt = new Date();
     }
+    if (results.length === 0) return;
 
-    await this.saveAll();
+    // A read does not fail because its access count cannot be kept.
+    try {
+      await this.assertWritable();
+      await this.saveAll();
+    } catch (error) {
+      logger.warn('Memory access counts were not saved', { error: String(error) });
+    }
   }
 
   /**
@@ -839,6 +955,7 @@ export class EnhancedMemory extends EventEmitter {
     await this.ready;
     const memory = this.memories.get(id);
     if (!memory) return false;
+    await this.assertWritable(memory.projectId);
 
     // Remove from SQLite if enabled
     if (this.dbRepository) {
@@ -868,6 +985,7 @@ export class EnhancedMemory extends EventEmitter {
    * Apply memory decay
    */
   private async applyDecay(): Promise<void> {
+    await this.assertWritable();
     const now = new Date();
 
     for (const [id, memory] of this.memories) {
@@ -922,6 +1040,7 @@ export class EnhancedMemory extends EventEmitter {
       .update(projectPath)
       .digest('hex')
       .slice(0, 16);
+    await this.assertWritable(projectId);
 
     let project = this.projects.get(projectId);
 
@@ -958,6 +1077,7 @@ export class EnhancedMemory extends EventEmitter {
       'projects',
       `${project.projectId}.json`
     );
+    this.refuseOverUnread([path.dirname(projectPath), projectPath]);
     await writeJsonAtomic(projectPath, project, { mode: 0o600 });
   }
 
@@ -972,6 +1092,7 @@ export class EnhancedMemory extends EventEmitter {
   }): Promise<void> {
     await this.ready;
     if (!this.currentProjectId) return;
+    await this.assertWritable(this.currentProjectId);
 
     const project = this.projects.get(this.currentProjectId);
     if (!project) return;
@@ -1013,6 +1134,8 @@ export class EnhancedMemory extends EventEmitter {
     messageCount: number;
   }): Promise<ConversationSummary> {
     await this.ready;
+    // The memory stored below belongs to the current project: check it first.
+    await this.assertWritable(this.currentProjectId ?? undefined);
     const summary: ConversationSummary = {
       id: crypto.randomBytes(8).toString('hex'),
       sessionId: options.sessionId,
@@ -1056,6 +1179,7 @@ export class EnhancedMemory extends EventEmitter {
    */
   async updateUserProfile(updates: Partial<UserProfile>): Promise<UserProfile> {
     await this.ready;
+    await this.assertWritable();
     if (!this.userProfile) {
       this.userProfile = {
         id: crypto.randomBytes(8).toString('hex'),
@@ -1271,6 +1395,9 @@ export class EnhancedMemory extends EventEmitter {
    */
   async clear(): Promise<void> {
     await this.ready;
+    await this.assertWritable();
+    // The database is what the next start reads: empty it too, first.
+    this.dbRepository?.deleteAll();
     this.memories.clear();
     this.summaries = [];
     await this.saveAll();
@@ -1334,6 +1461,7 @@ export class EnhancedMemory extends EventEmitter {
    */
   async qualifyMemory(entry: MemoryEntry, approved: boolean, query?: string): Promise<void> {
     await this.ready;
+    await this.assertWritable();
     const queryEmbedding = query ? await this.generateEmbedding(query) : undefined;
     const features = this.extractMemoryFeatures(entry, queryEmbedding);
     this.bayesianQualifier.addSample(features, approved ? 1 : 0);

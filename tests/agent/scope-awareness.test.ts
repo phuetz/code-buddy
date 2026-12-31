@@ -7,6 +7,7 @@ import { AgenticCodingTaskContract } from '../../src/agent/autonomous/agentic-co
 
 vi.mock('node:fs/promises');
 vi.mock('node:child_process', () => ({
+  spawn: vi.fn(),
   execFile: vi.fn((_cmd: string, _args: string[], _opts: unknown, callback: Function) => {
     callback(null, { stdout: '## main...origin/main\n M src/index.ts\n?? docs/new.md\n', stderr: '' });
   }),

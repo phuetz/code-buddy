@@ -334,6 +334,8 @@ export interface CodeBuddyClientOptions {
 }
 
 export interface CodeBuddyResponse {
+  /** Response identifier, when available. */
+  id?: string;
   /** Model that actually produced the response, when the provider exposes it. */
   model?: string;
   /** True when the provider stopped at an output-token ceiling. */

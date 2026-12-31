@@ -23,6 +23,9 @@ it.each([
   expect(explainDeclarativePermissionFromPermissions('Bash', { command }, { deny: ['Bash(git push *)'] }, home).decision).toBe('deny');
   expect(checkUserDenyRules(command, home).denied).toBe(true);
 });
-it.each(['echo "git push --force"', 'printf "%s" "(git push --force)"', 'env FOO=1 git status'])('does not deny harmless quoted data: %s', command => {
-  expect(checkUserDenyRules(command, home).denied).toBe(false);
+it.each(['echo "git push --force"', 'printf "%s" "(git push --force)"', 'env FOO=1 git status'])('checks quoted data against the default shell: %s', command => {
+  // For unrecognised cmd syntax, parentheses also delimit denial candidates.
+  if (process.platform === 'win32' && command.startsWith('printf ')) {
+    expect(checkUserDenyRules(command, home)).toMatchObject({ denied: true, pattern: 'git push' });
+  } else expect(checkUserDenyRules(command, home).denied).toBe(false);
 });

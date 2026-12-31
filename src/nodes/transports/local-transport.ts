@@ -5,6 +5,7 @@
  * No file transfer needed — the local filesystem is directly accessible.
  */
 
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
 import { TransportProcessRunner } from './process-runner.js';
 import * as os from 'os';
 import type {
@@ -32,6 +33,8 @@ export class LocalTransport implements DeviceTransport {
   }
 
   async execute(command: string, options?: ExecuteOptions): Promise<ExecuteResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return { exitCode: 1, stdout: '', stderr: refusal.error };
     const timeout = options?.timeout ?? 30000;
     const shell = process.platform === 'win32' ? 'cmd' : '/bin/sh';
     const shellArgs = process.platform === 'win32' ? ['/c', command] : ['-c', command];

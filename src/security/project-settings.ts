@@ -7,7 +7,7 @@ import { previewText } from './project-file.js';
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { allowProjectConfig } from './project-trust.js';
+import { allowProjectConfig } from './project-trust-policy.js';
 
 /** How the screen looks. */
 const HARMLESS = new Set(['theme', 'ui']);

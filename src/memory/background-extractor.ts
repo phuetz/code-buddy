@@ -174,11 +174,21 @@ function isExtractionState(value: unknown): value is ExtractionState {
   });
 }
 
-function staleLock(lock: unknown, now: number): boolean {
+/** `null` when the lock carries no usable start time. */
+function staleLock(lock: unknown, now: number): boolean | null {
   const record = asRecord(lock);
-  if (!record || typeof record.startedAt !== 'string') return false;
+  if (!record || typeof record.startedAt !== 'string') return null;
   const startedAt = Date.parse(record.startedAt);
-  return Number.isFinite(startedAt) && now - startedAt > LOCK_STALE_MS;
+  return Number.isFinite(startedAt) ? now - startedAt > LOCK_STALE_MS : null;
+}
+
+/** A lock without a start time: only its file date can age it. */
+async function fileAge(filePath: string, now: number): Promise<'old' | 'fresh' | 'missing'> {
+  try {
+    return now - (await fsPromises.stat(filePath)).mtimeMs > LOCK_STALE_MS ? 'old' : 'fresh';
+  } catch (error) {
+    return errorCode(error) === 'ENOENT' ? 'missing' : 'fresh';
+  }
 }
 
 async function readLock(lockPath: string): Promise<unknown> {
@@ -209,8 +219,14 @@ export async function tryAcquireExtractionLock(lockPath: string): Promise<Extrac
       if (handle) await fsPromises.unlink(lockPath).catch(() => undefined);
       if (errorCode(error) !== 'EEXIST') throw error;
 
-      const existing = await readLock(lockPath);
-      if (!staleLock(existing, Date.now())) return null;
+      let stale = staleLock(await readLock(lockPath), Date.now());
+      if (stale === null) {
+        const age = await fileAge(lockPath, Date.now());
+        // Released meanwhile: nothing to remove, and another worker may take it.
+        if (age === 'missing') continue;
+        stale = age === 'old';
+      }
+      if (!stale) return null;
       try {
         await fsPromises.unlink(lockPath);
       } catch (unlinkError) {

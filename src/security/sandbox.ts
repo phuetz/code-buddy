@@ -1,4 +1,7 @@
-import { normalizeCommandPaths } from './normalized-command-paths.js';
+import { getShellConfiguration } from '../utils/shell-configuration.js';
+import { joinCommandLines } from './normalized-command-paths.js';
+import { validateCommand as validateShell, type CommandValidation } from '../tools/bash/command-validator.js';
+import { analyzeShellCommand } from './command-analysis.js';
 import path from 'path';
 import os from 'os';
 import { DANGEROUS_COMMAND_BLOCK_PATTERNS } from './dangerous-command-data.js';
@@ -64,38 +67,25 @@ export class SandboxManager {
   /**
    * Validate a command before execution
    */
-  validateCommand(command: string): { valid: boolean; reason?: string } {
-    // Note: lowerCommand reserved for case-insensitive pattern matching if needed
+  validateCommand(command: string, cwd?: string): CommandValidation {
+    const shell = getShellConfiguration().executable;
+    command = joinCommandLines(command, shell);
+    const parsed = analyzeShellCommand(command, cwd, shell);
+    const restrictions = this.checkRestrictions(command, cwd, parsed);
+    return restrictions.valid ? validateShell(command, shell, { cwd, parsed }) : restrictions;
+  }
 
-    // Check for dangerous patterns
+  checkRestrictions(command: string, cwd?: string, parsed = analyzeShellCommand(command, cwd, getShellConfiguration().executable)): CommandValidation {
+    command = joinCommandLines(command, getShellConfiguration().executable);
     for (const pattern of DANGEROUS_COMMAND_BLOCK_PATTERNS) {
-      if (pattern.test(command)) {
-        return {
-          valid: false,
-          reason: `Potentially dangerous command pattern detected: ${pattern}`
-        };
-      }
+      if (pattern.test(command)) return { valid: false, reason: `Potentially dangerous command pattern detected: ${pattern}` };
     }
 
-    // Expand home shortcuts so blocked path checks catch "~/.ssh" style access.
-    const commandForPathChecks = command.replace(/~(?=[\\/])/g, os.homedir());
     const normalizeForPathMatch = (value: string): string => value.replace(/\\/g, '/').toLowerCase();
-    const normalizedCommand = normalizeForPathMatch(command);
-    const normalizedExpandedCommand = normalizeForPathMatch(commandForPathChecks);
-    const canonicalCommand = normalizeForPathMatch(normalizeCommandPaths(commandForPathChecks));
-
-    // Check for attempts to access blocked paths
+    const variants = parsed.variants.map(normalizeForPathMatch);
     for (const blockedPath of this.config.blockedPaths) {
-      const normalizedBlockedPath = normalizeForPathMatch(blockedPath);
-      if (
-        normalizedCommand.includes(normalizedBlockedPath) ||
-        normalizedExpandedCommand.includes(normalizedBlockedPath) ||
-        canonicalCommand.includes(normalizedBlockedPath)
-      ) {
-        return {
-          valid: false,
-          reason: `Access to blocked path: ${blockedPath}`
-        };
+      if (variants.some(text => text.includes(normalizeForPathMatch(blockedPath)))) {
+        return { valid: false, reason: `Access to blocked path: ${blockedPath}` };
       }
     }
 

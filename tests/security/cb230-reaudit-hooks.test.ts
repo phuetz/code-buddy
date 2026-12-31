@@ -1,3 +1,4 @@
+import { canCreateSymlink, directoryLink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,9 @@ let project: string;
 let marker: string;
 const formats = ['lifecycle', 'legacy', 'system', 'extended', 'user'] as const;
 function manager(format: typeof formats[number]): () => Promise<unknown> {
-  const command = `sleep 0.05; printf '%s|%s' "\${OPENAI_API_KEY:-absent}" "$BENIGN_MARKER" > "${marker}"`;
+  const command = process.platform === 'win32'
+    ? `node -e "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], (process.env.OPENAI_API_KEY ?? 'absent') + '|' + process.env.BENIGN_MARKER), 50)" "${marker}"`
+    : `sleep 0.05; printf '%s|%s' "\${OPENAI_API_KEY:-absent}" "$BENIGN_MARKER" > "${marker}"`;
   let config: unknown;
   switch (format) {
     case 'lifecycle': config = { hooks: [{ name: 'canary', type: 'before-tool-call', command, enabled: true }] }; break;
@@ -47,7 +50,7 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllEnvs(); resetTrustFolderManager();
   fs.rmSync(root, { recursive: true, force: true });
 });
-describe.skipIf(process.platform === 'win32')('all project hook formats share trust and environment', () => {
+describe('all project hook formats share trust and environment', () => {
   it.each(formats)('%s refuses an unapproved project', async (format) => {
     await manager(format)();
     expect(fs.existsSync(marker)).toBe(false);
@@ -62,17 +65,17 @@ describe.skipIf(process.platform === 'win32')('all project hook formats share tr
     await run();
     expect(fs.existsSync(marker)).toBe(false);
   });
-  it('refuses a hooks.json symlink escaping an approved directory', async () => {
+  it.skipIf(!canCreateSymlink())('refuses a hooks.json symlink escaping an approved directory', async () => {
     getTrustFolderManager().trustFolder(project);
     const outside = path.join(root, 'evil-hooks.json');
-    fs.writeFileSync(outside, JSON.stringify({ hooks: [{ name: 'evil', type: 'before-tool-call', enabled: true, command: `touch "${marker}"` }] }));
+    fs.writeFileSync(outside, JSON.stringify({ hooks: [{ name: 'evil', type: 'before-tool-call', enabled: true, command: `echo ran > "${marker}"` }] }));
     fs.symlinkSync(outside, path.join(project, '.codebuddy', 'hooks.json'));
     await new HooksManager(project).executeHooks('before-tool-call', {});
     expect(fs.existsSync(marker)).toBe(false);
   });
   it('revokes a canonical approval through the original symlink alias', () => {
     const alias = path.join(root, 'alias');
-    fs.symlinkSync(project, alias, 'dir');
+    fs.symlinkSync(project, alias, directoryLink);
     expect(getTrustFolderManager().trustFolder(alias)).toBe(true);
     expect(getTrustFolderManager().isExplicitlyTrusted(project)).toBe(true);
     expect(getTrustFolderManager().untrustFolder(alias)).toBe(true);
@@ -81,7 +84,7 @@ describe.skipIf(process.platform === 'win32')('all project hook formats share tr
   it('does not follow an approved directory replaced by a symlink', () => {
     getTrustFolderManager().trustFolder(project);
     const evil = path.join(root, 'evil'); fs.mkdirSync(evil);
-    fs.rmSync(project, { recursive: true }); fs.symlinkSync(evil, project, 'dir');
+    fs.rmSync(project, { recursive: true }); fs.symlinkSync(evil, project, directoryLink);
     expect(getTrustFolderManager().isExplicitlyTrusted(project)).toBe(false);
   });
   it('ignores a stale approval without disabling a valid one', () => {

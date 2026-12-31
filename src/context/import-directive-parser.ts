@@ -226,7 +226,11 @@ function resolveImportPath(
  * Covers backtick code — inline `` `…` `` and fenced ```` ```…``` ```` (one or
  * more backticks, closed by the same count) — plus `~~~` fenced blocks. An
  * @import directive whose `@` falls inside any of these ranges is treated as
- * literal text. Mirrors the gemini-cli memory import processor.
+ * literal text.
+ *
+ * The backtick scan comes from `findCodeRegions` in gemini-cli
+ * (`packages/core/src/utils/memoryImportProcessor.ts`), Copyright 2025 Google
+ * LLC, Apache-2.0; changed here (tilde fences added). See THIRD_PARTY_NOTICES.md.
  */
 function findCodeRegions(content: string): Array<[number, number]> {
   const regions: Array<[number, number]> = [];

@@ -28,6 +28,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { currentProcessStart, processOwnerState, withFileLockSync } from '../utils/file-lock.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, readTextAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 
@@ -61,6 +62,9 @@ const LEGAL_TRANSITIONS: Record<SpecStoryStatus, SpecStoryStatus[]> = {
 };
 
 export interface SpecStoryLineage {
+  /** Present only while a local spec next process owns this run. */
+  ownerPid?: number;
+  ownerStart?: string;
   parentStoryId?: string;
   runId?: string;
   agentRunId?: string;
@@ -358,12 +362,83 @@ export class SpecStore {
     return this.touchAndWrite(story);
   }
 
+  /** Compare the selected revision and claim it in the same critical section. */
+  reserveStoryRun(selected: SpecStory, runId: string): void {
+    const { projectId, id } = selected;
+    withFileLockSync(this.storyPath(projectId, id), () => {
+      const current = this.getStory(projectId, id);
+      if (!current || current.status !== selected.status || current.lineage?.runId !== selected.lineage?.runId ||
+          current.updatedAt !== selected.updatedAt || !['approved', 'in_progress'].includes(current.status)) {
+        throw new SpecTransitionError('Story changed during selection. Read it again before retrying.');
+      }
+      const owner = current.lineage?.ownerPid;
+      if (current.status === 'in_progress' && owner !== undefined) {
+        const state = processOwnerState(owner, current.lineage?.ownerStart);
+        if (state === 'alive') throw new SpecTransitionError('Story already running. Wait for its current run to finish.');
+        if (state === 'unknown') {
+          throw new SpecTransitionError([
+            'Cannot identify the story owner. Only if no run is active, including in other containers, recover manually after review:',
+            `buddy spec story block ${id} --project ${projectId} --reason "interrupted run"`,
+            `buddy spec story reopen ${id} --project ${projectId}`,
+            `buddy spec story approve ${id} --project ${projectId} --by "reviewer"`,
+          ].join('\n'));
+        }
+      }
+      current.status = 'in_progress';
+      current.lineage = { ...current.lineage, runId, ownerPid: process.pid, ownerStart: currentProcessStart };
+      this.touchAndWrite(current);
+    }, this.busyMessage(projectId, id));
+  }
+
+  /** No asynchronous gap between checking ownership, saving evidence and releasing it. */
+  finishStoryRun(
+    projectId: string, storyId: string, runId: string,
+    outcome: { evidence: string } | { reason: string } | undefined,
+    saveReport?: () => void,
+  ): boolean {
+    return withFileLockSync(this.storyPath(projectId, storyId), () => {
+      const story = this.getStory(projectId, storyId);
+      if (story?.status !== 'in_progress' || story.lineage?.runId !== runId ||
+          story.lineage.ownerPid !== process.pid || story.lineage.ownerStart !== currentProcessStart) return false;
+      if (outcome && 'evidence' in outcome) {
+        if (!outcome.evidence.trim()) throw new Error('Completing a story requires evidence.');
+        story.status = 'done';
+        story.evidence = outcome.evidence;
+      } else if (outcome) {
+        if (!outcome.reason.trim()) throw new Error('Blocking a story requires a reason.');
+        story.status = 'blocked';
+        story.blockedReason = outcome.reason;
+      }
+      delete story.lineage.ownerPid;
+      delete story.lineage.ownerStart;
+      saveReport?.();
+      this.touchAndWrite(story);
+      return true;
+    }, this.busyMessage(projectId, storyId));
+  }
+
+  private busyMessage(projectId: string, storyId: string): string {
+    return `Story busy. Only if no other run is active, including in other containers, remove ${this.storyPath(projectId, storyId)}.lock and retry.`;
+  }
+
   /** approved → in_progress. */
   startStory(projectId: string, storyId: string, lineage?: SpecStoryLineage): SpecStory {
     const story = this.transition(projectId, storyId, 'in_progress');
     if (lineage && hasLineage(lineage)) {
       story.lineage = { ...story.lineage, ...lineage };
     }
+    return this.touchAndWrite(story);
+  }
+
+  /** Give an in_progress story a new run. For a story that a person names, never by default. */
+  resumeStory(projectId: string, storyId: string, runId: string): SpecStory {
+    const story = this.getStory(projectId, storyId);
+    if (!story) throw new Error(`Story not found: ${storyId}`);
+    if (story.status !== 'in_progress') {
+      throw new SpecTransitionError(`Only an in_progress story can be resumed; ${storyId} is ${story.status}.`);
+    }
+    if (story.lineage?.ownerPid !== undefined) throw new SpecTransitionError('Story already reserved. Use spec next --story.');
+    story.lineage = { ...story.lineage, runId };
     return this.touchAndWrite(story);
   }
 

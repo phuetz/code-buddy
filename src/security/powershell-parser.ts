@@ -8,25 +8,23 @@
  * warning; callers must treat warnings as a validation failure.
  */
 
+import { POWERSHELL_STARTUP } from '../utils/shell-startup.js';
 import { spawnSync } from 'node:child_process';
 
+import { literalWindowsList, programName } from './normalized-command-paths.js';
 import type { ParseResult, ParsedCommand } from './bash-parser.js';
 
 const POWERSHELL_COMMAND_ENV = '__CODEBUDDY_POWERSHELL_COMMAND__';
-const POWERSHELL_PARSE_TIMEOUT_MS = 1_000;
+const POWERSHELL_PARSE_TIMEOUT_MS = 4_000;
 const POWERSHELL_PARSE_MAX_BUFFER = 1024 * 1024;
 
 const POWERSHELL_PARSER_SCRIPT = Buffer.from(
+  // Windows PowerShell 5.1 writes module-loading progress to redirected stderr, which is refused below.
   String.raw`
+$ProgressPreference = 'SilentlyContinue'
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $commandText = $env:${POWERSHELL_COMMAND_ENV}
-
-if ([string]::IsNullOrWhiteSpace($commandText)) {
-  [PSCustomObject]@{ success = $false; commands = @(); hasRedirection = $false } |
-    ConvertTo-Json -Compress -Depth 5
-  exit 0
-}
 
 $tokens = $null
 $parseErrors = $null
@@ -36,34 +34,33 @@ $ast = [System.Management.Automation.Language.Parser]::ParseInput(
   [ref]$parseErrors
 )
 
-if ($parseErrors -and $parseErrors.Count -gt 0) {
-  [PSCustomObject]@{ success = $false; commands = @(); hasRedirection = $false } |
-    ConvertTo-Json -Compress -Depth 5
-  exit 0
-}
-
-$commandAsts = @($ast.FindAll({
+$allowed = @(
+  'ScriptBlockAst','NamedBlockAst','PipelineAst','CommandAst','StringConstantExpressionAst',
+  'CommandParameterAst','ConstantExpressionAst'
+)
+$hasUnresolvedCommand = $parseErrors.Count -gt 0 -or $null -ne $ast.Find({
   param($node)
-  $node -is [System.Management.Automation.Language.CommandAst]
-}, $true))
+  $node.GetType().Name -notin $allowed
+}, $true)
 $commands = @()
 $hasRedirection = $false
-$hasUnresolvedCommand = $false
-
-foreach ($commandAst in $commandAsts) {
-  if ($commandAst.Redirections.Count -gt 0) {
-    $hasRedirection = $true
-  }
-
+foreach ($commandAst in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+  if ($commandAst.Redirections.Count) { $hasRedirection = $true }
   $name = $commandAst.GetCommandName()
-  if ([string]::IsNullOrWhiteSpace($name)) {
-    $hasUnresolvedCommand = $true
-    continue
-  }
-
+  if ($commandAst.InvocationOperator -ne 'Unknown') { $hasUnresolvedCommand = $true }
+  if (!$name) { $hasUnresolvedCommand = $true; continue }
   $arguments = @()
   for ($index = 1; $index -lt $commandAst.CommandElements.Count; $index++) {
-    $arguments += $commandAst.CommandElements[$index].Extent.Text.Trim()
+    $element = $commandAst.CommandElements[$index]
+    if ($element -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+      $arguments += $element.Value
+    } else {
+      $arguments += $element.Extent.Text.Trim()
+      if (!(($element -is [System.Management.Automation.Language.CommandParameterAst] -and !$element.Argument) -or
+          ($element -is [System.Management.Automation.Language.ConstantExpressionAst] -and $element.Extent.Text -cmatch '^(0|-?[1-9][0-9]{0,8})$'))) {
+        $hasUnresolvedCommand = $true
+      }
+    }
   }
 
   $commands += [PSCustomObject]@{
@@ -74,7 +71,8 @@ foreach ($commandAst in $commandAsts) {
 }
 
 [PSCustomObject]@{
-  success = (-not $hasUnresolvedCommand) -and $commands.Count -gt 0
+  success = $commands.Count -gt 0
+  uncertain = $hasUnresolvedCommand
   commands = @($commands)
   hasRedirection = $hasRedirection
 } | ConvertTo-Json -Compress -Depth 5
@@ -115,17 +113,16 @@ export interface PowerShellParserOptions {
 
 interface NativePowerShellParseResult {
   success: boolean;
+  uncertain?: boolean;
   commands: Array<{ name: string; text: string; args: string[] }>;
   hasRedirection: boolean;
 }
 
+// Only validated ASTs are reusable. Bound both the count and the size of entries.
+const cache = new Map<string, ParseResult>();
+
 function failedParse(warning: string): ParseResult {
-  return {
-    commands: [],
-    usedTreeSitter: false,
-    warnings: [warning],
-    hasRedirection: false,
-  };
+  return { commands: [], usedTreeSitter: false, warnings: [warning], hasRedirection: false };
 }
 
 function defaultRunner(
@@ -137,37 +134,24 @@ function defaultRunner(
 }
 
 function parserEnvironment(command: string): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { [POWERSHELL_COMMAND_ENV]: command };
-  const allowed = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP']);
+  const env: NodeJS.ProcessEnv = { [POWERSHELL_COMMAND_ENV]: command, NoDefaultCurrentDirectoryInExePath: '1' };
+  const allowed = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'TMPDIR', 'POWERSHELL_TELEMETRY_OPTOUT']);
 
   for (const [key, value] of Object.entries(process.env)) {
     if (value !== undefined && allowed.has(key.toUpperCase())) {
-      env[key] = value;
+      env[key.toUpperCase()] = value;
     }
   }
 
   return env;
 }
 
-function normalizePowerShellCommandName(name: string): string {
-  const unquoted = name.trim().replace(/^(['"])(.*)\1$/, '$2');
-  const parts = unquoted.split(/[\\/]/).filter(Boolean);
-  return (parts.at(-1) ?? unquoted).replace(/\.exe$/i, '').toLowerCase();
-}
-
 function isNativePowerShellParseResult(value: unknown): value is NativePowerShellParseResult {
   if (!value || typeof value !== 'object') return false;
 
   const candidate = value as Record<string, unknown>;
-  if (
-    candidate.success !== true ||
-    !Array.isArray(candidate.commands) ||
-    candidate.commands.length === 0 ||
-    typeof candidate.hasRedirection !== 'boolean'
-  ) {
-    return false;
-  }
-
+  if (candidate.success !== true || (candidate.uncertain !== undefined && typeof candidate.uncertain !== 'boolean') ||
+      !Array.isArray(candidate.commands) || !candidate.commands.length || typeof candidate.hasRedirection !== 'boolean') return false;
   return candidate.commands.every((command) => {
     if (!command || typeof command !== 'object') return false;
     const detail = command as Record<string, unknown>;
@@ -185,12 +169,12 @@ function isNativePowerShellParseResult(value: unknown): value is NativePowerShel
 /**
  * Parse a PowerShell command with the native PowerShell AST.
  *
- * Fail-closed contract: every failure is represented by zero commands and at
- * least one warning. Consumers must refuse such a result.
+ * Keep known commands for denial checks even when the AST is incomplete.
+ * Never authorize or cache a result with warnings.
  */
 export function parsePowerShellCommand(
   input: string,
-  options: PowerShellParserOptions = {}
+  options: PowerShellParserOptions = {},
 ): ParseResult {
   if (typeof input !== 'string' || !input.trim()) {
     return failedParse('PowerShell parser received an empty command');
@@ -200,13 +184,19 @@ export function parsePowerShellCommand(
   const executables = options.executable ? [options.executable] : ['pwsh', 'powershell'];
 
   for (const executable of executables) {
+    const env = parserEnvironment(input);
+    const key = options.runner ? '' : JSON.stringify([
+      executable, /[/\\]/.test(executable) ? '' : `${env.PATH ?? ''}\0${env.PATHEXT ?? ''}`, input,
+    ]);
+    const hit = cache.get(key);
+    if (hit) return structuredClone(hit);
     let result: PowerShellParserSpawnResult;
     try {
       result = runner(
         executable,
-        ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', POWERSHELL_PARSER_SCRIPT],
+        [...POWERSHELL_STARTUP, '-EncodedCommand', POWERSHELL_PARSER_SCRIPT],
         {
-          env: parserEnvironment(input),
+          env,
           encoding: 'utf8',
           timeout: options.timeoutMs ?? POWERSHELL_PARSE_TIMEOUT_MS,
           maxBuffer: POWERSHELL_PARSE_MAX_BUFFER,
@@ -228,19 +218,11 @@ export function parsePowerShellCommand(
       return failedParse(`PowerShell parser unavailable (${result.error.code ?? 'spawn error'})`);
     }
 
-    if (result.signal !== null) {
-      return failedParse('PowerShell parser was terminated before completion');
-    }
-    if (result.status !== 0) {
-      return failedParse(`PowerShell parser exited with status ${result.status ?? 'unknown'}`);
-    }
-    if (String(result.stderr ?? '').trim()) {
-      return failedParse('PowerShell parser wrote to stderr');
-    }
+    if (result.signal !== null) return failedParse('PowerShell parser was terminated before completion');
+    if (result.status !== 0) return failedParse(`PowerShell parser exited with status ${result.status ?? 'unknown'}`);
+    if (String(result.stderr ?? '').trim()) return failedParse('PowerShell parser wrote to stderr');
 
-    const output = String(result.stdout ?? '')
-      .trim()
-      .replace(/^\uFEFF/, '');
+    const output = String(result.stdout ?? '').trim();
     let parsed: unknown;
     try {
       parsed = JSON.parse(output);
@@ -253,19 +235,21 @@ export function parsePowerShellCommand(
     }
 
     const commands: ParsedCommand[] = parsed.commands.map((command) => ({
-      command: normalizePowerShellCommandName(command.name),
+      command: programName(command.name),
       args: command.args,
       raw: command.text.trim(),
       connector: null,
       isSubshell: false,
     }));
 
-    return {
-      commands,
-      usedTreeSitter: false,
-      warnings: [],
-      hasRedirection: parsed.hasRedirection,
-    };
+    const uncertain = parsed.uncertain || !literalWindowsList(input, false, commands);
+    const warnings = uncertain ? ['PowerShell parser returned an incomplete AST result'] : [];
+    const ast = { commands, usedTreeSitter: false, warnings, hasRedirection: parsed.hasRedirection };
+    if (key && !warnings.length && input.length + output.length <= 16_384) {
+      if (cache.size >= 128) cache.delete(cache.keys().next().value!);
+      cache.set(key, structuredClone(ast));
+    }
+    return ast;
   }
 
   return failedParse('PowerShell parser unavailable (ENOENT)');

@@ -59,7 +59,7 @@ export function resetAdvancedInstances(): void {
 
 export class JSReplExecuteTool implements ITool {
   readonly name = 'js_repl';
-  readonly description = 'Execute JavaScript code in a persistent sandboxed REPL. Variables persist across calls. No filesystem or network access.';
+  readonly description = 'Execute JavaScript in a persistent REPL inside the Code Buddy process. Variables persist across calls. This is host code execution, not an isolation boundary: each call needs approval.';
 
   async execute(input: Record<string, unknown>): Promise<ToolResult> {
     const tool = await getJSReplTool();
@@ -92,7 +92,7 @@ export class JSReplExecuteTool implements ITool {
   }
 
   getMetadata(): IToolMetadata {
-    return { name: this.name, description: this.description, category: 'utility' as ToolCategoryType, keywords: ['javascript', 'js', 'repl', 'evaluate', 'execute', 'compute'], priority: 3, modifiesFiles: false, makesNetworkRequests: false };
+    return { name: this.name, description: this.description, category: 'utility' as ToolCategoryType, keywords: ['javascript', 'js', 'repl', 'evaluate', 'execute', 'compute'], priority: 3, requiresConfirmation: true, modifiesFiles: true, makesNetworkRequests: true };
   }
 
   isAvailable(): boolean { return true; }

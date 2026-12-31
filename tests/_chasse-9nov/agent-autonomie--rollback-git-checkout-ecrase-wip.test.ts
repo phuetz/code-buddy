@@ -131,7 +131,7 @@ describe('rollbackFiles — restaure le contenu d\'avant le run', () => {
     const contract = contractFor(paths);
     const applied = await applyDeclaredEdits(contract);
     expect(applied.map((r) => r.status)).toEqual(paths.map(() => 'applied'));
-    return runVerificationAndSelfCorrectionLoop(contract, { taskFile }, dispatchFor(), clientProposing(paths), 1);
+    return runVerificationAndSelfCorrectionLoop(contract, { taskFile, applyEdits: true }, dispatchFor(), clientProposing(paths), 1);
   }
 
   it('témoin : un fichier suivi propre retrouve son contenu commité', async () => {

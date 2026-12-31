@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as nodeFs from 'node:fs';
+import { finished } from 'node:stream/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,8 +26,22 @@ function deferred(): Deferred {
 
 const state = vi.hoisted(() => ({
   userData: '',
+  logStreams: [] as nodeFs.WriteStream[],
   configGate: null as null | { promise: Promise<void>; reached: () => void },
 }));
+
+// The logger imports 'fs'. Keep real writes and observe when the OS closes them.
+vi.mock('fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    createWriteStream: (...args: Parameters<typeof fs.createWriteStream>) => {
+      const stream = fs.createWriteStream(...args);
+      state.logStreams.push(stream);
+      return stream;
+    },
+  };
+});
 
 vi.mock('electron', () => {
   const app = {
@@ -218,6 +233,11 @@ afterEach(async () => {
       await new Promise<void>((done) => server.close(() => done()));
     }
   }
+  const streams = state.logStreams.splice(0);
+  const logger = await import('../src/main/utils/logger');
+  logger.closeLogFile();
+  await Promise.all(streams.map(stream => finished(stream)));
+  expect(streams.every(stream => stream.closed)).toBe(true);
   vi.restoreAllMocks();
   holds.clear();
   state.configGate = null;
@@ -266,6 +286,7 @@ describe('ServerBridge start/stop lifecycle — real core-loader, fake core serv
     expect(started.running).toBe(false);
     expect(stopped.running).toBe(false);
     expect(lifecycle.servers).toEqual([]);
+    expect(state.logStreams).toHaveLength(1);
     expect(lifecycle.events.some((event) => event.startsWith('startServer'))).toBe(false);
   });
 

@@ -1,3 +1,4 @@
+import { spawnTimed, stopTimedOutChild } from '../../utils/child-timeout.js';
 import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /**
  * Gemini CLI subprocess provider — wraps the official `gemini` binary.
@@ -28,10 +29,6 @@ import { checkAutomaticNetwork } from '../../providers/model-egress.js';
  * @module codebuddy/providers/provider-gemini-cli
  */
 
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
-import type { Readable } from 'node:stream';
-
-type GeminiCliChild = ChildProcessByStdio<null, Readable, Readable>;
 import * as readline from 'node:readline';
 import type { ChatCompletionChunk } from 'openai/resources/chat';
 import { logger } from '../../utils/logger.js';
@@ -67,9 +64,6 @@ const STDOUT_BYTES_CAP = 10 * 1024 * 1024;
 
 /** Default subprocess timeout (5 min). */
 const DEFAULT_TIMEOUT_MS = 5 * 60 * 1000;
-
-/** Grace period between SIGTERM and SIGKILL when killing a stuck child. */
-const KILL_GRACE_MS = 5_000;
 
 function abortErrorForSignal(signal: AbortSignal): Error {
   if (signal.reason instanceof Error) return signal.reason;
@@ -239,20 +233,29 @@ export class GeminiCliProvider implements Provider {
       this.approvalMode,
     ];
 
-    const child = spawn(this.binaryPath, args, {
+    const child = spawnTimed(this.binaryPath, args, {
       shell: false,
       env: { ...process.env, ...this.extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const exitPromise = waitForExit(child);
+    let release!: (code: number | null) => void;
+    const exitPromise = new Promise<number | null>(resolve => { release = resolve; });
+    let stopping: Promise<void> | undefined;
+    let closed = false;
+    child.once('close', code => { closed = true; release(code); });
+    const stop = (): void => {
+      if (stopping) return;
+      stopping = stopTimedOutChild(child);
+      release(null);
+    };
 
     let timedOut = false;
     let callerAborted = false;
     let terminalError: Error | null = null;
     const timeout = setTimeout(() => {
       timedOut = true;
-      logger.warn('[gemini-cli] stream timeout — sending SIGTERM');
-      killChild(child);
+      logger.warn('[gemini-cli] stream timeout');
+      stop();
       rl.close();
     }, opts?.timeoutMs ?? this.requestTimeoutMs);
     timeout.unref?.();
@@ -266,7 +269,7 @@ export class GeminiCliProvider implements Provider {
     const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
     const onAbort = (): void => {
       callerAborted = true;
-      killChild(child);
+      stop();
       rl.close();
     };
     opts?.signal?.addEventListener('abort', onAbort, { once: true });
@@ -278,7 +281,7 @@ export class GeminiCliProvider implements Provider {
       for await (const line of rl) {
         bytesSeen += Buffer.byteLength(line, 'utf-8');
         if (bytesSeen > STDOUT_BYTES_CAP) {
-          killChild(child);
+          stop();
           throw new Error(`gemini-cli: stream exceeded ${STDOUT_BYTES_CAP} bytes`);
         }
         if (!line.trim()) continue;
@@ -327,7 +330,7 @@ export class GeminiCliProvider implements Provider {
               : (event.error?.message ?? event.message ?? 'unknown stream error');
             logger.warn('[gemini-cli] stream warning', { msg });
             terminalError = new Error(`gemini-cli: API error — ${msg}`);
-            killChild(child);
+            stop();
             rl.close();
             break;
           }
@@ -351,10 +354,15 @@ export class GeminiCliProvider implements Provider {
       }
       // Keep cancellation wired through process exit, not only stdout EOF.
       exitCode = await exitPromise;
+    } catch (error) {
+      // readline may report a pipe error during cancellation.
+      if (!callerAborted && !timedOut && !terminalError) throw error;
     } finally {
       clearTimeout(timeout);
       opts?.signal?.removeEventListener('abort', onAbort);
       rl.close();
+      if (!closed) stop();
+      await stopping;
     }
 
     if (callerAborted && opts?.signal) throw abortErrorForSignal(opts.signal);
@@ -483,7 +491,7 @@ function spawnAndCollect(
   }
   checkAutomaticNetwork('gemini CLI');
   return new Promise<SpawnResult>((resolve, reject) => {
-    const child = spawn(binary, args, {
+    const child = spawnTimed(binary, args, {
       shell: false,
       env: { ...process.env, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -492,7 +500,6 @@ function spawnAndCollect(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
-    let killed = false;
     let settled = false;
 
     const cleanup = (): void => {
@@ -511,16 +518,19 @@ function spawnAndCollect(
       cleanup();
       resolve(result);
     };
+    const stopWithError = (error: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void stopTimedOutChild(child).then(() => reject(error));
+    };
     const onAbort = (): void => {
-      killed = true;
-      killChild(child);
-      rejectOnce(signal ? abortErrorForSignal(signal) : new Error('gemini-cli: request aborted'));
+      stopWithError(signal ? abortErrorForSignal(signal) : new Error('gemini-cli: request aborted'));
     };
 
     const timeout = setTimeout(() => {
-      killed = true;
-      logger.warn('[gemini-cli] timeout — sending SIGTERM');
-      killChild(child);
+      logger.warn('[gemini-cli] timeout');
+      stopWithError(new Error(`gemini-cli: timeout after ${timeoutMs}ms`));
     }, timeoutMs);
     timeout.unref?.();
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -529,8 +539,7 @@ function spawnAndCollect(
     child.stdout.on('data', (chunk: Buffer) => {
       stdoutBytes += chunk.length;
       if (stdoutBytes > STDOUT_BYTES_CAP) {
-        killed = true;
-        killChild(child);
+        stopWithError(new Error(`gemini-cli: stdout exceeded ${STDOUT_BYTES_CAP} bytes`));
         return;
       }
       stdoutChunks.push(chunk);
@@ -543,52 +552,11 @@ function spawnAndCollect(
 
     child.on('close', (code) => {
       if (settled) return;
-      if (killed) {
-        rejectOnce(
-          new Error(
-            stdoutBytes > STDOUT_BYTES_CAP
-              ? `gemini-cli: stdout exceeded ${STDOUT_BYTES_CAP} bytes`
-              : `gemini-cli: timeout after ${timeoutMs}ms`,
-          ),
-        );
-        return;
-      }
       resolveOnce({
         stdout: Buffer.concat(stdoutChunks).toString('utf-8'),
         stderr: Buffer.concat(stderrChunks).toString('utf-8'),
         exitCode: code,
       });
     });
-  });
-}
-
-function killChild(child: GeminiCliChild): void {
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    /* already dead */
-  }
-  const clearForceKill = (): void => clearTimeout(forceKill);
-  const forceKill = setTimeout(() => {
-    child.removeListener('close', clearForceKill);
-    try {
-      // `child.killed` only means a signal was sent; it does not prove the
-      // process exited. Escalate when no close event arrived during the grace.
-      if (child.exitCode === null) child.kill('SIGKILL');
-    } catch {
-      /* already dead */
-    }
-  }, KILL_GRACE_MS);
-  forceKill.unref?.();
-  child.once('close', clearForceKill);
-}
-
-function waitForExit(child: GeminiCliChild): Promise<number | null> {
-  return new Promise<number | null>((resolve) => {
-    if (child.exitCode !== null) {
-      resolve(child.exitCode);
-      return;
-    }
-    child.once('close', (code) => resolve(code));
   });
 }

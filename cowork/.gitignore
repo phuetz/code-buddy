@@ -101,6 +101,7 @@ DEV_LOG.md
 *.png
 !src/renderer/assets/*.png
 !public/*.png
+!resources/tray-iconTemplate*.png
 
 # demo recording scratch (assets live in docs/qa)
 /demo-video

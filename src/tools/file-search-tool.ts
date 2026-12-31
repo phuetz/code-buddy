@@ -1,7 +1,9 @@
+import { resolveProjectToolPath } from './project-tool-path.js';
+import { ToolPreview, cleanPreviewValue, maskKeyLines, previewPrefix } from './tool-preview.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
-import { checkSecretFileAccess } from '../security/secret-files.js';
+import { workspaceFileRefusal } from '../security/workspace-file-policy.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -9,7 +11,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Launch-folder default: session cwd if the registry passed one, else process.cwd(). */
 export function defaultFileSearchCwd(cwd?: string): string {
-  const given = typeof cwd === 'string' ? cwd.trim() : '';
+  const given = typeof cwd === 'string' && cwd.trim() ? cwd : '';
   return path.resolve(given || process.cwd());
 }
 
@@ -19,13 +21,15 @@ export function defaultFileSearchCwd(cwd?: string): string {
  */
 export async function resolveFileSearchRoot(raw: unknown, cwd?: string): Promise<string> {
   const base = defaultFileSearchCwd(cwd);
-  const given = typeof raw === 'string' ? raw.trim() : '';
-  const candidate = !given || given === '.'
-    ? base
-    : path.isAbsolute(given)
-      ? given
-      : path.resolve(base, given);
-  const resolved = path.resolve(candidate);
+  const given = typeof raw === 'string' && raw.trim() ? raw.trim() : '';
+  const resolved = resolveProjectToolPath(given || '.', cwd === undefined ? undefined : base);
+  const real = await fs.realpath(resolved);
+  const systemRoot = process.platform === 'win32'
+    ? /^[a-z]:\\windows(?:\\|$)/i.test(real)
+    : /^\/(?:private\/etc|etc|dev|proc|sys|run)(?:\/|$)/.test(real);
+  if (real === path.parse(real).root || systemRoot) {
+    throw new Error('Refusing unsafe search root');
+  }
   if (!(await fs.lstat(resolved)).isDirectory()) {
     throw new Error('root is not a directory');
   }
@@ -41,23 +45,31 @@ async function walk(
   root: string,
   regex: RegExp,
   max: number,
+  preview: ToolPreview,
   out: Array<{ file: string; line: number; excerpt: string }>,
 ): Promise<void> {
-  if (out.length >= max) return;
+  if (out.length > max) return;
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
-    if (out.length >= max) return;
+    if (out.length > max) return;
     if (entry.name === 'node_modules' || entry.name === '.git') continue;
     const full = path.join(dir, entry.name);
-    if (checkSecretFileAccess(full, 'read').secret) continue;
-    if (entry.isDirectory()) await walk(full, root, regex, max, out);
+    if (workspaceFileRefusal(full, 'read', root)) continue;
+    if (entry.isDirectory()) await walk(full, root, regex, max, preview, out);
     else if (entry.isFile()) {
       const buf = await fs.readFile(full);
       if (binary(buf)) continue;
       const lines = buf.toString('utf8').split(/\r?\n/);
-      for (let i = 0; i < lines.length && out.length < max; i++) {
-        const line = lines[i] ?? '';
+      const masked = maskKeyLines(lines);
+      for (let i = 0; i < lines.length && out.length <= max; i++) {
+        const line = masked[i]!;
+        regex.lastIndex = 0;
         if (regex.test(line)) {
-          out.push({ file: path.relative(root, full), line: i + 1, excerpt: line.slice(0, 240) });
+          const safe = line.length > 65536 ? '[Long line omitted; use view_file]' : cleanPreviewValue(line);
+          if (out.length < max) {
+            const location = `${path.relative(root, full)}:${i + 1}: `;
+            preview.add(location + previewPrefix(safe, 513));
+          }
+          out.push({ file: cleanPreviewValue(path.relative(root, full)), line: i + 1, excerpt: previewPrefix(safe, 240) });
         }
       }
     }
@@ -79,10 +91,18 @@ export class FileSearchTool {
       const pattern = String(input.pattern ?? '');
       if (!pattern) return { success: false, error: 'pattern is required' };
       const regex = new RegExp(pattern, typeof input.flags === 'string' ? input.flags : '');
-      const maxResults = Math.min(Math.max(Number(input.maxResults) || 50, 1), 500);
+      const maxResults = Math.min(Math.max(Math.floor(Number(input.maxResults)) || 50, 1), 500);
       const matches: Array<{ file: string; line: number; excerpt: string }> = [];
-      await walk(root, root, regex, maxResults, matches);
-      return { success: true, output: `Found ${matches.length} match(es)`, data: { root, pattern, matches } };
+      const preview = new ToolPreview();
+      await walk(root, root, regex, maxResults, preview, matches);
+      const limited = matches.length > maxResults;
+      if (limited) matches.pop();
+      const output = preview.render(
+        `Found ${matches.length} match(es)`,
+        'Narrow root or pattern, or use view_file at the listed line. The preview has its own cap independent of maxResults.',
+        limited,
+      );
+      return { success: true, output, data: { root: cleanPreviewValue(root), pattern: cleanPreviewValue(pattern), matches } };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }

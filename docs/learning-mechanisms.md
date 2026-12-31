@@ -14,6 +14,16 @@ Reviewed against source candidate `01fc0dbd3d2d17a079faeaa9635d677783177cb7` on 
 
 ## Inspect before applying
 
+The shell tool checks a limited grammar before execution. It examines recognizable commands throughout a list, including literal programs inside supported shell wrappers. A known prohibition stops the whole line even when another part needs review. The CLI independently requires human review for a lesson decision, even if a reviewer name is supplied.
+
+On POSIX shells the filter understands Git revisions such as `HEAD^` and `HEAD~1`, version ranges, backslash line continuations and quoted values passed to `env` when the program stays literal. A standalone `cd ~/project` changes the session directory. Leaving the workspace still requires approval. A compound command such as `cd src && ls` runs in a child shell.
+
+For cmd.exe and PowerShell, use simple program names or paths, literal arguments and ordinary command chains. The filter recognizes Windows executable extensions. Computed arguments, special cmd.exe separators or escapes, unusual redirects and known launchers or their aliases require review unless an existing rule already forbids them. PowerShell needs its native parser.
+
+When the filter cannot read the whole command, only the local interactive terminal can approve that exact text, once. A registered mobile bridge cannot answer for you. Session permissions and automatic approval do not replace this decision. Without a local reviewer the tool refuses the command. Preview, automated checks and skill templates refuse it too.
+
+A successful parse does not establish safety. The filter cannot predict runtime values, custom aliases, script contents or how a program interprets its arguments. Keep the operating system sandbox enabled and review the complete command and working directory. Approval leaves all other restrictions in force.
+
 ```bash
 buddy lessons candidate list
 buddy lessons list

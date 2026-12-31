@@ -74,6 +74,7 @@ import {
   classifyCoworkCanonicalAttachment,
   type CoworkCanonicalTurn,
 } from '../companion/cross-channel-continuity';
+import type { CompanionJournal } from '../companion/companion-shutdown';
 import {
   TurnJournal,
   type TurnJournalFence,
@@ -151,7 +152,7 @@ interface AgentRunner {
   cancel(sessionId: string): void;
   steer?(sessionId: string, prompt: string): boolean | Promise<boolean>;
   clearSdkSession?(sessionId: string): void;
-  flush?(): Promise<void>;
+  readonly companionJournal?: CompanionJournal;
 }
 
 /**
@@ -677,9 +678,9 @@ export class SessionManager {
     log('[SessionManager] API config changed — will apply on next query');
   }
 
-  /** Drain durable companion continuity before the Electron process exits. */
-  async flushCompanionContinuity(): Promise<void> {
-    await this.agentRunner.flush?.();
+  /** The companion thread shared with voice and Telegram; absent with the reduced runner. */
+  get companionJournal(): CompanionJournal | undefined {
+    return this.agentRunner.companionJournal;
   }
 
   /**
@@ -1834,6 +1835,7 @@ export class SessionManager {
 
         // Run the agent
         const runStartedAt = Date.now();
+        const previousLatency = session.intelligence?.lastLatency;
         const turnSession = options?.permissionModeOverride
           ? { ...session, permissionModeOverride: options.permissionModeOverride }
           : session;
@@ -1850,7 +1852,9 @@ export class SessionManager {
           ...defaultSessionIntelligence(),
           ...session.intelligence,
         }, {
-          ...session.intelligence?.lastLatency,
+          ...(turnSession.intelligence?.lastLatency !== previousLatency
+            ? turnSession.intelligence?.lastLatency
+            : undefined),
           totalMs: Date.now() - runStartedAt,
           measuredAt: Date.now(),
           configSetId: session.intelligence?.configSetId,

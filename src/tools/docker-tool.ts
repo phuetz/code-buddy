@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { previewLines } from './tool-preview.js';
 import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
 /**
  * Docker Tool
@@ -25,7 +27,7 @@ async function execDockerSafe(
     if (!(error instanceof EndpointRefusedError)) throw error;
     return { stdout: '', stderr: error.message, exitCode: 1 };
   }
-  const refusal = await trackedSecretShellRefusal(cwd);
+  const refusal = importedHostRefusal()?.error ?? await trackedSecretShellRefusal(cwd);
   if (refusal) return { stdout: '', stderr: refusal, exitCode: 1 };
   return new Promise((resolve) => {
     let stdout = '';
@@ -525,13 +527,13 @@ export class DockerTool {
     if (result.exitCode !== 0) {
       return {
         success: false,
-        error: result.stderr || `Failed to get logs for ${containerIdOrName}`,
+        error: previewLines(result.stderr).join('\n') || `Failed to get logs for ${containerIdOrName}`,
       };
     }
 
     return {
       success: true,
-      output: result.stdout || 'No logs available',
+      output: previewLines(result.stdout).join('\n') || 'No logs available',
     };
   }
 

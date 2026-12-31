@@ -313,7 +313,8 @@ export class WorkspaceIsolation extends EventEmitter {
         : directory;
     const scope = this.scopeFor(contains(rootForms(base)) ? base : directory, directory);
     // The plain CLI, in the directory it was started from: nothing to add.
-    if (!outer && !scope.replacesHost && isSamePath(directory, process.cwd())) return (run) => run();
+    if (!outer && !scope.replacesHost && isSamePath(directory, this.config.workspaceRoot)
+      && isSamePath(directory, process.cwd())) return (run) => run();
     return (run) => runInWorkspaceScope(scope, run);
   }
 
@@ -337,11 +338,37 @@ export class WorkspaceIsolation extends EventEmitter {
     return Array.from(list).some((allowed) => isPathInside(resolvedPath, allowed));
   }
 
+  // Without a session a caller may open the raw relative path from the
+  // process cwd. Validate both interpretations when the roots differ.
+  private unscopedProcessPath(filePath: string): string | undefined {
+    if (currentWorkspaceScope() || path.isAbsolute(filePath) || process.cwd() === this.config.workspaceRoot) return;
+    return path.resolve(filePath);
+  }
+
+  // Only the lexical check of a relative path can use a cwd alias. Keep
+  // checking both spellings for protected names and the real target for escapes.
+  private isProcessAlias(resolved: string): boolean {
+    const cwd = process.cwd();
+    if (!isPathInside(resolved, cwd)) return false;
+    try {
+      return realPathOf(cwd) === (this.canonicalWorkspaceRoot ?? this.config.workspaceRoot);
+    } catch {
+      return false;
+    }
+  }
+
   /** Session-wide file grants apply only inside the workspace, including realpaths. */
   isWorkspaceWrite(filePath: string): boolean {
+    const actual = this.unscopedProcessPath(filePath);
+    if (actual && !this.isWorkspaceWriteTarget(actual, true)) return false;
     const resolved = path.resolve(currentWorkspaceScope()?.cwd ?? this.config.workspaceRoot, filePath);
+    return this.isWorkspaceWriteTarget(resolved, false);
+  }
+
+  private isWorkspaceWriteTarget(resolved: string, fromProcess: boolean): boolean {
     const canonical = this.resolveViaExistingAncestor(resolved);
-    return this.isWithinWorkspace(resolved) && canonical !== null && this.isWithinWorkspace(canonical);
+    return (this.isWithinWorkspace(resolved) || (fromProcess && this.isProcessAlias(resolved)))
+      && canonical !== null && this.isWithinWorkspace(canonical);
   }
 
   /**
@@ -423,8 +450,23 @@ export class WorkspaceIsolation extends EventEmitter {
     }
 
     // Normalize and resolve the path
-    const resolved = path.resolve(filePath);
+    const resolved = path.resolve(
+      currentWorkspaceScope()?.cwd ?? this.config.workspaceRoot,
+      filePath,
+    );
 
+    const actual = this.unscopedProcessPath(filePath);
+    if (actual) {
+      const checked = this.validateResolvedPath(actual, actual, operation, access, true);
+      if (!checked.valid) return { ...checked, resolved };
+    }
+
+    return this.validateResolvedPath(filePath, resolved, operation, access, false);
+  }
+
+  private validateResolvedPath(
+    filePath: string, resolved: string, operation: string, access: SecretFileAccess, fromProcess: boolean,
+  ): PathValidationResult {
     // Check if path is explicitly blocked (secrets, credentials)
     if (this.config.enabled && this.isBlockedPath(resolved)) {
       this.logBlockedAccess(filePath, resolved, 'blocked_path', operation);
@@ -484,7 +526,7 @@ export class WorkspaceIsolation extends EventEmitter {
     }
 
     // Check if path is within workspace
-    const isInWorkspace = this.isWithinWorkspace(resolved);
+    const isInWorkspace = this.isWithinWorkspace(resolved) || (fromProcess && this.isProcessAlias(resolved));
 
     // Check if path is in system whitelist
     const isWhitelisted = this.isWhitelisted(resolved);

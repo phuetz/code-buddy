@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../security/imported-skill-host.js';
 import { withGitSafety } from '../../../utils/git-safety.js';
 /**
  * Evolution engine (Phase D): the mutation→evaluate→record loop. One cycle:
@@ -620,6 +621,7 @@ export function agentMutator(opts: { timeoutMs?: number; model?: string } = {}):
     const chosenModel = model ?? opts.model;
     if (chosenModel) args.push('--model', chosenModel);
     await new Promise<void>((resolve) => {
+      assertHostLaunch();
       const child = spawn(process.execPath, args, {
         cwd: worktreeDir,
         env: { ...env, CODEBUDDY_AUTO_CONFIRM: 'true' },

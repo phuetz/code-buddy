@@ -415,6 +415,7 @@ export class TextToSpeechManager extends EventEmitter {
       // Piper reads from stdin and outputs to file
       const piper = spawn(piperBin, piperArgs);
 
+      piper.stdin?.on?.('error', reject);
       piper.stdin?.write(text);
       piper.stdin?.end();
 

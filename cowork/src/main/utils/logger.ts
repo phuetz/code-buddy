@@ -47,6 +47,8 @@ function formatCtxPrefix(): string {
 // Log file configuration
 let logFilePath: string | null = null;
 let logStream: fs.WriteStream | null = null;
+/** Survives closeLogFile(), for the last line of a process that is leaving. */
+let lastLogFilePath: string | null = null;
 const MAX_LOG_SIZE = 10 * 1024 * 1024; // 10MB
 const MAX_LOG_FILES = 5; // Keep last 5 log files
 let logFileSequence = 0;
@@ -127,6 +129,7 @@ function initLogFile(): void {
       .split('Z')[0];
     logFileSequence += 1;
     logFilePath = path.join(logsDir, `app-${timestamp}-${logFileSequence}.log`);
+    lastLogFilePath = logFilePath;
 
     // Create write stream
     logStream = fs.createWriteStream(logFilePath, { flags: 'a' });
@@ -353,6 +356,11 @@ function serializeLogArg(arg: unknown): string {
   }
 }
 
+function formatLogLine(level: string, args: unknown[]): string {
+  const message = args.map((arg) => serializeLogArg(arg)).join(' ');
+  return `[${getTimestamp()}] [${level}] ${formatCtxPrefix()}${message}\n`;
+}
+
 /**
  * Write to log file
  */
@@ -367,11 +375,7 @@ function writeToFile(level: string, ...args: unknown[]): void {
 
   if (logStream) {
     try {
-      const timestamp = getTimestamp();
-      const ctxPrefix = formatCtxPrefix();
-      const message = args.map((arg) => serializeLogArg(arg)).join(' ');
-
-      logStream.write(`[${timestamp}] [${level}] ${ctxPrefix}${message}\n`);
+      logStream.write(formatLogLine(level, args));
 
       // Check if rotation is needed every LOG_ROTATION_CHECK_INTERVAL entries
       logWriteCounter += 1;
@@ -407,6 +411,17 @@ export function logWarn(...args: unknown[]): void {
 export function logError(...args: unknown[]): void {
   safeConsoleError(`[${getTimestamp()}]`, ...args);
   writeToFile('ERROR', ...args);
+}
+
+/** For a process about to leave: the line is on disk when this returns, even after closeLogFile(). */
+export function logErrorSync(...args: unknown[]): void {
+  safeConsoleError(`[${getTimestamp()}]`, ...args);
+  try {
+    if (!lastLogFilePath) initLogFile();
+    if (lastLogFilePath) fs.appendFileSync(lastLogFilePath, formatLogLine('ERROR', args));
+  } catch (error) {
+    safeConsoleError('[Logger] Failed to write the last line:', error);
+  }
 }
 
 // ── Context-aware logging — reads sessionId/traceId from AsyncLocalStorage ──

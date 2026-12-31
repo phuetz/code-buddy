@@ -2308,7 +2308,9 @@ export async function registerAIMessageHandler(manager: import('../../channels/i
       // Snapshot BEFORE appending the current user turn. The current message is
       // supplied separately to the agent and must not appear twice in its prompt.
       const sharedConversationHistory = continuesVoiceConversation
-        ? conversationBridge.history()
+        ? conversationBridge.snapshot()
+          .filter(event => !(event.origin === 'channel' && event.externalId === message.id))
+          .map(({ role, content }) => ({ role, content }))
         : [];
       if (continuesVoiceConversation) {
         const claim = await conversationBridge.claimChannelTurnDurably({

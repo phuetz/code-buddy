@@ -24,7 +24,7 @@ const enginesMinimum = () =>
   parseVersion((JSON.parse(read('package.json')).engines.node as string).replace(/^>=/, ''));
 
 describe('distribution manifests', () => {
-  it.each(['builder', 'development'])('can run preinstall before npm ci in the Docker %s stage', stage => {
+  it.each(['builder', 'development'])('can run both install hooks with the Docker %s stage inputs', stage => {
     const root = fileURLToPath(new URL('../../', import.meta.url));
     const docker = read('Dockerfile');
     const section = docker.split(new RegExp(`^FROM .* AS ${stage}\\s*$`, 'm'))[1]?.split(/^FROM /m)[0];
@@ -41,12 +41,14 @@ describe('distribution manifests', () => {
         }
       }
       const manifest = JSON.parse(readFileSync(join(workspace, 'package.json'), 'utf8')) as {
-        scripts: { preinstall: string };
+        scripts: { preinstall: string; postinstall: string };
       };
-      const [interpreter, ...args] = manifest.scripts.preinstall.split(/\s+/);
-      expect(interpreter).toBe('node');
-      const result = spawnSync(process.execPath, args, { cwd: workspace, encoding: 'utf8' });
-      expect(result.status, result.stderr).toBe(0);
+      for (const hook of [manifest.scripts.preinstall, manifest.scripts.postinstall]) {
+        const [interpreter, ...args] = hook.split(/\s+/);
+        expect(interpreter).toBe('node');
+        const result = spawnSync(process.execPath, args, { cwd: workspace, encoding: 'utf8' });
+        expect(result.status, result.stderr).toBe(0);
+      }
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
@@ -161,6 +163,7 @@ describe('distribution manifests', () => {
       'package.json',
       'package-lock.json',
       'check-node-version.cjs',
+      'fix-pty-helper.cjs',
       'tsconfig.json',
       'README.md',
       'LICENSE',

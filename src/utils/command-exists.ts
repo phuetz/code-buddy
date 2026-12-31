@@ -39,6 +39,19 @@ export function isExecutableFile(candidate: string): boolean {
   }
 }
 
+// A supplied environment is authoritative, even on a simulated platform.
+export function executableSearch(env: NodeJS.ProcessEnv, platform = process.platform) {
+  if (platform !== 'win32') return { searchPath: env.PATH ?? '', extensions: '' };
+  const mixedCase = (name: string) => {
+    const key = Object.keys(env).find(candidate => candidate.toUpperCase() === name && env[candidate] !== undefined);
+    return key === undefined ? undefined : env[key];
+  };
+  return {
+    searchPath: env.PATH ?? mixedCase('PATH') ?? '',
+    extensions: (env.PATHEXT ?? mixedCase('PATHEXT')) || '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC',
+  };
+}
+
 /**
  * Enumerate the paths the host would consider for an executable token.
  * Keeping this shared avoids subtly different PATH/PATHEXT handling between
@@ -50,13 +63,14 @@ export function executableCandidates(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): string[] {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
   if (token.includes('/') || (platform === 'win32' && token.includes('\\'))) {
-    return [path.resolve(cwd, token)];
+    return [paths.resolve(cwd, token)];
   }
 
-  const searchPath = env.PATH ?? process.env.PATH ?? '';
+  const { searchPath, extensions: pathExt } = executableSearch(env, platform);
   const configuredExtensions = platform === 'win32'
-    ? (env.PATHEXT ?? process.env.PATHEXT ?? '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    ? pathExt.split(';').filter(Boolean)
     : [''];
   const tokenAlreadyHasExtension = platform === 'win32' && configuredExtensions.some(
     (extension) => token.toLowerCase().endsWith(extension.toLowerCase()),
@@ -64,9 +78,9 @@ export function executableCandidates(
   const extensions = tokenAlreadyHasExtension ? [''] : configuredExtensions;
 
   return searchPath
-    .split(path.delimiter)
+    .split(paths.delimiter)
     .filter(Boolean)
-    .flatMap((directory) => extensions.map((extension) => path.join(directory, `${token}${extension}`)));
+    .flatMap((directory) => extensions.map((extension) => paths.join(directory, `${token}${extension}`)));
 }
 
 /** Resolve an executable synchronously for call sites whose public API is synchronous. */

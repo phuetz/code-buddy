@@ -1,3 +1,4 @@
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { initializeWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -36,7 +37,7 @@ describe('ZIP flattened destinations', () => {
       expect(fs.readFileSync(path.join(outputDir, 'report.txt'), 'utf8')).toBe('old');
       expect(fs.existsSync(path.join(outputDir, 'nested'))).toBe(false);
     });
-    it.skipIf(process.platform === 'win32')(`refuses a flattened destination symlink, selection=${selected}`, async () => {
+    it.skipIf(!canCreateSymlink())(`refuses a flattened destination symlink, selection=${selected}`, async () => {
       const zip = new AdmZip(); zip.addFile('nested/report.txt', Buffer.from('new')); zip.writeZip('input.zip');
       const outputDir = path.join(dir, 'flat'); fs.mkdirSync(outputDir);
       fs.writeFileSync('outside.txt', 'old'); fs.symlinkSync(path.join(dir, 'outside.txt'), path.join(outputDir, 'report.txt'));
@@ -44,4 +45,16 @@ describe('ZIP flattened destinations', () => {
       expect(result.success).toBe(false); expect(fs.readFileSync('outside.txt', 'utf8')).toBe('old');
     });
   }
+});
+
+it('filters the names returned after extraction without renaming files', async () => {
+  const zip = new AdmZip();
+  const file = 'token=fixture-marker.txt';
+  zip.addFile(file, Buffer.from('ordinary'));
+  zip.writeZip('input.zip');
+  const outputDir = path.join(dir, 'flat');
+  const result = await new ArchiveTool().extract('input.zip', { outputDir });
+  expect(result.success, result.error).toBe(true);
+  expect(fs.existsSync(path.join(outputDir, file))).toBe(true);
+  expect(JSON.stringify(result)).not.toContain('fixture-marker');
 });

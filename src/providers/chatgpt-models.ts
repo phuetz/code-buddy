@@ -1,6 +1,6 @@
 import { guardedModelFetch } from './model-egress.js';
 import { isLocalOnly } from './address-key.js';
-import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from './model-discovery.js';
+import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from './catalogue-reader.js';
 /**
  * ChatGPT/Codex OAuth model discovery and routing policy.
  *

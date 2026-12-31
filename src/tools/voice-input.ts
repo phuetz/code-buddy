@@ -134,11 +134,10 @@ export async function transcribeWithWhisperAPI(
   apiKey: string,
   language?: string
 ): Promise<string> {
-  const FormData = (await import('form-data')).default;
   const form = new FormData();
 
   const buffer = await UnifiedVfsRouter.Instance.readFileBuffer(audioPath);
-  form.append('file', buffer, { filename: path.basename(audioPath) });
+  form.append('file', new Blob([new Uint8Array(buffer)]), path.basename(audioPath));
   form.append('model', 'whisper-1');
   if (language) {
     form.append('language', language);
@@ -148,9 +147,8 @@ export async function transcribeWithWhisperAPI(
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
-      ...form.getHeaders(),
     },
-    body: form as unknown as BodyInit,
+    body: form,
   });
 
   if (!response.ok) {

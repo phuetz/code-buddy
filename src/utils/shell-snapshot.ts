@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { safeGitCommand } from './git-safety.js';
 /**
  * Shell Environment Snapshots
@@ -112,6 +113,7 @@ const SECRET_PATTERNS = [
 
 function execSafe(command: string, timeoutMs: number = 3000): string | undefined {
   try {
+    assertHostLaunch();
     return execSync(command, {
       encoding: 'utf-8',
       timeout: timeoutMs,

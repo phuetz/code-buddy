@@ -8,6 +8,7 @@
  * @module desktop/codebuddy-engine-adapter
  */
 
+import { SkillRegistryShutdownError } from '../skills/registry-errors.js';
 import { logger } from '../utils/logger.js';
 import { createHash } from 'node:crypto';
 import { maybeContinueGoalAfterTurn } from '../goals/goal-loop.js';
@@ -192,6 +193,8 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
     const abortController = new AbortController();
     this.abortControllers.set(sessionId, abortController);
     let abortAgent: (() => void) | undefined;
+    let finishLearning: (() => Promise<void>) | undefined;
+    let learningStatus: 'closed' | 'failed' | 'cancelled' = 'failed';
 
     try {
       // Lazy-import CodeBuddyAgent to avoid loading heavy modules at startup
@@ -394,6 +397,22 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       ]);
       if (abortController.signal.aborted) {
         return { content: fullContent, tokenCount: totalTokens, toolCallCount };
+      }
+      if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true' && config.workingDirectory && !config.relationshipSafety) {
+        try {
+          const { canUseProjectLearning } = await import('../utils/headless-project-state.js');
+          if (await canUseProjectLearning(config.workingDirectory) && !abortController.signal.aborted) {
+            const { RunStore } = await import('../observability/run-store.js');
+            const journal = RunStore.getInstance();
+            const id = journal.startRun('desktop turn', { channel: 'cowork', cwd: config.workingDirectory });
+            agent.setRunId(id);
+            finishLearning = async () => {
+              if (this.abortControllers.get(sessionId) === abortController) agent.setRunId(undefined);
+              await journal.finalizeRun(id, abortController.signal.aborted ? 'cancelled' : learningStatus);
+            };
+          }
+        } catch { logger.debug('Desktop learning unavailable'); }
+        if (abortController.signal.aborted) return { content: fullContent, tokenCount: totalTokens, toolCallCount };
       }
       const permissionManager = getPermissionModeManager();
       const operatingModeManager = getOperatingModeManager();
@@ -635,6 +654,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       }
 
       this.rememberHostTranscript(sessionId, messages, fullContent);
+      learningStatus = turn.interrupted ? 'cancelled' : 'closed';
 
       return {
         content: fullContent,
@@ -669,6 +689,9 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
         toolCallCount,
       };
     } finally {
+      if (finishLearning) {
+        try { await finishLearning(); } catch { logger.debug('Desktop learning finalization failed'); }
+      }
       if (abortAgent) abortController.signal.removeEventListener('abort', abortAgent);
       if (this.abortControllers.get(sessionId) === abortController) {
         this.abortControllers.delete(sessionId);
@@ -889,6 +912,7 @@ export class CodeBuddyEngineAdapter implements EngineAdapter {
       await registry.reloadAll();
       logger.info('[CodeBuddyEngineAdapter] skills registry reloaded');
     } catch (err) {
+      if (err instanceof SkillRegistryShutdownError) return;
       logger.warn('[CodeBuddyEngineAdapter] reloadSkills failed', { err });
     }
   }

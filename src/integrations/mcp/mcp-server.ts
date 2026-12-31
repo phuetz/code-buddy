@@ -1,3 +1,5 @@
+import { integrationCommand, integrationSearch } from '../host-command.js';
+import { assertHostLaunch, importedToolRefusal } from '../../security/imported-skill-host.js';
 import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * MCP (Model Context Protocol) Server for code-buddy
@@ -290,6 +292,8 @@ export class McpServer {
     }
 
     try {
+      const refusal = importedToolRefusal(params.name);
+      if (refusal) throw new Error(refusal.error);
       const result = await tool.handler(params.arguments || {});
       return {
         content: [
@@ -327,6 +331,7 @@ export class McpServer {
       throw new Error(`Resource not found: ${params.uri}`);
     }
 
+    if (params.uri === 'codebuddy://git') assertHostLaunch();
     const content = await resource.handler();
     return {
       contents: [
@@ -542,21 +547,8 @@ Provide only the completed code, no explanations.`;
         required: ['pattern'],
       },
       async (args) => {
-        const { exec } = await import('child_process');
-        const { promisify } = await import('util');
-        const execAsync = promisify(exec);
-
         const searchPath = (args.path as string) || this.options.workdir || '.';
-        const includeFlag = args.filePattern ? `--include="${args.filePattern}"` : '';
-
-        try {
-          const { stdout } = await execAsync(
-            `grep -r -n ${includeFlag} "${args.pattern}" "${searchPath}" 2>/dev/null | head -100`
-          );
-          return stdout.trim().split('\n').filter(Boolean);
-        } catch {
-          return [];
-        }
+        return integrationSearch(args.pattern as string, searchPath, false, args.filePattern as string);
       }
     );
 
@@ -571,14 +563,10 @@ Provide only the completed code, no explanations.`;
         },
       },
       async (args) => {
-        const { exec } = await import('child_process');
-        const { promisify } = await import('util');
-        const execAsync = promisify(exec);
-
         const cwd = (args.path as string) || this.options.workdir || process.cwd();
 
-        const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
-        const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
+        const { stdout: status } = await integrationCommand(safeGitCommand('git status --porcelain'), { cwd });
+        const { stdout: branch } = await integrationCommand(safeGitCommand('git branch --show-current'), { cwd });
 
         return {
           branch: branch.trim(),
@@ -604,11 +592,7 @@ Provide only the completed code, no explanations.`;
         required: ['command'],
       },
       async (args) => {
-        const { exec } = await import('child_process');
-        const { promisify } = await import('util');
-        const execAsync = promisify(exec);
-
-        const { stdout, stderr } = await execAsync(args.command as string, {
+        const { stdout, stderr } = await integrationCommand(args.command as string, {
           cwd: (args.cwd as string) || this.options.workdir || process.cwd(),
           timeout: (args.timeout as number) || 30000,
         });
@@ -648,15 +632,12 @@ Provide only the completed code, no explanations.`;
       'codebuddy://git',
       'Git Repository Information',
       async () => {
-        const { exec } = await import('child_process');
-        const { promisify } = await import('util');
-        const execAsync = promisify(exec);
         const cwd = this.options.workdir || process.cwd();
 
         try {
-          const { stdout: branch } = await execAsync(safeGitCommand('git branch --show-current'), { cwd });
-          const { stdout: status } = await execAsync(safeGitCommand('git status --porcelain'), { cwd });
-          const { stdout: log } = await execAsync(safeGitCommand('git log -5 --oneline'), { cwd });
+          const { stdout: branch } = await integrationCommand(safeGitCommand('git branch --show-current'), { cwd });
+          const { stdout: status } = await integrationCommand(safeGitCommand('git status --porcelain'), { cwd });
+          const { stdout: log } = await integrationCommand(safeGitCommand('git log -5 --oneline'), { cwd });
 
           return JSON.stringify({
             branch: branch.trim(),

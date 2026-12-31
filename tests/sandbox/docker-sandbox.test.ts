@@ -4,6 +4,8 @@
  * Tests WITHOUT actually running Docker - all child_process calls are mocked.
  */
 
+import fs, { mkdirSync } from 'node:fs';
+import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'events';
 import * as path from 'path';
 
@@ -22,6 +24,7 @@ vi.mock('child_process', () => ({
   spawnSync: mockSpawnSync,
 }));
 
+import { projectMetadataReadOnlyPaths } from '../../src/sandbox/os-sandbox.js';
 import { DockerSandbox } from '../../src/sandbox/docker-sandbox.js';
 
 /**
@@ -119,6 +122,16 @@ describe('DockerSandbox', () => {
       expect(mockSpawn).not.toHaveBeenCalled();
       expect(sandbox.getActive()).toEqual([]);
     });
+    it('keeps the selected shell and one literal command in the container', async () => {
+      const proc = createMockProcess();
+      mockSpawn.mockReturnValue(proc);
+      const sandbox = new DockerSandbox({ shell: { executable: 'bash', argsPrefix: ['-c'], shell: 'bash' } });
+      const promise = sandbox.execute('echo two words');
+      proc.emit('close', 0);
+      await promise;
+      expect(mockSpawn.mock.calls[0]![1].slice(-3)).toEqual(['bash', '-c', 'echo two words']);
+    });
+
     it('should build correct docker command args', async () => {
       const proc = createMockProcess();
       mockSpawn.mockReturnValue(proc);
@@ -205,6 +218,44 @@ describe('DockerSandbox', () => {
       expect(args).toContain(`${path.resolve('/home/user/project')}:/workspace:ro`);
       expect(args).toContain('-w');
       expect(args).toContain('/workspace');
+    });
+
+    it('masks private files inside the read-only workspace', async () => {
+      const root = makeTmpDir('docker-files-');
+      vi.stubEnv('CODEBUDDY_HOME', path.dirname(root));
+      try {
+        mkdirSync(path.join(root, 'sub'));
+        const names = ['mcp-tokens.json', '.git-credentials', 'id_ed25519'];
+        for (const name of [...names, '.env', 'settings.json']) fs.writeFileSync(path.join(root, 'sub', name), 'fixture');
+        const proc = createMockProcess();
+        mockSpawn.mockReturnValue(proc);
+        const promise = new DockerSandbox({ workspaceMount: root }).execute('true');
+        proc.emit('close', 0);
+        await promise;
+        const args = mockSpawn.mock.calls[0][1] as string[];
+        for (const name of names) expect(args).toContain(`type=bind,source=/dev/null,target=/workspace/sub/${name},readonly`);
+        expect(args.join(' ')).not.toMatch(/sub\/(?:\.env|settings.json)/);
+      } finally { vi.unstubAllEnvs(); removeTmpDir(root); }
+    });
+
+    it('hides the configured profile including credentials behind an empty read-only mount', async () => {
+      const root = makeTmpDir('docker-profile-');
+      const profile = path.join(root, 'nested', 'profile');
+      mkdirSync(path.join(profile, 'child'), { recursive: true });
+      vi.stubEnv('CODEBUDDY_HOME', profile);
+      try {
+        const proc = createMockProcess();
+        mockSpawn.mockReturnValue(proc);
+        const sandbox = new DockerSandbox({ workspaceMount: root, workspaceReadOnly: ['nested/profile', 'nested/profile/child'] });
+        const promise = sandbox.execute('true');
+        proc.emit('close', 0);
+        await promise;
+        const args = mockSpawn.mock.calls[0][1] as string[];
+        expect(args).toContain(`${root}:/workspace:ro`);
+        expect(args).not.toContain(`${profile}:/workspace/nested/profile:ro`);
+        expect(args.join(' ')).not.toContain(':/workspace/nested/profile/child:ro');
+        expect(args).toContain('/workspace/nested/profile:ro,nosuid,nodev,noexec');
+      } finally { vi.unstubAllEnvs(); removeTmpDir(root); }
     });
 
     it('should expose explicitly declared dependency mounts as read-only', async () => {
@@ -628,4 +679,45 @@ describe('DockerSandbox', () => {
       await Promise.allSettled([p1, p2]);
     });
   });
+});
+
+it('compares the native spelling of a short workspace with the expanded profile in both sandboxes', async () => {
+  const root = makeTmpDir('docker-alias-');
+  const short = path.join(root, 'WORKSP~1');
+  const long = path.join(root, 'workspace with spaces');
+  const profile = path.join(long, 'profile');
+  const alias = path.join(short, 'PROFIL~1', 'child');
+  mkdirSync(path.join(profile, 'child'), { recursive: true });
+  mkdirSync(alias, { recursive: true });
+  const native = fs.realpathSync.native;
+  const resolve = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target =>
+    native(String(target) === short ? long : String(target) === alias ? path.join(profile, 'child') : target));
+  try {
+    vi.stubEnv('CODEBUDDY_HOME', profile);
+    expect.soft(projectMetadataReadOnlyPaths(short)).toContain(path.join(short, 'profile'));
+    const proc = createMockProcess();
+    mockSpawn.mockClear().mockReturnValue(proc);
+    const sandbox = new DockerSandbox({ workspaceMount: short, workspaceReadOnly: ['PROFIL~1/child'] });
+    const promise = sandbox.execute('true');
+    proc.emit('close', 0);
+    await promise;
+    expect.soft(mockSpawn.mock.calls[0][1]).toContain('/workspace/profile:ro,nosuid,nodev,noexec');
+    expect(mockSpawn.mock.calls[0][1].join(' ')).not.toContain(':/workspace/PROFIL~1/child:ro');
+  } finally { resolve.mockRestore(); vi.unstubAllEnvs(); removeTmpDir(root); }
+});
+
+// Windows cannot create a single segment containing ':' or '\'. The workspace itself
+// is an unsafe profile on both systems, including alternate spellings of that root.
+const unsafeProfiles = process.platform === 'win32' ? ['', '.', 'child/..'] : ['', 'bad:name', 'bad\\name'];
+it.each(unsafeProfiles)('rejects an unsafe Docker profile before spawning: %s', async name => {
+  const root = makeTmpDir('docker-invalid-');
+  try {
+    if (name && process.platform !== 'win32') mkdirSync(path.join(root, name));
+    const profile = name && process.platform === 'win32' ? root + path.sep + name : path.join(root, name);
+    vi.stubEnv('CODEBUDDY_HOME', profile);
+    mockSpawn.mockClear().mockImplementation(() => { throw new Error('unexpected Docker spawn'); });
+    const sandbox = new DockerSandbox({ workspaceMount: root });
+    await expect(sandbox.execute('true')).rejects.toThrow(name && process.platform !== 'win32' ? /invalid Docker profile path/i : /Docker workspace/i);
+    expect(mockSpawn).not.toHaveBeenCalled();
+  } finally { mockSpawn.mockReset(); vi.unstubAllEnvs(); removeTmpDir(root); }
 });

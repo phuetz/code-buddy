@@ -1100,6 +1100,8 @@
     }
   },
   "messageCard": {
+    "steerDelivered": "指令已发送",
+    "steerQueued": "指令已加入队列",
     "interrupted": "回复已停止。上方为已接收的内容。",
     "request": "请求",
     "queued": "排队中",
@@ -2126,6 +2128,10 @@
     "settingsHint": "创建、编辑和删除可复用的提示。使用 Cmd/Ctrl+Shift+S 打开选取器。"
   },
   "bookmarks": {
+    "writeFailed": "无法更新书签。",
+    "userMessage": "用户消息",
+    "assistantMessage": "助手消息",
+    "systemMessage": "系统消息",
     "title": "书签",
     "add": "收藏此消息",
     "remove": "移除书签",
@@ -4644,6 +4650,13 @@
     }
   },
   "voiceOverlay": {
+    "sendError": "消息发送失败。",
+    "transcriptionError": "转录失败",
+    "createError": "创建任务失败",
+    "cancelError": "取消任务失败",
+    "unsupported": "无法使用麦克风。",
+    "bridgeUnavailable": "语音服务不可用。",
+    "missionUnavailable": "语音任务服务不可用。",
     "button": "语音对话"
   },
   "titlebar": {

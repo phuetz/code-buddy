@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * LSP Client — Real JSON-RPC over stdio
  *
@@ -329,6 +330,7 @@ export class LSPClient {
 
     let child: ChildProcess | undefined;
     try {
+      assertHostLaunch();
       child = spawn(config.command, config.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         cwd: process.cwd(),

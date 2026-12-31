@@ -43,7 +43,19 @@ export class PolicyResolver {
    */
   resolve(toolName: string, context?: Partial<PolicyContext>): PolicyDecision {
     const fullContext = this.buildContext(toolName, context);
+    const decision = this.resolveRules(toolName, fullContext);
+    if (decision.action !== 'allow' || fullContext.sessionOverrides?.has(toolName)
+      || fullContext.globalOverrides?.has(toolName)) {
+      return decision;
+    }
+    // Read the rules again with `**` in confirm rules covering every depth.
+    // Priority and level apply as usual, and it only turns an allow into a
+    // question.
+    const asked = this.resolveRules(toolName, fullContext, true);
+    return asked.action === 'confirm' ? asked : decision;
+  }
 
+  private resolveRules(toolName: string, fullContext: PolicyContext, asking = false): PolicyDecision {
     // 1. Check session overrides (highest priority)
     if (fullContext.sessionOverrides?.has(toolName)) {
       return this.createDecision(
@@ -66,7 +78,7 @@ export class PolicyResolver {
     const globalToolRule = this.config.globalRules.find(
       r => r.group === toolName as unknown as ToolGroup
     );
-    if (globalToolRule && this.evaluateConditions(globalToolRule.conditions, fullContext)) {
+    if (globalToolRule && this.evaluateConditions(globalToolRule.conditions, fullContext, globalToolRule.action, asking)) {
       return this.createDecision(
         globalToolRule.action,
         globalToolRule.reason || 'Global rule',
@@ -79,7 +91,7 @@ export class PolicyResolver {
     if (fullContext.provider) {
       const providerRules = this.config.providerRules[fullContext.provider];
       if (providerRules) {
-        const decision = this.resolveFromRules(providerRules, fullContext, 'provider');
+        const decision = this.resolveFromRules(providerRules, fullContext, 'provider', asking);
         if (decision) return decision;
       }
     }
@@ -88,7 +100,7 @@ export class PolicyResolver {
     if (fullContext.agentId) {
       const agentRules = this.config.agentRules[fullContext.agentId];
       if (agentRules) {
-        const decision = this.resolveFromRules(agentRules, fullContext, 'agent');
+        const decision = this.resolveFromRules(agentRules, fullContext, 'agent', asking);
         if (decision) return decision;
       }
     }
@@ -97,13 +109,14 @@ export class PolicyResolver {
     const globalGroupDecision = this.resolveFromRules(
       this.config.globalRules,
       fullContext,
-      'global'
+      'global',
+      asking
     );
     if (globalGroupDecision) return globalGroupDecision;
 
     // 6. Check profile rules
     const profileRules = getProfileRules(this.config.activeProfile);
-    const profileDecision = this.resolveFromRules(profileRules, fullContext, 'profile');
+    const profileDecision = this.resolveFromRules(profileRules, fullContext, 'profile', asking);
     if (profileDecision) return profileDecision;
 
     // 7. Fall back to default action
@@ -120,7 +133,8 @@ export class PolicyResolver {
   private resolveFromRules(
     rules: PolicyRule[],
     context: PolicyContext,
-    source: PolicySource
+    source: PolicySource,
+    asking: boolean
   ): PolicyDecision | null {
     // Sort rules by priority (highest first)
     const sortedRules = [...rules].sort(
@@ -130,7 +144,7 @@ export class PolicyResolver {
     // Find best matching rule
     for (const rule of sortedRules) {
       if (this.ruleMatches(rule, context)) {
-        if (this.evaluateConditions(rule.conditions, context)) {
+        if (this.evaluateConditions(rule.conditions, context, rule.action, asking)) {
           return this.createDecision(
             rule.action,
             rule.reason || `Matched rule for ${rule.group}`,
@@ -163,7 +177,9 @@ export class PolicyResolver {
    */
   private evaluateConditions(
     conditions: PolicyCondition[] | undefined,
-    context: PolicyContext
+    context: PolicyContext,
+    action: PolicyRule['action'] = 'allow',
+    asking = false
   ): boolean {
     if (!conditions || conditions.length === 0) {
       return true;
@@ -171,7 +187,12 @@ export class PolicyResolver {
 
     // All conditions must match (AND logic)
     for (const condition of conditions) {
-      const result = this.evaluateCondition(condition, context);
+      // The wide reading of `**` is used only where matching more restricts more.
+      // A confirm rule is matched widely only in the second reading, so that it
+      // never takes the place of a refusal.
+      const restricts = action === 'allow' ? Boolean(condition.negate)
+        : (action === 'deny' || asking) && !condition.negate;
+      const result = this.evaluateCondition(condition, context, restricts);
       if (condition.negate ? result : !result) {
         return false;
       }
@@ -185,7 +206,8 @@ export class PolicyResolver {
    */
   private evaluateCondition(
     condition: PolicyCondition,
-    context: PolicyContext
+    context: PolicyContext,
+    restricts: boolean
   ): boolean {
     const args = context.args || {};
 
@@ -194,7 +216,9 @@ export class PolicyResolver {
         // Check if path argument matches pattern
         const pathArg = args.path || args.file || args.target;
         if (typeof pathArg !== 'string') return false;
-        return this.matchGlob(pathArg, condition.value);
+        // Where it restricts, `**` also has its usual reading: any depth, none included.
+        return this.matchGlob(pathArg, condition.value)
+          || (restricts && this.matchAnyDepth(pathArg, condition.value));
       }
 
       case 'command': {
@@ -243,6 +267,17 @@ export class PolicyResolver {
 
     const regex = new RegExp(`^${regexPattern}$`);
     return regex.test(path);
+  }
+
+  private matchAnyDepth(path: string, pattern: string): boolean {
+    const source = pattern.split(/(\*\*\/|\*\*|\*|\?)/).map((part) => {
+      if (part === '**/') return '(?:[^/]*/)*';
+      if (part === '**') return '.*';
+      if (part === '*') return '[^/]*';
+      if (part === '?') return '.';
+      return part.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }).join('');
+    return new RegExp(`^${source}$`).test(path);
   }
 
   /**

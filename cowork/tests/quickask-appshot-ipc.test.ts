@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { registerQuickAskAppshot } from '../src/main/quickask-appshot-ipc';
+import { activeSessionIdFromMainWindow, registerQuickAskAppshot } from '../src/main/quickask-appshot-ipc';
 import { setMainWindow } from '../src/main/window-management';
 
 class FakeWebContents {
@@ -171,6 +171,53 @@ describe('QuickAsk and Appshot IPC handlers real invocation', () => {
     setMainWindow(null);
   });
 
+  it('does not treat an unreadable session as an unattached capture', async () => {
+    const win = {
+      isDestroyed: () => false,
+      webContents: { executeJavaScript: async () => { throw new Error('unavailable'); } },
+    };
+    await expect(activeSessionIdFromMainWindow(win as never)).rejects.toThrow('unavailable');
+  });
+
+  it('cancels a request still waiting for the active session', async () => {
+    let finish!: (id: string) => void;
+    const session = new Promise<string>((resolve) => { finish = resolve; });
+    const { handlers, handles, cleanup } = stubRuntime({ getActiveSessionId: () => session });
+    try {
+      const capture = handlers.get('appshot.capture')!({});
+      await handlers.get('appshot.cancel')!({});
+      finish('one');
+      await expect(capture).resolves.toMatchObject({ ok: false });
+      expect(handles.staging.getPending()).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('does not confirm a newer capture from an old preview', async () => {
+    const { handlers, handles, cleanup } = stubRuntime({});
+    try {
+      await handlers.get('appshot.capture')!({});
+      const latest = handles.staging.getPending();
+      expect(await handlers.get('appshot.confirm')!({}, 'stale.png')).toMatchObject({ ok: false });
+      expect(handles.staging.getPending()).toBe(latest);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('refuses to attach a preview after the active session changes', async () => {
+    let active = 'one';
+    const { handlers, handles, cleanup } = stubRuntime({ getActiveSessionId: async () => active });
+    try {
+      await handlers.get('appshot.capture')!({});
+      active = 'two';
+      expect(await handlers.get('appshot.confirm')!({}, handles.staging.getPending()?.filePath)).toMatchObject({ ok: false });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('quickask.hide hides the floating window', async () => {
     const { handlers, handles, cleanup } = stubRuntime({});
     await handles.quickAsk.show();
@@ -281,13 +328,13 @@ describe('QuickAsk and Appshot IPC handlers real invocation', () => {
     expect(win.shown).toBe(true);
 
     // Cycle 1 - Step 2: confirm without active session returns error without consuming capture
-    const confirmNoSession = (await confirmHandler({})) as { ok: boolean; error?: string };
+    const confirmNoSession = (await confirmHandler({}, handles.staging.getPending()?.filePath)) as { ok: boolean; error?: string };
     expect(confirmNoSession).toEqual({ ok: false, error: 'no_active_session' });
     expect(handles.staging.getPending()).not.toBeNull();
 
     // Cycle 1 - Step 3: confirm with active session succeeds, consumes capture, resets preview, hides window
     activeSession = 'sess-valid';
-    const confirmOk = (await confirmHandler({})) as { ok: boolean; filePath: string };
+    const confirmOk = (await confirmHandler({}, handles.staging.getPending()?.filePath)) as { ok: boolean; filePath: string };
     expect(confirmOk.ok).toBe(true);
     expect(handles.staging.getPending()).toBeNull();
 
@@ -309,7 +356,7 @@ describe('QuickAsk and Appshot IPC handlers real invocation', () => {
 
     // Verifying that immediate second confirm throws/fails because capture is consumed
     await expect(async () => {
-      await confirmHandler({});
+      await confirmHandler({}, handles.staging.getPending()?.filePath);
     }).rejects.toThrow(/confirmation required/i);
 
     // Cycle 2 (Second use / Réouverture):
@@ -325,7 +372,7 @@ describe('QuickAsk and Appshot IPC handlers real invocation', () => {
     // Or a second capture can be taken and confirmed without error
     await captureHandler({});
     expect(handles.staging.getPending()).not.toBeNull();
-    const confirm2 = (await confirmHandler({})) as { ok: boolean; filePath: string };
+    const confirm2 = (await confirmHandler({}, handles.staging.getPending()?.filePath)) as { ok: boolean; filePath: string };
     expect(confirm2.ok).toBe(true);
 
     cleanup();

@@ -1,3 +1,4 @@
+import { previewLines } from './tool-preview.js';
 import { UnifiedVfsRouter } from '../services/vfs/unified-vfs-router.js';
 import * as path from "path";
 import { execFile } from "child_process";
@@ -127,7 +128,7 @@ export class CommentWatcher extends EventEmitter {
 
     try {
       const content = await this.vfs.readFile(filePath, "utf-8");
-      const lines = content.split("\n");
+      const lines = previewLines(content);
 
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -167,7 +168,7 @@ export class CommentWatcher extends EventEmitter {
     const pattern = patterns.join("|");
 
     const rgArgs = [
-      "-n", "--no-heading", "--color=never", "--ignore-case",
+      "--files-with-matches", "--null", "--ignore-case",
       ...this.config.ignoreDirs.flatMap((d) => ["--glob", `!${d}/**`]),
       ...this.config.fileExtensions.flatMap((e) => ["--glob", `*${e}`]),
       // Explicit path: without it ripgrep reads the inherited stdin pipe, which
@@ -178,32 +179,11 @@ export class CommentWatcher extends EventEmitter {
     try {
       const stdout = await runRipgrep(rgArgs, this.projectRoot);
 
-      const lines = stdout.trim().split("\n").filter(Boolean);
-
-      for (const line of lines) {
-        // Format: file:line:content
-        const match = line.match(/^([^:]+):(\d+):(.+)$/);
-        if (!match) continue;
-
-        const [, file, lineNum, content] = match;
-        if (file === undefined || lineNum === undefined || content === undefined) continue;
-
-        // Match against triggers to get full details
-        for (const trigger of this.config.triggers) {
-          const triggerMatch = content.match(trigger.regex);
-          if (triggerMatch) {
-            this.detectedComments.push({
-              file: path.resolve(this.projectRoot, file),
-              line: parseInt(lineNum),
-              column: content.indexOf(triggerMatch[0]),
-              trigger: trigger.pattern,
-              content: (triggerMatch[1] ?? "").trim(),
-              fullLine: content.trim(),
-              priority: trigger.priority,
-            });
-            break;
-          }
-        }
+      // Let the same reader handle the fast path and the fallback. A
+      // matching line alone cannot tell us whether it belongs to a key.
+      for (const file of stdout.split('\0').filter(Boolean)) {
+        const comments = await this.scanFile(path.resolve(this.projectRoot, file));
+        this.detectedComments.push(...comments);
       }
     } catch (_error) {
       // Fallback to manual scan

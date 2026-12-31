@@ -1,3 +1,4 @@
+import { hostCommandRefusalSync } from '../../src/security/host-command-sync.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,7 +9,6 @@ import { trackedSecretShellRefusal } from '../../src/security/tracked-secret-she
 import { getWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { ExecuteCodeTool } from '../../src/tools/registry/execute-code-tools.js';
 import { GitTool } from '../../src/tools/git-tool.js';
-import { InteractiveBashTool } from '../../src/tools/interactive-bash.js';
 
 let repo: string;
 let file: string;
@@ -36,6 +36,7 @@ it('uses the actual index in an unborn repo and the active session when the requ
   vi.stubEnv('CODEBUDDY_ALLOW_SECRET_FILE_READ', 'true');
   const guard = await getWorkspaceIsolation().withWorkspaceRootAsync(repo, () => trackedSecretShellRefusal(process.cwd()));
   expect(guard).toContain('TRACKED_SECRET:');
+  expect(hostCommandRefusalSync(repo)).toContain('TRACKED_SECRET:');
 });
 
 it('keeps the old HEAD name protected after a staged rename, with hard and symbolic aliases present', async () => {
@@ -57,6 +58,7 @@ it('keeps the old HEAD name protected after a staged rename, with hard and symbo
 it('refuses a corrupt index without forwarding Git diagnostics', async () => {
   fs.writeFileSync(path.join(repo, '.git', 'index'), 'invalid fixture index');
   expect(await trackedSecretShellRefusal(repo)).toMatch(/^GIT_INVENTORY_UNVERIFIED:/);
+  expect(hostCommandRefusalSync(repo)).toMatch(/^GIT_INVENTORY_UNVERIFIED:/);
 });
 
 it('admits a tracked template and refreshes the decision after a new name is staged', async () => {
@@ -66,12 +68,6 @@ it('admits a tracked template and refreshes the decision after a new name is sta
   git('add', '--', 'credentials.json');
   const result = await new ExecuteCodeTool({ rootDir: repo }).execute({ code: 'echo public', language: 'shell' });
   expect(result).toMatchObject({ success: false, error: expect.stringContaining('TRACKED_SECRET:') });
-  const pty = new InteractiveBashTool();
-  try {
-    expect(await pty.executeWithToolResult('echo public', { cwd: repo })).toMatchObject({
-      success: false, error: expect.stringContaining('TRACKED_SECRET:'),
-    });
-  } finally { pty.dispose(); }
 });
 
 it('returns the admission error through MCP without creating the public marker', async () => {

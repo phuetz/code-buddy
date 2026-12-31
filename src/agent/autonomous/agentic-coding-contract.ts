@@ -1,5 +1,8 @@
 import path from 'node:path';
 import { z } from 'zod';
+import { isSafeScopePath, normalizeScopePath } from './agentic-coding-paths.js';
+
+export { normalizeScopePath };
 
 const trimmedString = z.string().trim().min(1);
 
@@ -13,22 +16,6 @@ const approvalDecisionSchema = z.enum(['approved', 'rejected']);
 const workflowNodeIdSchema = trimmedString
   .max(80)
   .regex(/^[A-Za-z0-9._:-]+$/, 'node ids may only contain letters, numbers, dots, underscores, colons, and dashes');
-
-function normalizeScopePath(value: string): string {
-  return value.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
-}
-
-function isSafeScopePath(value: string): boolean {
-  if (!value || value === '.' || value === '*' || value === '**' || value === '**/*') {
-    return false;
-  }
-
-  if (value.includes('\0') || path.isAbsolute(value) || /^[A-Za-z]:/.test(value)) {
-    return false;
-  }
-
-  return value !== '..' && !value.startsWith('../') && !value.includes('/../');
-}
 
 const allowedPathSchema = trimmedString
   .transform(normalizeScopePath)
@@ -298,7 +285,12 @@ export function assessAgenticCodingExecutionGate(
   }
 
   const highRiskScope = contract.allowedPaths.find((scope) =>
-    HIGH_RISK_SCOPES.some((prefix) => scope === prefix.slice(0, -1) || scope.startsWith(prefix))
+    HIGH_RISK_SCOPES.some((prefix) => {
+      // Some file systems ignore case: SRC/Security is the same folder there.
+      const normalized = normalizeScopePath(scope).replace(/\/\.\.\.$/, '').toLowerCase();
+      const boundary = prefix.replace(/\/$/, '');
+      return normalized === boundary || normalized.startsWith(prefix) || boundary.startsWith(`${normalized}/`);
+    })
   );
 
   if (highRiskScope) {

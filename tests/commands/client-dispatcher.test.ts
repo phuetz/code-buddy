@@ -61,6 +61,33 @@ describe('ClientCommandDispatcher slash fallback', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['/exit', '/quit'])('unmounts Ink before finalizing %s', async input => {
+    const exitApp = vi.fn();
+    vi.stubEnv('CODEBUDDY_LEARNING_FINALIZE', 'true');
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      await ClientCommandDispatcher.dispatch(input, { ...createContext(), exitApp });
+      expect(exit).not.toHaveBeenCalled();
+      expect(exitApp).toHaveBeenCalledOnce();
+    } finally { exit.mockRestore(); vi.unstubAllEnvs(); }
+  });
+
+  it('leaves ordinary prompts that begin with a shell command for the agent loop', async () => {
+    const context = createContext();
+
+    const handled = await ClientCommandDispatcher.dispatch('find all failing tests', context);
+
+    expect(handled).toBe(false);
+    expect(context.agent.executeBashCommand).not.toHaveBeenCalled();
+  });
+
+  it('retains the explicit shell prefix', async () => {
+    const context = createContext();
+    vi.mocked(context.agent.executeBashCommand).mockResolvedValue({ success: true, output: 'ok' });
+    expect(await ClientCommandDispatcher.dispatch('!pwd', context)).toBe(true);
+    expect(context.agent.executeBashCommand).toHaveBeenCalledWith('pwd');
+  });
+
   it('turns an unknown slash command into a visible non-blocking assistant message', async () => {
     const context = createContext();
 

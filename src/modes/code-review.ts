@@ -471,7 +471,8 @@ export class CodeReviewEngine extends EventEmitter {
           if (files.length >= this.config.maxFiles) break;
 
           const fullPath = path.join(dir, entry.name);
-          const relativePath = path.relative(this.projectRoot, fullPath);
+          // Match the slash-separated glob and Git paths on every host.
+          const relativePath = path.relative(this.projectRoot, fullPath).split(path.sep).join('/');
 
           if (entry.isDirectory()) {
             if (!this.isExcluded(relativePath)) {

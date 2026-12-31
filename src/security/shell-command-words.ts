@@ -55,12 +55,12 @@ interface RuntimeSpec {
   optArg: readonly string[];
 }
 const RUNTIMES: ReadonlyArray<readonly [RegExp, RuntimeSpec]> = [
-  [/^(?:python|pypy)[\d.]*$/, { own: /\.pyw?$/i, code: /^-[A-Za-z]*c$/, safe: /^(?:-[A-Za-z]*m|--version|-V+|-h|--help|-\?)$/, optArg: ['-W', '-X', '-Q'] }],
-  [/^(?:node|nodejs)$/, { own: /\.(?:[cm]?js)$/i, code: /^(?:-e|--eval|-p|--print|-pe|-i|--interactive)$/, safe: /^(?:--version|-v|-h|--help|-c|--check)$/, optArg: ['-r', '--require', '--loader', '--import', '--experimental-loader', '--env-file'] }],
+  [/^(?:python|pypy)[\d.]*$/, { own: /\.pyw?$/i, code: /^(?:-[A-Za-z]*c$|-[bBdEiIOPqRsSuvx]*c)/, safe: /^(?:-[A-Za-z]*m|--version|-V+|-h|--help|-\?)$/, optArg: ['-W', '-X', '-Q'] }],
+  [/^(?:node|nodejs)$/, { own: /\.(?:[cm]?js)$/i, code: /^(?:(?:-e|--eval|-p|--print|-pe|-i|--interactive)$|--(?:eval|print)=)/, safe: /^(?:--version|-v|-h|--help|-c|--check)$/, optArg: ['-r', '--require', '--loader', '--import', '--experimental-loader', '--env-file'] }],
   [/^perl[\d.]*$/, { own: /\.p[lm]$/i, code: /^-[A-Za-z]*[eE]/, safe: /^(?:-v|-V|-h|--version|-c)$/, optArg: ['-I'] }],
-  [/^ruby[\d.]*$/, { own: /\.rb$/i, code: /^(?:-[A-Za-z]*e|--eval)$/, safe: /^(?:-v|--version|-h|--help|-c)$/, optArg: ['-r', '-I'] }],
-  [/^php[\d.]*$/, { own: /\.php$/i, code: /^-[rRBEF]$/, safe: /^(?:-v|--version|-h|--help|-l|-m|-i)$/, optArg: ['-d', '-c'] }],
-  [/^(?:lua|luajit)[\d.]*$/, { own: /\.lua$/i, code: /^-e$/, safe: /^(?:-v|--version)$/, optArg: ['-l'] }],
+  [/^ruby[\d.]*$/, { own: /\.rb$/i, code: /^(?:(?:-[A-Za-z]*e|--eval)$|-[acdhlnpsvwy0-9]*e)/, safe: /^(?:-v|--version|-h|--help|-c)$/, optArg: ['-r', '-I'] }],
+  [/^php[\d.]*$/, { own: /\.php$/i, code: /^-[rRBEF]/, safe: /^(?:-v|--version|-h|--help|-l|-m|-i)$/, optArg: ['-d', '-c'] }],
+  [/^(?:lua|luajit)[\d.]*$/, { own: /\.lua$/i, code: /^-e/, safe: /^(?:-v|--version)$/, optArg: ['-l'] }],
   [/^crontab$/, { code: /^-$/, safe: /^(?:-[lrh]|--help)$/, optArg: ['-u'] }],
   [/^(?:tclsh|wish|expect|Rscript|julia|groovy|at|batch)[\d.]*$/, { code: /^(?:-c|-e|-E|--eval|--command)$/, safe: /^(?:-v|--version|-h|--help)$/, optArg: [] }],
 ];
@@ -258,6 +258,7 @@ interface CommandWordResult {
 interface CmdState {
   wrapper: WrapperState | null;
   code: 'eval' | 'trap' | null;
+  evalWords: { at: number; words: string[] } | null;
   codeNext: boolean;
   triggers: ReadonlySet<string> | null;
   trigger: boolean;
@@ -358,7 +359,7 @@ class ShellCommandParser {
     let expectCommand = !argsOnly;
     let redirectTarget = false;
     const st: CmdState = {
-      wrapper: null, code: null, codeNext: false, triggers: null, trigger: false, base: '', exempt: false,
+      wrapper: null, code: null, evalWords: null, codeNext: false, triggers: null, trigger: false, base: '', exempt: false,
       runtime: null, prev: '', coproc: false, uncertain: 0,
     };
     let dbracket = false;
@@ -369,7 +370,7 @@ class ShellCommandParser {
     const cases: CaseFrame[] = [];
     const reset = (): void => {
       this.endCommand(st);
-      st.wrapper = null; st.code = null; st.codeNext = false; st.triggers = null; st.trigger = false;
+      st.wrapper = null; st.code = null; st.evalWords = null; st.codeNext = false; st.triggers = null; st.trigger = false;
       st.base = ''; st.exempt = false; st.runtime = null; st.prev = ''; st.coproc = false; st.uncertain = 0; redirectTarget = false;
     };
     const arm = (r: CommandWordResult): void => {
@@ -560,10 +561,22 @@ class ShellCommandParser {
         if (st.code) {
           const kind = st.code;
           st.code = null;
-          if (!(kind === 'trap' && raw.startsWith('-'))) this.analyzeCodeWord(raw, start);
-          else st.code = kind;
+          // Both builtins receive options after shell quote removal.
+          const word = staticWordValue(raw, true).value;
+          if (st.prev !== '--' && word === '--') { st.code = kind; st.prev = '--'; }
+          else if (!(kind === 'trap' && st.prev !== '--' && /^-[lp]+$/.test(word ?? ''))) {
+            this.analyzeCodeWord(raw, start);
+            if (kind === 'eval') {
+              st.evalWords = { at: start, words: [word ?? raw] };
+              // After `--` this word is also checked as a plain argument.
+              if (st.prev === '--') this.checkArgument(raw, start, st);
+            }
+          } else st.code = kind;
           continue;
         }
+        // `eval` joins its arguments: they are also read together, at the end of
+        // the command. Each word is still checked like any argument below.
+        st.evalWords?.words.push(staticWordValue(raw, true).value ?? raw);
         if (st.base === 'alias') {
           const eq = raw.indexOf('=');
           if (eq > 0) this.analyzeCodeWord(raw.slice(eq + 1), start);
@@ -713,6 +726,18 @@ class ShellCommandParser {
 
   /** Fin d'une commande simple : un interpréteur de langage qui n'a reçu ni option sûre ni argument lit son code sur stdin. */
   private endCommand(st: CmdState): void {
+    if (st.evalWords && st.evalWords.words.length > 1) {
+      const { at, words } = st.evalWords;
+      const inner = new ShellCommandParser(words.join(' '), this.lineOf(at), this.runtimes, this.vars);
+      try {
+        inner.run();
+      } catch {
+        this.flag('non-literal-command-word', at, words.join(' '));
+      }
+      const seen = new Set(this.findings.map((finding) => JSON.stringify(finding)));
+      this.findings.push(...inner.findings.filter((finding) => !seen.has(JSON.stringify(finding))));
+    }
+    if (st.evalWords) st.evalWords = null;
     if (st.runtime && !st.runtime.decided) {
       this.flag('interpreter-command-word', st.runtime.at, `${st.runtime.word} (code lu sur stdin)`);
       st.runtime.decided = true;

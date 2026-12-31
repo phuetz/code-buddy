@@ -52,6 +52,11 @@ describe('shell-command-words : découpage en commandes simples', () => {
     }
   });
 
+  it.each(["'--'", '"--"', '\\--'])('lit la fin des options de trap (%s)', (end) => {
+    expect(kinds("trap " + end + " '$action note' EXIT")).toContain('non-literal-command-word');
+    expect(kinds("trap " + end + " 'echo done' EXIT")).toEqual([]);
+  });
+
   it('ne juge pas les arguments : seul le mot de commande compte', () => {
     for (const body of [
       'echo "$HOME"', 'ls -la "$dir"', 'grep -r "x" .', 'cd "$(dirname "$0")"', 'cp "$a" "$b"', 'rm -rf "${TMPDIR:?}/x"',

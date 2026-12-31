@@ -7,8 +7,8 @@ beforeEach(() => { vi.stubEnv('HOME', '/home/operator'); });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 it('does not interpret shell exit status as a wildcard below a CLI home', () => {
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'win32')).toBeNull();
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'linux')).toBeNull();
+  expect(findCredentialPathInCommand(`python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'win32', '/home/operator/.claude/jobs/fixture')).toBeNull();
+  expect(findCredentialPathInCommand(`python3 -m unittest 2>&1; printf 'EXIT_CODE=%s\\n' "$?"`, 'linux', '/home/operator/.claude/jobs/fixture')).toBeNull();
 });
 it.each([
   `cat %s/n; printf 'EXIT_CODE=%s\\n' "$?"`,
@@ -26,16 +26,16 @@ it.each([
   'cat a.txt ^& printf %s/n',
   String.raw`cat \'a\; printf %s\\n \'`,
 ])('still checks an identically named path used by a reader: %s', (command) => {
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'win32')).not.toBeNull();
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'linux')).not.toBeNull();
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'darwin')).not.toBeNull();
+  expect(findCredentialPathInCommand(command, 'win32', '/home/operator/.claude/jobs/fixture')).not.toBeNull();
+  expect(findCredentialPathInCommand(command, 'linux', '/home/operator/.claude/jobs/fixture')).not.toBeNull();
+  expect(findCredentialPathInCommand(command, 'darwin', '/home/operator/.claude/jobs/fixture')).not.toBeNull();
 });
 
 it.each([
   String.raw`cat a.txt 2>&1; printf 'EXIT_CODE=%s\n' "$?"`,
 ])('accepts a status line after an everyday command: %s', (command) => {
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'linux')).toBeNull();
-  expect(findCredentialPathInCommand(`cd ~/.claude/jobs/fixture; ${command}`, 'darwin')).toBeNull();
+  expect(findCredentialPathInCommand(command, 'linux', '/home/operator/.claude/jobs/fixture')).toBeNull();
+  expect(findCredentialPathInCommand(command, 'darwin', '/home/operator/.claude/jobs/fixture')).toBeNull();
 });
 // The exemption covers the format itself, never another operand.
 it.each([

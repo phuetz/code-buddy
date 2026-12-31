@@ -3,8 +3,6 @@ import {
   DANGEROUS_BASH_PATTERNS,
   DANGEROUS_CODE_PATTERNS,
   getPatternsFor,
-  getPatternsBySeverity,
-  getPatternsByCategory,
   matchDangerousPattern,
   matchAllDangerousPatterns,
   isDangerousCommand,
@@ -69,17 +67,36 @@ describe('Dangerous Patterns Registry', () => {
       }
     });
 
+    it('recognizes parent components at the filesystem root', () => {
+      const rule = DANGEROUS_BASH_PATTERNS.find(p => p.name === 'rm-rf-root')!;
+      for (const base of ['/', '/home/', '/./', '/home/../']) {
+        const operand = [base, '..', '/', '*'].join('');
+        for (const target of [operand, '"' + operand + '"']) {
+          expect(rule.pattern.test(['rm', '-r', target].join(' '))).toBe(true);
+        }
+      }
+      const named = ['/var', 'tmp', '..', '..', '*'].join('/');
+      expect(matchDangerousPattern(['rm', '-r', named].join(' '), 'bash')?.name).toBe(rule.name);
+    });
+
     it('should NOT flag legitimate recursive deletes of relative/project paths (no false positive)', () => {
       const legit = [
         'rm -rf ./build',
         'rm -rf node_modules',
         'rm -rf dist',
+        'rm -r /home/../project/build',
+        'rm -r ~/..notes',
+        'rm -r /home/..*',
+        'rm -r /var/tmp/../build',
+        'rm -r ../build',
+        'rm -r /home/..cache',
         'rm -rf ../sibling/tmp',
         'rm -f file.txt',
         'rm file.txt',
       ];
       const rmRoot = DANGEROUS_BASH_PATTERNS.find(p => p.name === 'rm-rf-root')!;
       for (const cmd of legit) {
+        expect(matchAllDangerousPatterns(cmd, 'bash').map(p => p.name)).not.toContain(rmRoot.name);
         expect(rmRoot.pattern.test(cmd), `expected "${cmd}" NOT flagged by rm-rf-root`).toBe(false);
       }
     });
@@ -160,29 +177,19 @@ describe('Dangerous Patterns Registry', () => {
     });
   });
 
-  describe('getPatternsBySeverity', () => {
-    it('should filter by minimum severity', () => {
-      const critical = getPatternsBySeverity('critical');
-      expect(critical.every(p => p.severity === 'critical')).toBe(true);
-
-      const high = getPatternsBySeverity('high');
-      expect(high.every(p => p.severity === 'high' || p.severity === 'critical')).toBe(true);
-    });
-  });
-
-  describe('getPatternsByCategory', () => {
-    it('should filter by category', () => {
-      const fsDestroy = getPatternsByCategory('filesystem_destruction');
-      expect(fsDestroy.length).toBeGreaterThan(0);
-      expect(fsDestroy.every(p => p.category === 'filesystem_destruction')).toBe(true);
-    });
-  });
-
   describe('matchDangerousPattern', () => {
     it('should find first matching pattern', () => {
       const match = matchDangerousPattern('rm -rf /', 'bash');
       expect(match).toBeDefined();
       expect(match!.severity).toBe('critical');
+    });
+
+    it('keeps the destruction of a file system in its own category', () => {
+      const destruction = getPatternsFor('bash').filter(p => p.category === 'filesystem_destruction');
+      for (const command of ['rm -rf /', 'mkfs.ext4 /dev/sda1', 'dd if=/dev/zero of=/dev/sda']) {
+        expect(destruction.some(p => p.pattern.test(command)), command).toBe(true);
+      }
+      expect(matchDangerousPattern('rm -rf /', 'bash')!.category).toBe('filesystem_destruction');
     });
 
     it('should return null for safe commands', () => {

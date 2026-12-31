@@ -1,5 +1,5 @@
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { checkAutomaticNetwork } from '../providers/model-egress.js';
-import { spawn } from 'child_process';
 import fs from 'fs/promises';
 import path from 'path';
 import type { ResearchScriptJobArtifact } from './research-script-job-artifact.js';
@@ -288,7 +288,7 @@ function spawnAndCapture(
 }> {
   if (executable === 'daytona') checkAutomaticNetwork('remote research jobs');
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, {
+    const child = spawnTimed(executable, args, {
       cwd: options.cwd,
       env: options.env,
       shell: false,
@@ -297,9 +297,10 @@ function spawnAndCapture(
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       timedOut = true;
-      child.kill('SIGTERM');
+      await stopTimedOutChild(child);
+      resolve({ exitCode: null, stdout, stderr, timedOut, signal: null });
     }, options.timeoutMs);
 
     child.stdout.setEncoding('utf8');
@@ -311,10 +312,12 @@ function spawnAndCapture(
       stderr += chunk;
     });
     child.on('error', (error) => {
+      if (timedOut) return;
       clearTimeout(timer);
       reject(error);
     });
     child.on('close', (exitCode, signal) => {
+      if (timedOut) return;
       clearTimeout(timer);
       resolve({
         exitCode,

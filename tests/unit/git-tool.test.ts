@@ -16,18 +16,24 @@
 
 import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 import { spawn, ChildProcess } from 'child_process';
+import { resolve } from 'node:path';
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { GitTool, GitStatus, getGitTool } from '../../src/tools/git-tool';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 
-const { gitSpawnMock } = vi.hoisted(() => ({ gitSpawnMock: vi.fn() }));
+const { gitSpawnMock, configMock } = vi.hoisted(() => ({
+  gitSpawnMock: vi.fn(), configMock: vi.fn<() => string>(),
+}));
 // This suite supplies a synthetic filesystem and Git process. Admission on real
 // repositories is exercised by tracked-secret-admission.test.ts (including GitTool).
 vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => undefined }));
 vi.mock('child_process', () => ({
-  spawn: (file: string, args: string[], options: unknown) => args.includes('--get-regexp')
-    ? createMockProcess('', '', 1) : gitSpawnMock(file, args, options),
+  spawn: (file: string, args: string[], options: unknown) => {
+    if (!args.includes('--get-regexp')) return gitSpawnMock(file, args, options);
+    const output = args.includes('--no-includes') ? configMock() : '';
+    return createMockProcess(output ?? '', '', output ? 0 : 1);
+  },
 }));
 vi.mock('node:fs', async original => {
   const actual = await original<typeof import('node:fs')>();
@@ -39,7 +45,10 @@ vi.mock('node:fs', async original => {
     return resolved === root || resolved.startsWith(root + path.sep);
   };
   return { ...actual,
-    realpathSync: (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync(p),
+    realpathSync: Object.assign(
+      (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync(p),
+      { native: (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync.native(p) },
+    ),
     statSync: (p: string) => isFixture(p) ? { isFile: () => true } : actual.statSync(p),
   };
 });
@@ -93,6 +102,15 @@ function createMockProcess(stdout: string, stderr: string, exitCode: number): Ch
   return mockProcess;
 }
 
+// This synthetic Git has no configuration. Supply the test operator explicitly.
+beforeEach(() => {
+  for (const role of ['AUTHOR', 'COMMITTER']) {
+    vi.stubEnv(`GIT_${role}_NAME`, 'Test User');
+    vi.stubEnv(`GIT_${role}_EMAIL`, 'test@example.invalid');
+  }
+});
+afterEach(() => vi.unstubAllEnvs());
+
 describe('GitTool', () => {
   let gitTool: GitTool;
 
@@ -102,6 +120,70 @@ describe('GitTool', () => {
   });
 
   describe('isGitRepo', () => {
+    it.each(['win32', 'linux', 'darwin'] as const)('filters inherited Git names for %s before spawn', async platform => {
+      const original = process.env;
+      const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      const mixed = {
+        git_dir: 'other', Git_Config_Count: '1', git_config_key_0: 'x', git_config_value_0: 'y',
+        git_ssh_command: 'parent', git_config_global: 'parent', Git_AskPass: 'parent',
+        git_terminal_prompt: '1', git_work_tree: 'other', Git_Exec_Path: 'other',
+      };
+      try {
+        // A plain object keeps the original spellings even on a Windows test host.
+        const ceiling = platform === 'win32' ? 'Git_Ceiling_Directories' : 'GIT_CEILING_DIRECTORIES';
+        process.env = { ...mixed, GIT_DIR: 'other', [ceiling]: '/test',
+          Path: 'bin', PATH: 'second', github_url: 'keep' };
+        mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
+        expect(await gitTool.isGitRepo()).toBe(true);
+        const { env } = gitSpawnMock.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+        const expectedNull = platform === 'win32' ? 'NUL' : '/dev/null';
+        expect(env).toMatchObject({
+          GIT_CEILING_DIRECTORIES: resolve('/test'), GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+          GIT_CONFIG_GLOBAL: expectedNull,
+          GIT_SSH_COMMAND: 'false', GIT_ASKPASS: 'false', github_url: 'keep',
+        });
+        expect(env).not.toHaveProperty('GIT_DIR');
+        if (platform === 'win32') {
+          expect(Object.keys(env).filter(key => /^git_/i.test(key)).sort()).toEqual([
+            'GIT_ASKPASS', 'GIT_CEILING_DIRECTORIES', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM',
+            'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT',
+          ]);
+          const names = Object.keys(env).map(key => key.toUpperCase());
+          expect(new Set(names).size).toBe(names.length);
+          expect(env.PATH).toBe('second');
+          expect(env).not.toHaveProperty('Path');
+        } else {
+          expect(env).toMatchObject({ ...mixed, Path: 'bin', PATH: 'second' });
+        }
+      } finally {
+        process.env = original;
+        host.mockRestore();
+      }
+    });
+
+    it.each([
+      [{ Path: undefined, PATH: 'bin' }, { PATH: 'bin' }],
+      [{ PATH: 'bin', Path: undefined }, { PATH: 'bin' }],
+      [{ PATH: 'old', Path: 'new' }, { Path: 'new' }],
+      [{ Path: 'old', PATH: 'new' }, { PATH: 'new' }],
+    ] as const)('keeps the last defined Windows override in %j', async (input, expected) => {
+      const original = process.env;
+      const host = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      try {
+        process.env = { ...input, GIT_CEILING_DIRECTORIES: '/old', Git_Ceiling_Directories: '/test',
+          git_ceiling_directories: undefined };
+        mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
+        expect(await gitTool.isGitRepo()).toBe(true);
+        const { env } = gitSpawnMock.mock.calls[0]![2] as { env: NodeJS.ProcessEnv };
+        expect(Object.fromEntries(Object.entries(env).filter(([key]) => /^path$/i.test(key)))).toStrictEqual(expected);
+        expect(env.GIT_CEILING_DIRECTORIES).toBe(resolve('/test'));
+        expect(Object.keys(env).filter(key => /^git_ceiling_directories$/i.test(key))).toEqual(['GIT_CEILING_DIRECTORIES']);
+      } finally {
+        process.env = original;
+        host.mockRestore();
+      }
+    });
+
     it('should return true for a valid git repository', async () => {
       mockSpawn.mockImplementationOnce(() => createMockProcess('.git', '', 0));
 
@@ -153,6 +235,23 @@ describe('GitTool', () => {
 
       expect(result).toBe(false);
     });
+  });
+
+  it.each(['win32', 'linux'] as const)('passes only supported worktree defaults to pull on %s', async platform => {
+    const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    try {
+      configMock.mockReturnValueOnce('system\0core.longpaths\nYES\0global\0core.safecrlf\nWARN\0local\0core.eol\nlf\0');
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
+      expect((await gitTool.pull()).success).toBe(true);
+      expect(configMock).toHaveBeenCalledTimes(1);
+      expect(gitSpawnMock.mock.calls[0]![1]).toEqual([
+        '-c', 'core.safecrlf=warn',
+        ...(platform === 'win32' ? ['-c', 'core.longpaths=yes'] : []),
+        ...GIT_SAFETY_ARGS, 'pull',
+      ]);
+    } finally {
+      host.mockRestore();
+    }
   });
 
   describe('getStatus', () => {

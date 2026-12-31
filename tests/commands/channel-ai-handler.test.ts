@@ -10,7 +10,7 @@
 // First import: the user config path is frozen when the loader module loads.
 import '../helpers/config-home-first.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1386,6 +1386,49 @@ describe('registerAIMessageHandler inbound roundtrip (GAP-7)', () => {
     expect(hoisted.processUserMessage).not.toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
     expect(String(send.mock.calls[0]?.[0]?.content)).not.toBe('');
+  });
+
+  it.each(['restart', 'next turn'])('answers a recovered Telegram message once after %s', async mode => {
+    const dir = mkdtempSync(join(tmpdir(), 'channel-retry-'));
+    const file = join(dir, 'journal');
+    vi.stubEnv('CODEBUDDY_CONVERSATION_PERSIST', 'true');
+    vi.stubEnv('CODEBUDDY_CONVERSATION_HISTORY_PATH', file);
+    process.env.CODEBUDDY_CONVERSATION_CHANNEL = 'telegram';
+    process.env.CODEBUDDY_CONVERSATION_CHANNEL_ID = 'chan-42';
+    resetCrossChannelConversationBridge();
+    try {
+      const manager = makeManager();
+      await registerAIMessageHandler(manager as unknown as Parameters<typeof registerAIMessageHandler>[0]);
+      const send = makeSuccessfulSend();
+      const message = makeMessage('Question différée', 'sess-recovered');
+      const emit = () => manager.emit(message, { type: 'telegram', send });
+      mkdirSync(file);
+      await emit();
+      expect(hoisted.processUserMessage).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+      send.mockClear();
+      rmdirSync(file);
+      if (mode === 'restart') resetCrossChannelConversationBridge();
+      const bridge = getCrossChannelConversationBridge();
+      if (mode === 'next turn') await bridge.recordVoiceTurn({ role: 'user', content: 'Autre tour' });
+      await bridge.flushJournal();
+      expect(bridge.history().map(turn => turn.content)).toContain(message.content);
+      await emit();
+      await bridge.flushJournal();
+      resetCrossChannelConversationBridge();
+      await emit();
+      expect(hoisted.processUserMessage).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]?.[0].content).toContain('Here is your answer.');
+      expect(getCrossChannelConversationBridge().history().filter(turn => turn.content === message.content)).toHaveLength(1);
+      expect(hoisted.resolveCompanionModelRoute.mock.calls.at(-1)?.[0].history)
+        .not.toContainEqual({ role: 'user', content: message.content });
+    } finally {
+      await getCrossChannelConversationBridge().flush();
+      resetCrossChannelConversationBridge();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('claims one Telegram update ID exactly once before generation and delivery', async () => {

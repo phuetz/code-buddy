@@ -17,7 +17,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CodeBuddyAgent } from '../../src/agent/codebuddy-agent';
 import type { ChatEntry, StreamingChunk } from '../../src/agent/types';
-import { findSkill } from '../../src/skills/index.js';
+import { findSkill, initializeSkills } from '../../src/skills/index.js';
+import { getSkillRegistry, resetSkillRegistry } from '../../src/skills/registry.js';
+import { HeartbeatEngine } from '../../src/daemon/heartbeat.js';
 import { PromptBuilder } from '../../src/services/prompt-builder.js';
 import { createContextManager } from '../../src/context/context-manager-v2.js';
 import { resetLocalRuntimeContextProbeCache } from '../../src/config/local-runtime-context.js';
@@ -64,6 +66,7 @@ jest.mock('../../src/codebuddy/tools.js', () => ({
     originalTokens: 0,
   }),
   getMCPManager: jest.fn().mockReturnValue({
+    getServers: jest.fn().mockReturnValue([]),
     getClients: jest.fn().mockReturnValue([]),
     getTools: jest.fn().mockReturnValue([]),
   }),
@@ -282,6 +285,7 @@ jest.mock('../../src/concurrency/lane-queue.js', () => ({
 }));
 
 jest.mock('../../src/skills/index.js', () => ({
+  initializeSkills: jest.fn(),
   findSkill: jest.fn().mockReturnValue(null),
   findStarterPack: jest.fn().mockReturnValue(null),
 }));
@@ -453,6 +457,77 @@ afterAll(async () => {
   await getPersonaManager().ready();
   resetPersonaManager();
   isolatedHome.leave();
+});
+
+it.each(['banner', 'heartbeat'])('waits for the shared skill load before %s completion', async route => {
+  const skills = await vi.importActual<typeof import('../../src/skills/index.js')>('../../src/skills/index.js');
+  vi.mocked(initializeSkills).mockImplementationOnce(skills.initializeSkills);
+  const auxiliary = await import('../../src/providers/auxiliary-llm.js');
+  const endpoint = vi.spyOn(auxiliary, 'requireAuxiliaryEndpoint').mockReturnValue({
+    provider: 'fixture', apiKey: 'fixture', model: 'grok-2-fast', baseURL: '',
+  });
+  const root = makeTmpDir('registry-', isolatedHome.path);
+  const file = path.join(root, 'demo.skill.md');
+  const content = '---\nname: banner-check\ndescription: Check readiness\n---\n\n# Ready\n';
+  fs.writeFileSync(file, content);
+  const registry = getSkillRegistry({ workspacePath: root, managedPath: '', bundledPath: '', watchEnabled: false });
+  const first = Promise.withResolvers<string>();
+  const replacement = Promise.withResolvers<string>();
+  const entered = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const original = fs.promises.readFile;
+  let count = 0;
+  const read = vi.spyOn(fs.promises, 'readFile').mockImplementation((p, opt) => {
+    if (p !== file) return original(p, opt);
+    if (++count === 1) {
+      entered.resolve();
+      return first.promise;
+    }
+    second.resolve();
+    return replacement.promise;
+  });
+  const stop = vi.spyOn(registry, 'shutdown');
+  const published = vi.fn();
+  registry.on('registry:reloaded', published);
+  const reply = vi.spyOn(CodeBuddyAgent.prototype, 'processUserMessage').mockResolvedValue([
+    { type: 'assistant', content: 'ok', timestamp: new Date() },
+  ]);
+  const pulse = new HeartbeatEngine({ disposeSkillsAfterReview: true });
+  const agent = route === 'banner' ? new CodeBuddyAgent('fixture') : undefined;
+  try {
+    const pending = agent ? agent.getSessionBannerInfo() : pulse['executeAgentReview']('check', new AbortController().signal);
+    const ready = vi.fn();
+    if (agent) void agent.getSkillsReady().then(ready);
+    await Promise.race([entered.promise, pending]);
+    expect(count).toBe(1);
+    const latest = registry.reloadAll();
+    await second.promise;
+    const joined = registry.load();
+    first.resolve(content);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect.soft(ready).not.toHaveBeenCalled();
+    expect.soft(stop).not.toHaveBeenCalled();
+    replacement.resolve(content);
+    const [result] = await Promise.all([pending, latest, joined]);
+    if (agent) expect(result).toMatchObject({ skills: 1 });
+    else {
+      expect(result).toBe('ok');
+      expect(stop).toHaveBeenCalledOnce();
+      expect(published).toHaveBeenCalledBefore(stop);
+    }
+    expect(published).toHaveBeenCalledOnce();
+    expect(count).toBe(2);
+  } finally {
+    first.resolve(content);
+    replacement.resolve(content);
+    endpoint.mockRestore();
+    reply.mockRestore();
+    read.mockRestore();
+    stop.mockRestore();
+    agent?.releaseInstanceResources();
+    pulse.stop();
+    resetSkillRegistry();
+  }
 });
 
 describe('CodeBuddyAgent', () => {

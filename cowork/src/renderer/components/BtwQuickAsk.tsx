@@ -16,7 +16,7 @@ interface BtwQuickAskProps {
   variant?: 'modal' | 'panel';
 }
 
-type AppshotPreview = { dataUrl: string; windowName: string } | null;
+type AppshotPreview = { filePath: string; dataUrl: string; windowName: string } | null;
 
 export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
   const { t } = useTranslation();
@@ -197,12 +197,14 @@ export function BtwQuickAsk({ onClose, variant = 'modal' }: BtwQuickAskProps) {
                   className="px-3 py-1.5 text-xs rounded-md bg-accent text-background"
                   onClick={async () => {
                     try {
-                      const res = await window.electronAPI?.appshot?.confirm();
+                      const res = await window.electronAPI?.appshot?.confirm(appshot.filePath);
                       if (res && res.ok === false) {
                         setError(
                           res.error === 'no_active_session'
                             ? t('btw.noActiveSession', 'No active session. Open or create a conversation first.')
-                            : (res.error ?? t('appshot.confirmFailed', 'Failed to send screenshot.')),
+                            : res.error === 'capture_changed'
+                              ? t('appshot.changed', 'La capture ou la conversation a changé. Vérifiez l’aperçu.')
+                              : (res.error ?? t('appshot.confirmFailed', 'Failed to send screenshot.')),
                         );
                         return;
                       }

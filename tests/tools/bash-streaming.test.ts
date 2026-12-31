@@ -6,6 +6,7 @@ import * as executionPolicy from '../../src/tools/bash/execution-policy.js';
 import { BashTool } from '../../src/tools/bash';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 import {
   approveSandboxUnavailableEscalations,
   clearSandboxEscalationBridge,
@@ -26,6 +27,7 @@ describe('BashTool - Streaming Execution', () => {
     // Hosts without a sandbox backend (Windows CI) escalate every allowed
     // command to an exact grant: stand in for the approving human.
     approveSandboxUnavailableEscalations(service);
+    approveUnknownForms();
   });
 
   afterEach(() => {
@@ -49,7 +51,7 @@ describe('BashTool - Streaming Execution', () => {
     }
 
     const fullOutput = chunks.join('');
-    expect(fullOutput).toContain('line1');
+    expect(fullOutput, result.value.error).toContain('line1');
     expect(fullOutput).toContain('line2');
     expect(fullOutput).toContain('line3');
     expect(result.value.success, result.value.error).toBe(true);

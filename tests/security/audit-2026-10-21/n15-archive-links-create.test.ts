@@ -11,17 +11,15 @@
  *
  * Banc : l'outil d'archive réel, `tar` et adm-zip réels.
  */
+import { canCreateSymlink } from '../../setup/platform-fixtures.js';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import AdmZip from 'adm-zip';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ArchiveTool } from '../../../src/tools/archive-tool.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../../src/workspace/workspace-isolation.js';
-import { makeTmpDir, removeTestDir, repoScratchRoot } from '../../helpers/tmp.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+import { makeTmpDir, removeTestDir } from '../../helpers/tmp.js';
 
 function hasTar(): boolean {
   try {
@@ -32,8 +30,7 @@ function hasTar(): boolean {
   }
 }
 
-describe.skipIf(process.platform === 'win32' || !hasTar())('audit n° 15 — liens dans les archives et chemin de sortie de create', () => {
-  // Windows : créer un lien symbolique exige un privilège que la CI n'a pas.
+describe('audit n° 15 — liens dans les archives et chemin de sortie de create', () => {
   let base: string;
   let ws: string;
   let outside: string;
@@ -42,7 +39,7 @@ describe.skipIf(process.platform === 'win32' || !hasTar())('audit n° 15 — lie
 
   beforeEach(() => {
     previousCwd = process.cwd();
-    base = makeTmpDir('cb-audit-n15b-', repoScratchRoot(REPO_ROOT));
+    base = makeTmpDir('cb-audit-n15b-');
     ws = path.join(base, 'ws');
     outside = path.join(base, 'dehors');
     staging = path.join(base, 'fabrique');
@@ -59,8 +56,8 @@ describe.skipIf(process.platform === 'win32' || !hasTar())('audit n° 15 — lie
     removeTestDir(base);
   });
 
-  it('refuse un tar qui contient un lien symbolique sortant, sans rien créer', async () => {
-    fs.symlinkSync(outside, path.join(staging, 'sub'));
+  it.skipIf(!hasTar() || !canCreateSymlink('dir'))('refuse un tar qui contient un lien symbolique sortant, sans rien créer', async () => {
+    fs.symlinkSync(outside, path.join(staging, 'sub'), 'dir');
     fs.writeFileSync(path.join(staging, 'ok.txt'), 'ok\n');
     execFileSync('tar', ['cf', path.join(ws, 'liens.tar'), '-C', staging, 'sub', 'ok.txt']);
 
@@ -71,7 +68,7 @@ describe.skipIf(process.platform === 'win32' || !hasTar())('audit n° 15 — lie
     expect(result.error).toMatch(/link members/);
   });
 
-  it('refuse un tar qui contient un lien matériel', async () => {
+  it.skipIf(!hasTar())('refuse un tar qui contient un lien matériel', async () => {
     fs.writeFileSync(path.join(staging, 'a.txt'), 'a\n');
     fs.linkSync(path.join(staging, 'a.txt'), path.join(staging, 'b.txt'));
     execFileSync('tar', ['cf', path.join(ws, 'dur.tar'), '-C', staging, 'a.txt', 'b.txt']);
@@ -95,7 +92,7 @@ describe.skipIf(process.platform === 'win32' || !hasTar())('audit n° 15 — lie
     expect(result.error).toMatch(/link members/);
   });
 
-  it('extrait toujours un tar ordinaire', async () => {
+  it.skipIf(!hasTar())('extrait toujours un tar ordinaire', async () => {
     fs.writeFileSync(path.join(staging, 'ok.txt'), 'ok\n');
     execFileSync('tar', ['cf', path.join(ws, 'ok.tar'), '-C', staging, 'ok.txt']);
 

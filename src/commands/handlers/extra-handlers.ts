@@ -1,4 +1,6 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 import { withGitSafety } from '../../utils/git-safety.js';
+import { resolveRipgrepPath } from '../../utils/ripgrep-path.js';
 /**
  * Extra Slash Command Handlers
  *
@@ -461,18 +463,24 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
   try {
     const cwd = process.cwd();
     let output = '';
+    let cut = false;
 
     // Explicit `.` path: without one, ripgrep searches stdin whenever stdin is
     // not a TTY (every non-interactive spawn), so real matches were reported as
     // "No matches" (status 1).
     const rgResult = runCommand(
-      'rg',
+      resolveRipgrepPath() ?? 'rg',
       ['--line-number', '--no-heading', '--color=never', '--max-count=20', '--', query, '.'],
       { cwd, timeoutMs: 10000 }
     );
 
     if (rgResult.success) {
       output = rgResult.output;
+    } else if (rgResult.partial) {
+      // A common word in a large repository overflows the buffer: the lines
+      // already received are valid results, not an error.
+      output = rgResult.partial;
+      cut = true;
     } else if (rgResult.status === 1) {
       return {
         handled: true,
@@ -492,6 +500,9 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
 
       if (gitGrepResult.success) {
         output = gitGrepResult.output;
+      } else if (gitGrepResult.partial) {
+        output = gitGrepResult.partial;
+        cut = true;
       } else if (gitGrepResult.status === 1) {
         return {
           handled: true,
@@ -528,7 +539,7 @@ export async function handleSearch(args: string[]): Promise<CommandHandlerResult
       return line;
     });
 
-    const totalLabel = lines.length > 20 ? ` (showing first 20 of ${lines.length})` : '';
+    const totalLabel = lines.length > 20 ? ` (showing first 20 of ${cut ? 'more than ' : ''}${lines.length})` : '';
 
     return {
       handled: true,
@@ -570,6 +581,7 @@ export async function handleTest(args: string[]): Promise<CommandHandlerResult> 
       throw new Error('Cannot find npm-cli.js to pass the test filename without a shell.');
     }
     const testArgs = file ? [...launch.args, '--', file] : launch.args;
+    assertHostLaunch();
     const result = spawnSync(launch.file, testArgs, {
       windowsVerbatimArguments: launch.windowsVerbatimArguments,
       cwd,
@@ -621,25 +633,21 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
   try {
     const cwd = process.cwd();
     const results: string[] = [];
-    const targets = collectFixTargets(cwd);
+    const { projectFile, runProjectTool } = await import('../../security/project-tool.js');
+    const targets = collectFixTargets(cwd, projectFile);
 
     if (targets.length === 0) {
       results.push('ESLint: No changed JS/TS files found. Pass files explicitly or stage changes first.');
     } else {
       const limitedTargets = targets.slice(0, 25);
-      const eslintResult = runCommand(
-        getNpxCommand(),
-        ['eslint', '--fix', '--cache', '--', ...limitedTargets],
-        {
-          cwd,
-          timeoutMs: 15000,
-          env: { ...process.env, FORCE_COLOR: '0' },
-        }
-      );
+      const eslintResult = await runProjectTool(cwd, ['npx', 'eslint', '--fix', '--cache'], limitedTargets,
+        { timeout: 15000, env: { FORCE_COLOR: '0' } });
+      const output = [eslintResult.stdout, eslintResult.stderr, eslintResult.error ?? '']
+        .map(text => text.trim()).filter(Boolean).join('\n');
 
-      if (eslintResult.success) {
-        if (eslintResult.output) {
-          results.push('ESLint auto-fix:\n```\n' + truncateOutput(eslintResult.output, 2000) + '\n```');
+      if (eslintResult.status === 0) {
+        if (output) {
+          results.push('ESLint auto-fix:\n```\n' + truncateOutput(output, 2000) + '\n```');
         } else {
           results.push(`ESLint: Auto-fix completed for ${limitedTargets.length} file(s).`);
         }
@@ -648,8 +656,8 @@ export async function handleFix(_args: string[]): Promise<CommandHandlerResult> 
           `ESLint: Timed out after 15s while checking ${limitedTargets.length} file(s). ` +
           'Run `npm run lint:fix` for a full repository pass.'
         );
-      } else if (eslintResult.output) {
-        results.push('ESLint results:\n```\n' + truncateOutput(eslintResult.output, 2000) + '\n```');
+      } else if (output) {
+        results.push('ESLint results:\n```\n' + truncateOutput(output, 2000) + '\n```');
       } else {
         results.push('ESLint: Not available or no configuration found.');
       }
@@ -787,28 +795,30 @@ function createProgressBar(percent: number, width: number): string {
 interface RunCommandOptions {
   cwd: string;
   timeoutMs: number;
-  env?: NodeJS.ProcessEnv;
 }
 
 interface RunCommandResult {
   output: string;
+  stdout: string;
   status: number | null;
   success: boolean;
   timedOut: boolean;
+  /** Complete stdout lines received before the output exceeded the buffer. */
+  partial?: string;
 }
 
 function runCommand(
   command: string,
   args: string[],
-  { cwd, timeoutMs, env }: RunCommandOptions
+  { cwd, timeoutMs }: RunCommandOptions
 ): RunCommandResult {
+  assertHostLaunch();
   const result = spawnSync(command, args, {
     cwd,
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf-8',
     maxBuffer: 5 * 1024 * 1024,
     timeout: timeoutMs,
-    env,
     windowsHide: true,
   });
 
@@ -821,27 +831,27 @@ function runCommand(
     (result.error instanceof Error &&
       'code' in result.error &&
       (result.error as NodeJS.ErrnoException).code === 'ETIMEDOUT');
+  const overflowed = (result.error as NodeJS.ErrnoException | undefined)?.code === 'ENOBUFS';
+  const partial = overflowed ? stdout.slice(0, stdout.lastIndexOf('\n') + 1).trim() : '';
 
   return {
     output,
+    stdout,
     status: result.status,
     success: result.status === 0 && !result.error,
     timedOut,
+    ...(partial ? { partial } : {}),
   };
 }
 
-function getNpxCommand(): string {
-  return process.platform === 'win32' ? 'npx.cmd' : 'npx';
-}
-
-function collectFixTargets(cwd: string): string[] {
+function collectFixTargets(cwd: string, projectFile: (cwd: string, file: string) => string): string[] {
   const supportedExtensions = new Set(['.cjs', '.cts', '.js', '.jsx', '.mjs', '.mts', '.ts', '.tsx']);
   const changedFiles = new Set<string>();
 
   const commands: Array<[string, string[]]> = [
-    ['git', ['diff', '--name-only', '--cached', '--diff-filter=ACMRTUXB']],
-    ['git', ['diff', '--name-only', '--diff-filter=ACMRTUXB']],
-    ['git', ['ls-files', '--others', '--exclude-standard']],
+    ['git', withGitSafety(['diff', '--name-only', '-z', '--cached', '--diff-filter=ACMRTUXB'], cwd)],
+    ['git', withGitSafety(['diff', '--name-only', '-z', '--diff-filter=ACMRTUXB'], cwd)],
+    ['git', withGitSafety(['ls-files', '--others', '-z', '--exclude-standard'], cwd)],
   ];
 
   for (const [command, args] of commands) {
@@ -854,22 +864,23 @@ function collectFixTargets(cwd: string): string[] {
       continue;
     }
 
-    for (const line of result.output.split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed) {
+    // With -z, Git neither quotes a name nor ends it with a line break.
+    for (const file of result.stdout.split('\0')) {
+      if (!file) {
         continue;
       }
 
-      const fullPath = path.resolve(cwd, trimmed);
-      if (!fs.existsSync(fullPath)) {
+      try {
+        projectFile(cwd, file);
+      } catch {
+        continue; // Missing, a folder, or a link which leaves the project.
+      }
+
+      if (!supportedExtensions.has(path.extname(file).toLowerCase())) {
         continue;
       }
 
-      if (!supportedExtensions.has(path.extname(trimmed).toLowerCase())) {
-        continue;
-      }
-
-      changedFiles.add(trimmed);
+      changedFiles.add(file);
     }
   }
 

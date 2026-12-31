@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Browser Tool
  *
@@ -623,6 +624,7 @@ export class BrowserTool {
       return { success: true, output: 'Browser already launched' };
     }
 
+    assertHostLaunch();
     await this.manager.launch();
 
     return { success: true, output: 'Browser launched successfully' };

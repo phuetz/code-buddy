@@ -19,10 +19,11 @@ describe('lint_project — plantage fatal d\'ESLint', () => {
     const binDir = path.join(root, 'node_modules', '.bin');
     await fs.mkdir(binDir, { recursive: true });
     await fs.writeFile(path.join(binDir, 'eslint'), `#!/usr/bin/env node\n${crashingEslint}`, { mode: 0o755 });
-    // Windows : l'outil cherche le shim .cmd, puis lance l'entrée JS d'eslint via node.
+    // L'outil cherche le lanceur, puis lance le script du paquet avec node.
     await fs.writeFile(path.join(binDir, 'eslint.cmd'), '@node "%~dp0..\\eslint\\bin\\eslint.js" %*\r\n');
     await fs.mkdir(path.join(root, 'node_modules', 'eslint', 'bin'), { recursive: true });
     await fs.writeFile(path.join(root, 'node_modules', 'eslint', 'bin', 'eslint.js'), crashingEslint);
+    await fs.writeFile(path.join(root, 'node_modules', 'eslint', 'package.json'), '{"bin":{"eslint":"bin/eslint.js"}}');
   });
 
   afterEach(async () => {

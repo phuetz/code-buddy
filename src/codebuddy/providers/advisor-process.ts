@@ -1,3 +1,4 @@
+import { stopTimedOutChild } from '../../utils/child-timeout.js';
 import type { ChildProcess } from 'node:child_process';
 import { CLIENT_RUNTIME } from '../../config/client-runtime.js';
 
@@ -18,18 +19,8 @@ export function advisorEnvironment(parent: NodeJS.ProcessEnv, providerKeys: read
 }
 
 /** Arm escalation once, and cancel it as soon as the direct child is reaped. */
-export function childStopper(child: ChildProcess, graceMs: number): () => void {
+export function childStopper(child: ChildProcess, graceMs: number): () => Promise<void> {
   const policy = CLIENT_RUNTIME.advisorProcess;
-  let stopping = false;
-  const running = () => child.exitCode == null && child.signalCode == null;
-  return () => {
-    if (stopping || !running()) return;
-    stopping = true;
-    child.kill(policy.stopSignal as NodeJS.Signals);
-    const timer = setTimeout(() => {
-      if (running()) child.kill(policy.forceSignal as NodeJS.Signals);
-    }, graceMs);
-    timer.unref();
-    child.once('close', () => clearTimeout(timer));
-  };
+  return () => stopTimedOutChild(child, undefined, policy.stopSignal as NodeJS.Signals,
+    graceMs, policy.forceSignal as NodeJS.Signals);
 }

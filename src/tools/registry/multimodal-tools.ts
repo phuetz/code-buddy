@@ -1662,6 +1662,7 @@ export class ArchiveExecuteTool implements ITool {
           {
             format: input.format as 'zip' | 'tar' | 'tar.gz' | 'tar.bz2' | 'tar.xz' | undefined,
             outputPath: input.output_path as string | undefined,
+            password: input.password as string | undefined,
           },
         );
       case 'list_archives':
@@ -1685,7 +1686,7 @@ export class ArchiveExecuteTool implements ITool {
           output_path: { type: 'string', description: 'Output path for created archive' },
           format: { type: 'string', enum: ['zip', 'tar', 'tar.gz', 'tar.bz2', 'tar.xz'], description: 'Archive format' },
           files: { type: 'array', items: { type: 'string' }, description: 'Specific files to extract' },
-          password: { type: 'string', description: 'Password for encrypted archives' },
+          password: { type: 'string', description: 'Password to extract an encrypted archive (creation with a password is refused)' },
           overwrite: { type: 'boolean', description: 'Overwrite existing files' },
         },
         required: ['operation'],

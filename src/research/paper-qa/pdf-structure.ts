@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * PaperQA2-lite — structural PDF parser (Phase 1).
  *
@@ -130,6 +131,7 @@ const defaultOcrPdf: PdfOcrFn = async (data, pageNumbers, language) => {
     import(PDF_PARSE_SPECIFIER) as unknown as Promise<PdfParseModuleV2>,
     import('tesseract.js'),
   ]);
+  assertHostLaunch();
   const worker = await tesseractModule.createWorker(language);
   const parser = new pdfModule.PDFParse({ data, verbosity: 0 });
   const pages: ParsedPdf['pages'] = [];

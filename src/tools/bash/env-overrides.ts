@@ -1,4 +1,6 @@
 export const CONTROLLED_SUBPROCESS_ENV: Record<string, string> = {
+  NoDefaultCurrentDirectoryInExePath: '1',
+  CODEBUDDY_TOOL_SUBPROCESS: '1',
   HISTFILE: '/dev/null',
   HISTSIZE: '0',
   CI: 'true',
@@ -13,15 +15,3 @@ export const CONTROLLED_SUBPROCESS_ENV: Record<string, string> = {
   PYTHONIOENCODING: 'utf-8',
   DEBIAN_FRONTEND: 'noninteractive',
 };
-
-function quoteForBash(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-export function buildBashEnvPrelude(
-  env: Record<string, string> = CONTROLLED_SUBPROCESS_ENV,
-): string {
-  return Object.entries(env)
-    .map(([key, value]) => `export ${key}=${quoteForBash(value)}`)
-    .join('; ');
-}

@@ -131,17 +131,29 @@ time. Lineage is durable: **story → run → outcome**.
 ```bash
 buddy spec next                                  # next approved story → runner (scaffold)
 buddy spec next --story st-… --fleet read-only-help   # let the coding agent consult peers
-buddy spec next --edit-proposal-file p.json --apply --run-verification  # apply + verify → done
+buddy spec next --story st-… --edit-proposal-file ../proposal.json --apply --run-verification \
+  --verify 'npm test' --verify 'npm run lint'    # resume the story: apply + verify → done
 buddy spec next --dry-run                         # print the contract, transition nothing
 ```
 
 - The story moves `approved → in_progress` (recording the `runId` in its lineage)
   **only after** the contract validates — a bad/insufficient story stays `approved`.
+- `--run-verification` runs only the checks you repeat with `--verify`, word for word. The checks of
+  the generated plan are suggestions: the command lists them, one per line, and stops with the complete
+  command to run once you have read them. `--verify` adds a check; it never replaces those of the story.
+- Fill in the proposal file printed by the command. It lives outside the repository so it
+  cannot count as an unrelated edit. Apply and verify together. The runner rolls back
+  unverified changes. A live run reserves its story. Use `--story` to resume after the
+  process has stopped. A superseded run cannot publish a report or change the story.
+- Applying edits to the current directory, or running the checks there, asks for your approval in the
+  terminal. Without a terminal the run is refused and the story becomes `blocked`.
 - Terminal mapping: run `verified` → `completeStory` (verification is the evidence);
   `blocked` / `validation_failed` / `verification_failed` → `blockStory` (reason from the
   run); anything else (`ready`/`previewed`/`edited`, i.e. a scaffold with no applied
-  edits) **leaves the story `in_progress`** with an explicit next step — never a false
-  completion. A run that throws is caught and blocks the story, so it is never stranded.
+  edits) **leaves the story `in_progress`** and prints the command that finishes it — never a
+  false completion. `--story <id>` resumes a story in progress; without it, only approved stories
+  are picked. A `done` or `blocked` story is refused. To prepare without changing the state, use
+  `--dry-run`. A run that throws is caught and blocks the story, so it is never stranded.
 - `--fleet <none|read-only-help|delegated-slices>` is where collaboration compounds: the
   coding agent invoked for a story can itself delegate to fleet peers.
 - Each run writes durable artifacts under `.codebuddy/specs/<id>/runs/<runId>/`

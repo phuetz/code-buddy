@@ -2,6 +2,17 @@ import { describe, it, expect } from 'vitest';
 import { resolvePathAgainstWorkspace } from '../shared/workspace-path';
 
 describe('resolvePathAgainstWorkspace', () => {
+  it.each([
+    ['src/app.ts', '\\\\server\\share\\project', '\\\\server\\share\\project\\src\\app.ts'],
+    ['/workspace/../../other', '\\\\server\\share\\project', '\\\\server\\share\\other'],
+    ['..', '/project', '/'],
+    ['../../other', '/project', '/other'],
+    ['..', 'C:\\project', 'C:\\'],
+    ['../../other', 'C:\\project', 'C:\\other'],
+  ])('keeps the filesystem root for %s under %s', (relative, base, expected) => {
+    expect(resolvePathAgainstWorkspace(relative, base)).toBe(expected);
+  });
+
   it('returns empty/falsy pathValue as-is', () => {
     expect(resolvePathAgainstWorkspace('')).toBe('');
   });

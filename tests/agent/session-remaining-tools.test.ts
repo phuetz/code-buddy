@@ -1,7 +1,8 @@
 /**
  * Tools that kept the directory of the host process. The session is outside it
  * and every confirmation is approved: only the workspace rule can refuse.
- * Docker, kubectl and the linter are simulated; nothing real is started.
+ * Docker and kubectl are simulated. The linter is a small script which each
+ * project has as a package.
  */
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -12,7 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const launched = vi.hoisted(() => [] as Array<{ command: string; args: unknown; cwd: string | undefined }>);
 vi.mock('child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
-  const simulated = new Set(['docker', 'kubectl', 'npx', 'npx.cmd', 'fly']);
+  const { promisify } = await import('node:util');
+  const simulated = new Set(['docker', 'kubectl', 'fly']);
   const cwdOf = (args: unknown[]) =>
     (args.find(arg => arg !== null && typeof arg === 'object' && !Array.isArray(arg)) as { cwd?: string } | undefined)?.cwd;
   return {
@@ -37,7 +39,14 @@ vi.mock('child_process', async (importOriginal) => {
       launched.push({ command: String(args[0]), args: args[1], cwd: cwdOf(args) });
       (args.at(-1) as (error: null, result: unknown) => void)(null, { stdout: 'ok', stderr: '' });
       return undefined;
-    }, {}),
+    }, {
+      // Without it, a promise of execFile gives a text and not { stdout }, and the Git guard refuses.
+      [promisify.custom]: async (...args: unknown[]) => {
+        if (!simulated.has(String(args[0]))) return (promisify(original.execFile) as (...values: unknown[]) => unknown)(...args);
+        launched.push({ command: String(args[0]), args: args[1], cwd: cwdOf(args) });
+        return { stdout: 'ok', stderr: '' };
+      },
+    }),
   };
 });
 
@@ -181,10 +190,22 @@ describe('tools anchored to the host process', () => {
   });
 
   it('the lint runner starts in the session', async () => {
-    const config = { name: 'eslint', command: 'eslint', available: true, filePatterns: [], detectedVia: 'x' } as never;
+    const config = { name: 'eslint', command: 'eslint', available: true, filePatterns: ['*.js'], detectedVia: 'x' } as never;
+    for (const project of [session, host]) {
+      const home = path.join(project, 'node_modules', 'eslint');
+      fs.mkdirSync(home, { recursive: true });
+      fs.writeFileSync(path.join(home, 'package.json'), JSON.stringify({ name: 'eslint', bin: 'cli.js' }));
+      fs.writeFileSync(path.join(home, 'cli.js'), `require('node:fs').appendFileSync(${JSON.stringify(path.join(base, 'linted'))},
+        JSON.stringify([__dirname, process.cwd(), process.argv.slice(2).filter(arg => arg.endsWith('.js'))]) + '\\n'); console.log('[]');`);
+      fs.writeFileSync(path.join(project, 'a.js'), '');
+    }
     await inSession(() => createLintRunner().run(config));
     await inSession(() => createLintRunner().fix(config));
-    expect(launched.map(call => call.cwd)).toEqual([session, session]);
+    const own = fs.realpathSync(session);
+    const home = path.join(own, 'node_modules', 'eslint');
+    expect(read(base, 'linted').trim().split('\n').map(line => JSON.parse(line) as unknown)).toEqual([
+      [home, own, []], [home, own, [path.join(own, 'a.js')]],
+    ]);
   });
 
   it.each([
@@ -454,9 +475,11 @@ describe('tools with their own way to a file', () => {
       const zip = new AdmZip();
       zip.addFile('membre.txt', Buffer.from('x'));
       zip.writeZip(path.join(directory, 'a.zip'));
-      const db = new Database(path.join(directory, 'a.db'));
-      db.exec('create table t (x text)');
-      db.close();
+      if (agent === 'sql') {
+        const db = new Database(path.join(directory, 'a.db'));
+        db.exec('create table t (x text)');
+        db.close();
+      }
     }
     const call = (filePath: string) => run('delegate_agent', {
       agent, filePath, ...(agent === 'sql' ? { action: 'schema' } : {}),

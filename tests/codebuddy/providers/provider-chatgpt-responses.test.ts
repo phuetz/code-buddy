@@ -581,7 +581,7 @@ describe('parseSseStream — Codex SSE → OpenAI ChatCompletionChunk', () => {
   it('maps response.incomplete to a length finish with a truncation flag', async () => {
     const stream = makeSseStream([
       'data: {"type":"response.output_text.delta","delta":"partial"}\n\n',
-      'data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
+      'data: {"type":"response.incomplete","response":{"usage":{"input_tokens":8,"output_tokens":16},"incomplete_details":{"reason":"max_output_tokens"}}}\n\n',
     ]);
 
     const chunks = [];
@@ -590,6 +590,7 @@ describe('parseSseStream — Codex SSE → OpenAI ChatCompletionChunk', () => {
     }
 
     const terminal = chunks.at(-1);
+    expect(terminal?.usage).toEqual({ prompt_tokens: 8, completion_tokens: 16, total_tokens: 24 });
     expect(terminal?.choices[0]?.finish_reason).toBe('length');
     expect((terminal as unknown as { truncated?: boolean }).truncated).toBe(true);
   });

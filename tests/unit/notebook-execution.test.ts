@@ -61,6 +61,8 @@ vi.mock('fs', async () => {
   return {
     ...actual,
     default: {
+      // Keep directory reads real: an unreadable skills root requires approval.
+      ...actual,
       existsSync: vi.fn().mockReturnValue(false),
       unlinkSync: vi.fn(),
     },

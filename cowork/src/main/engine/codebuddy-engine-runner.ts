@@ -22,6 +22,7 @@ import {
   renderCoworkCanonicalTurn,
   type CoworkCanonicalTurn,
 } from '../companion/cross-channel-continuity';
+import type { CompanionJournal } from '../companion/companion-shutdown';
 import { CoworkCompanionModelRouting } from '../companion/model-routing';
 import {
   resolveCoworkModelEgress,
@@ -252,8 +253,7 @@ interface RunnerCallbacks {
 export class CodeBuddyEngineRunner {
   private adapter: EngineAdapter;
   private callbacks: RunnerCallbacks;
-  private continuity: Pick<CoworkCrossChannelContinuity, 'prepare'> &
-    Partial<Pick<CoworkCrossChannelContinuity, 'flush'>>;
+  private continuity: Pick<CoworkCrossChannelContinuity, 'prepare'> & Partial<CompanionJournal>;
   private companionRouting: Pick<CoworkCompanionModelRouting, 'resolve'>;
   private relationshipSafetyLoader: RelationshipSafetyLoader;
   private semanticResponseLoader: SemanticResponseLoader;
@@ -268,8 +268,8 @@ export class CodeBuddyEngineRunner {
   constructor(
     adapter: EngineAdapter,
     callbacks: RunnerCallbacks,
-    continuity: Pick<CoworkCrossChannelContinuity, 'prepare'> &
-      Partial<Pick<CoworkCrossChannelContinuity, 'flush'>> = new CoworkCrossChannelContinuity(),
+    continuity: Pick<CoworkCrossChannelContinuity, 'prepare'> & Partial<CompanionJournal> =
+      new CoworkCrossChannelContinuity(),
     companionRouting: Pick<CoworkCompanionModelRouting, 'resolve'> = new CoworkCompanionModelRouting(),
     relationshipSafetyLoader: RelationshipSafetyLoader = () =>
       loadCoreModule<CoreRelationshipSafetyModule>('conversation/relationship-safety.js'),
@@ -295,8 +295,9 @@ export class CodeBuddyEngineRunner {
     this.semanticResponseLoader = semanticResponseLoader;
   }
 
-  async flush(): Promise<void> {
-    await this.continuity.flush?.();
+  /** The shared companion journal, for the application's start and shutdown. */
+  get companionJournal(): CompanionJournal | undefined {
+    return this.continuity.prepareToClose ? this.continuity as CompanionJournal : undefined;
   }
 
   /**
@@ -940,7 +941,7 @@ export class CodeBuddyEngineRunner {
           latencyBudgetMs: 900,
         }),
         lastLatency: {
-          ...session.intelligence?.lastLatency,
+          ...(firstVisibleEventRecorded ? session.intelligence?.lastLatency : undefined),
           totalMs: Date.now() - turnStartedAt,
           measuredAt: Date.now(),
           configSetId: session.intelligence?.configSetId,

@@ -1,7 +1,7 @@
 import { modelFetch } from './model-egress.js';
 import { fallbackData } from '../config/model-fallbacks.js';
 import { getPricingPer1M } from '../config/model-pricing.js';
-import { getModelToolConfig } from '../config/model-tools.js';
+import { getModelToolConfig, requiresOpenAIResponsesForTools } from '../config/model-tools.js';
 
 /**
  * OpenAI Provider (GPT)
@@ -10,6 +10,7 @@ import { getModelToolConfig } from '../config/model-tools.js';
  * Provides access to GPT-6, GPT-5, GPT-4, and O-series models.
  */
 
+import type { CodeBuddyMessage, CodeBuddyTool } from '../codebuddy/client.js';
 import { BaseProvider } from './base-provider.js';
 import { getChatGptAuth } from './codex-oauth.js';
 import { logger } from '../utils/logger.js';
@@ -71,7 +72,7 @@ export class OpenAIProvider extends BaseProvider {
       apiKey: apiKey,
       baseURL: config.baseUrl,
       timeout: config.timeout || 120000,
-      maxRetries: config.maxRetries || 3,
+      maxRetries: config.maxRetries ?? 3,
     });
   }
 
@@ -89,6 +90,25 @@ export class OpenAIProvider extends BaseProvider {
     const model = this.config.model || this.defaultModel;
     const requestPayload = this.buildRequestPayload(model, messages, options);
 
+    const route = await this.responsesRoute(openai, requestPayload, options);
+    if (route) {
+      const result = await route.provider.chat(route.messages, route.tools, route.opts);
+      const first = result.choices[0];
+      if (!first || !result.id) throw new Error('Empty OpenAI Responses result');
+      return {
+        id: result.id,
+        content: first.message.content,
+        toolCalls: first.message.tool_calls ?? [],
+        finishReason: first.finish_reason as LLMResponse['finishReason'],
+        usage: {
+          promptTokens: result.usage?.prompt_tokens ?? 0,
+          completionTokens: result.usage?.completion_tokens ?? 0,
+          totalTokens: result.usage?.total_tokens ?? 0,
+        },
+        model: result.model ?? model,
+        provider: this.type,
+      };
+    }
     const response = await openai.chat.completions.create(requestPayload);
 
     const choice = response.choices?.[0];
@@ -143,10 +163,10 @@ export class OpenAIProvider extends BaseProvider {
     const model = this.config.model || this.defaultModel;
     const requestPayload = this.buildRequestPayload(model, messages, options);
 
-    const stream = await openai.chat.completions.create({
-      ...requestPayload,
-      stream: true,
-    });
+    const route = await this.responsesRoute(openai, requestPayload, options);
+    const stream = route
+      ? route.provider.chatStream(route.messages, route.tools, route.opts)
+      : await openai.chat.completions.create({ ...requestPayload, stream: true });
 
     const toolCalls: Map<number, ToolCall> = new Map();
 
@@ -178,6 +198,33 @@ export class OpenAIProvider extends BaseProvider {
         yield { type: 'done' };
       }
     }
+  }
+
+  /** Share the agent's wire format and SSE parser, including multi-turn tool results. */
+  private async responsesRoute(
+    client: import('openai').default,
+    payload: import('openai').OpenAI.ChatCompletionCreateParamsNonStreaming,
+    options: CompletionOptions,
+  ) {
+    if (!requiresOpenAIResponsesForTools(client.baseURL, payload.model, Boolean(payload.tools?.length))) return;
+    const { OpenAICompatProvider } = await import('../codebuddy/providers/provider-openai-compat.js');
+    const provider = new OpenAICompatProvider({
+      apiKey: client.apiKey,
+      baseURL: client.baseURL,
+      model: payload.model,
+      defaultMaxTokens: payload.max_completion_tokens ?? 4096,
+      maxRetries: client.maxRetries,
+      getCircuitBreakerConfig: () => undefined,
+    });
+    return {
+      provider,
+      messages: payload.messages as CodeBuddyMessage[],
+      tools: payload.tools as CodeBuddyTool[],
+      opts: {
+        signal: AbortSignal.timeout(client.timeout),
+        ...(options.forceToolUse ? { tool_choice: 'required' as const } : {}),
+      },
+    };
   }
 
   async getModels(): Promise<string[]> {

@@ -241,6 +241,31 @@ describe('agent-reply ACT model routing', () => {
     },
   );
 
+  it.each([
+    ['https://api.openai.com/v1', 'offline', false],
+    ['https://api.anthropic.com/v1', 'offline', true],
+    ['http://127.0.0.1:11434/v1', 'offline', true],
+    ['https://api.openai.com/v1', 'local', true],
+    ['https://api.openai.com/v1', 'oauth-chatgpt', true],
+  ] as const)('keeps the voice fallback for %s with %s (explicit %s)', async (baseURL, apiKey, explicit) => {
+    vi.stubEnv('CODEBUDDY_SENSORY_SPEAK_AGENT_MODEL', 'gpt-6.2-sol');
+    vi.stubEnv('CODEBUDDY_SENSORY_SPEAK_BASE_URL', explicit ? baseURL : undefined);
+    Object.assign(routingState.fallback, { model: 'voice-default', apiKey, baseURL });
+    const reply = makeAgentReply({ summarize: async output => output });
+    await reply('inspecte le dépôt');
+    expect(routingState.routes).toEqual([{ model: 'voice-default', apiKey, baseURL }]);
+  });
+
+  it('keeps the ACT pin when the voice route is already explicitly on the paid OpenAI API', async () => {
+    const baseURL = 'https://api.openai.com/v1';
+    vi.stubEnv('CODEBUDDY_SENSORY_SPEAK_AGENT_MODEL', 'gpt-6.2-sol');
+    vi.stubEnv('CODEBUDDY_SENSORY_SPEAK_BASE_URL', baseURL);
+    Object.assign(routingState.fallback, { model: 'gpt-6-luna', apiKey: 'offline', baseURL });
+    const reply = makeAgentReply({ summarize: async (output) => output });
+    await reply('inspecte le dépôt');
+    expect(routingState.routes).toEqual([{ model: 'gpt-6.2-sol', apiKey: 'offline', baseURL }]);
+  });
+
   it.each(['gpt-5.5', 'gpt-5.6-luna'])(
     'uses the fallback model name when pinned %s has no OAuth credentials', async (model) => {
       process.env.CODEBUDDY_SENSORY_SPEAK_AGENT_MODEL = model;

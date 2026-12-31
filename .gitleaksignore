@@ -20,7 +20,7 @@ tests/agent/security-review-agent.test.ts:generic-api-key:215
 tests/agent/security-review-agent.test.ts:generic-api-key:269
 tests/agent/wide-research-checkpoint.test.ts:generic-api-key:79
 tests/agent/wide-research-checkpoint.test.ts:generic-api-key:235
-tests/code-review.test.ts:generic-api-key:44
+tests/code-review.test.ts:generic-api-key:39
 tests/commands/research/checkpoint-flags.test.ts:generic-api-key:245
 tests/config/env-schema.test.ts:generic-api-key:210
 tests/channels/google-chat.test.ts:private-key:63
@@ -69,7 +69,7 @@ tests/plugins/cloud-providers.test.ts:generic-api-key:334
 tests/security/security-audit.test.ts:generic-api-key:146
 tests/security/security-audit.test.ts:generic-api-key:203
 tests/security/security-audit.test.ts:generic-api-key:223
-tests/security/secret-files-guard.test.ts:private-key:68
+tests/security/secret-files-guard.test.ts:private-key:71
 tests/security/secret-scrubber.test.ts:private-key:38
 tests/security/secret-scrubber.test.ts:jwt:36
 tests/server/websocket-jwt-expiry.test.ts:generic-api-key:15

@@ -23,6 +23,7 @@ export const OPERATOR_ONLY_ENV = [
   'CODEBUDDY_HOME',
   'CODEBUDDY_CONFIG',
   'CODEBUDDY_MAX_CONTEXT',
+  'CODEBUDDY_WINDOWS_PROGRAMS',
   'CODEBUDDY_MODEL_CATALOG_URL',
   'CODEBUDDY_TRUST_PROJECT',
   'CODEBUDDY_LOCAL_SUBTASKS',
@@ -40,6 +41,30 @@ export const OPERATOR_ONLY_ENV = [
   'CODEBUDDY_STT_GPU_PYTHON',
 ] as const;
 
+// Keep Git's identity inputs separate from the settings passed to native commands.
+const GIT_IDENTITY_ENV = [
+  'PATH', 'SystemRoot', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'XDG_CONFIG_HOME',
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE',
+] as const;
+
+const GIT_CONFIG_INPUT = /^GIT_CONFIG_(GLOBAL|SYSTEM|NOSYSTEM|COUNT|PARAMETERS|(?:KEY|VALUE)_\d+)$/;
+
+function gitIdentityEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const identity: NodeJS.ProcessEnv = {};
+  const windows = process.platform === 'win32';
+  const names = new Map<string, string>(GIT_IDENTITY_ENV.map(name => [windows ? name.toUpperCase() : name, name]));
+  if (windows) names.set('PROGRAMDATA', 'PROGRAMDATA');
+  // Keep the last defined spelling, including an empty value. Enumerate existing
+  // keys instead of looping up to a possibly invalid GIT_CONFIG_COUNT.
+  for (const key of Object.keys(env)) {
+    const canonical = windows ? key.toUpperCase() : key;
+    const name = GIT_CONFIG_INPUT.test(canonical) ? canonical : names.get(canonical);
+    if (name && env[key] !== undefined) identity[name] = env[key];
+  }
+  return identity;
+}
+
 type Snapshot = Record<string, string | undefined>;
 
 const SNAPSHOT_KEY = Symbol.for('codebuddy.operatorOnlyEnvSnapshot');
@@ -49,7 +74,7 @@ type GlobalWithSnapshot = typeof globalThis & { [SNAPSHOT_KEY]?: Snapshot };
 export function captureOperatorOnlyEnv(env: NodeJS.ProcessEnv = process.env): void {
   const store = globalThis as GlobalWithSnapshot;
   if (store[SNAPSHOT_KEY]) return;
-  const snapshot: Snapshot = {};
+  const snapshot: Snapshot = gitIdentityEnv(env);
   for (const name of OPERATOR_ONLY_ENV) snapshot[name] = env[name];
   const profile = snapshot.CODEBUDDY_HOME?.trim();
   // Resolve once before a CLI option changes the working directory.
@@ -63,10 +88,23 @@ export function operatorOnlyEnvValue(name: (typeof OPERATOR_ONLY_ENV)[number]): 
   return snapshot ? snapshot[name] : null;
 }
 
+export function operatorGitIdentityEnv(): NodeJS.ProcessEnv {
+  const source = (globalThis as GlobalWithSnapshot)[SNAPSHOT_KEY] ?? process.env;
+  return gitIdentityEnv(source);
+}
+
 /** Undo what a `.env` file set for an operator-only variable. */
 export function restoreOperatorOnlyEnv(env: NodeJS.ProcessEnv = process.env): void {
   const snapshot = (globalThis as GlobalWithSnapshot)[SNAPSHOT_KEY];
   if (!snapshot) return;
+  // Project files can introduce new numbered entries as well as override
+  // existing ones. Restore the entire captured set, including in Windows workers.
+  for (const key of Object.keys(env)) {
+    if (GIT_CONFIG_INPUT.test(process.platform === 'win32' ? key.toUpperCase() : key)) delete env[key];
+  }
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (GIT_CONFIG_INPUT.test(key) && value !== undefined) env[key] = value;
+  }
   for (const name of OPERATOR_ONLY_ENV) {
     const value = snapshot[name];
     if (value === undefined) delete env[name];

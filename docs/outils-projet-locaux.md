@@ -8,6 +8,14 @@ En session ou avec `buddy mcp serve`, les chemins de `json_query`, `csv_preview`
 
 `archive` résout ses chemins relatifs depuis le répertoire où Code Buddy est lancé. Il crée le parent de la destination si nécessaire, après contrôle de la destination. ZIP utilise le support intégré. Les formats TAR requièrent un exécutable `tar` qui prend en charge la compression choisie. Les règles d’accès s’appliquent aux chemins et aux liens résolus.
 
+## Lancement des scripts du projet
+
+`lint_project` et `format_project` lancent le paquet `eslint` ou `prettier` installé dans le projet ou à la racine de son dépôt Git. Un paquet, ou un dossier `node_modules` entier, lié hors du dépôt est refusé. `test_runner` et `build_project` lancent `npm run test` et `npm run build` avec un `npm` extérieur au projet. Ces quatre outils n’utilisent pas de shell pour démarrer le programme et lui donnent l’environnement filtré, sans clés ni jetons, sans `GIT_*` ni `NPM_CONFIG_*`. Le script de `package.json` reste du code du projet : il peut lancer ce qu’il veut.
+
+## Mentions `@git`
+
+`@git log`, `@git diff` et `@git blame <fichier>` acceptent une liste d’options d’affichage et de choix des commits, des révisions, puis des chemins du projet. Sans `--`, le premier mot qui est un fichier existant ou contient un joker commence les chemins. Pour un fichier supprimé, écrire `@git log -- ancien.ts`. Pour une branche qui a le nom d’un dossier, écrire `@git log docs --`. La syntaxe de chemin propre à Git, comme `:(top)` ou `:/`, est refusée.
+
 ## Dépendances locales
 
 - `sbom_generate` inventorie les manifestes installés dans `node_modules`. Si le dossier manque, restaurer les dépendances du projet avec son gestionnaire de paquets puis relancer.

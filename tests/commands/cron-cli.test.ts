@@ -259,6 +259,19 @@ describe('buildCronJobUpdates', () => {
     }
   });
 
+  it('rejects --skill-request when no --skill task is provided', () => {
+    expect(buildCronJobSpec('j', {
+      every: '1000',
+      message: 'hi',
+      skillRequest: 'cleanup request',
+    })).toMatchObject({ error: expect.stringMatching(/--skill-request.*--skill/) });
+
+    expect(buildCronJobUpdates(sampleJob(), {
+      name: 'Renamed',
+      skillRequest: 'cleanup request',
+    })).toMatchObject({ error: expect.stringMatching(/--skill-request.*--skill/) });
+  });
+
   it('rejects conflicting script and skill task updates', () => {
     const r = buildCronJobUpdates(sampleJob(), {
       script: JSON.stringify({ executable: 'npm' }),

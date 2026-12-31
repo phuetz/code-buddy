@@ -32,7 +32,7 @@ function functionBody(signature: string): string {
 
 function devQuitPath(): string {
   const beforeQuit = indexSource.slice(indexSource.indexOf("app.on('before-quit'"));
-  const start = beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL) {');
+  const start = beforeQuit.indexOf('if (process.env.VITE_DEV_SERVER_URL && !lastWindowClosed) {');
   expect(start, 'dev fast quit path not found in main/index.ts').toBeGreaterThanOrEqual(0);
   return withoutComments(beforeQuit.slice(start, beforeQuit.indexOf('return;', start)));
 }
@@ -74,4 +74,19 @@ describe('main quit sequence stops the workflow bridge', () => {
       expect(quitPath).not.toMatch(/workflowBridge\.shutdown\(/);
     }
   });
+});
+
+it('routes last-window quit through the same guarded stop as signals and direct quit', () => {
+  const close = functionBody("app.on('window-all-closed'");
+  expect(close).toContain("process.platform !== 'darwin' || process.env.VITE_DEV_SERVER_URL");
+  expect(close).toContain('app.quit()');
+  expect(close).not.toContain('cleanupSandboxResources()');
+  expect(indexSource).toContain('process.on(sig, () => app.quit())');
+  const quit = functionBody("app.on('before-quit'");
+  const guard = quit.indexOf('if (!isCleaningUp)');
+  expect(guard).toBeGreaterThanOrEqual(0);
+  for (const stop of ['stopAutonomyTicks()', 'browserOperatorBridge?.dispose()']) {
+    expect(quit.indexOf(stop)).toBeGreaterThan(guard);
+    expect(quit.indexOf(stop)).toBeLessThan(quit.indexOf('await cleanupSandboxResources()'));
+  }
 });

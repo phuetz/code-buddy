@@ -1,3 +1,5 @@
+import { missingCompressor } from '../helpers/archive-programs.js';
+import { canCreateSymlink, directoryLink } from '../setup/platform-fixtures.js';
 import { initializeWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
@@ -41,20 +43,20 @@ describe('archive write boundaries', () => {
     expect((await new ArchiveTool().create(['source.txt'], { outputPath: output })).success).toBe(false);
     expect(fs.existsSync(output)).toBe(false);
   });
-  it.skipIf(process.platform === 'win32')('refuses ZIP extraction through an existing directory symlink', async () => {
-    fs.symlinkSync(outside, 'escape'); zip('escape/payload.txt');
+  it('refuses ZIP extraction through an existing directory symlink', async () => {
+    fs.symlinkSync(outside, 'escape', directoryLink); zip('escape/payload.txt');
     expect((await new ArchiveTool().extract('input.zip', { outputDir: work })).success).toBe(false);
     expect(fs.existsSync(path.join(outside, 'payload.txt'))).toBe(false);
   });
-  it.skipIf(process.platform === 'win32')('refuses creation through an output symlink', async () => {
-    fs.symlinkSync(outside, 'escape');
+  it('refuses creation through an output symlink', async () => {
+    fs.symlinkSync(outside, 'escape', directoryLink);
     const output = path.join(work, 'escape', 'leak.zip');
     expect((await new ArchiveTool().create(['source.txt'], { outputPath: output })).success).toBe(false);
     expect(fs.existsSync(path.join(outside, 'leak.zip'))).toBe(false);
   });
   for (const linkType of ['symbolic', 'hard']) {
-    it.skipIf(process.platform === 'win32')(`refuses TAR ${linkType} links before extraction`, async () => {
-      if (linkType === 'symbolic') fs.symlinkSync(outside, 'escape');
+    it.skipIf(linkType === 'symbolic' && !canCreateSymlink('dir'))(`refuses TAR ${linkType} links before extraction`, async () => {
+      if (linkType === 'symbolic') fs.symlinkSync(outside, 'escape', 'dir');
       else fs.linkSync('source.txt', 'escape');
       execFileSync('tar', ['cf', 'input.tar', 'source.txt', 'escape']);
       fs.unlinkSync('escape');
@@ -64,13 +66,15 @@ describe('archive write boundaries', () => {
     });
   }
   for (const [extension, flag] of [['tar.gz', 'z'], ['tar.bz2', 'j'], ['tar.xz', 'J']]) {
-    it.skipIf(process.platform === 'win32')(`extracts normal ${extension} with metadata checks`, async () => {
+    it(`extracts normal ${extension} with metadata checks`, async (ctx) => {
+      const missing = missingCompressor(extension);
+      if (missing) ctx.skip(missing);
       execFileSync('tar', [`c${flag}f`, `input.${extension}`, 'source.txt']);
       expect((await new ArchiveTool().extract(`input.${extension}`, { outputDir: path.join(work, 'out') })).success).toBe(true);
       expect(fs.readFileSync('out/source.txt', 'utf8')).toBe('safe');
     });
   }
-  it.skipIf(process.platform === 'win32')('checks actual TAR paths even when preservePaths is false', async () => {
+  it('checks actual TAR paths even when preservePaths is false', async () => {
     fs.mkdirSync('.git/hooks', { recursive: true }); fs.writeFileSync('.git/hooks/probe', 'payload');
     execFileSync('tar', ['cf', 'input.tar', '.git/hooks/probe']); fs.unlinkSync('.git/hooks/probe');
     expect((await new ArchiveTool().extract('input.tar', { outputDir: work, preservePaths: false })).success).toBe(false);
@@ -83,7 +87,7 @@ describe('archive write boundaries', () => {
     expect((await tool.extract(output, { outputDir: path.join(work, 'out') })).success).toBe(true);
     expect(fs.readFileSync('out/source.txt', 'utf8')).toBe('safe');
   });
-  it.skipIf(process.platform === 'win32')('creates a missing TAR parent and allows extraction', async () => {
+  it('creates a missing TAR parent and allows extraction', async () => {
     const tool = new ArchiveTool();
     const output = path.join('archives', 'new', 'safe.tar.gz');
     expect((await tool.create(['source.txt'], { format: 'tar.gz', outputPath: output })).success).toBe(true);

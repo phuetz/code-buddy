@@ -63,15 +63,6 @@ vi.mock('../../src/tools/bash/streaming-executor.js', () => ({
   executeStreaming: vi.fn(),
 }));
 
-vi.mock('../../src/security/bash-parser.js', () => ({
-  parseBashCommand: () => ({
-    commands: [],
-    pipes: [],
-    redirects: [],
-    isValid: true,
-  }),
-}));
-
 vi.mock('../../src/checkpoints/checkpoint-manager.js', () => ({
   getCheckpointManager: () => ({ checkpointBeforeEdit: vi.fn() }),
 }));
@@ -118,13 +109,10 @@ async function assertBufferedSpawn(): Promise<void> {
   await tool.execute(command);
 
   const shellConfiguration = getShellConfiguration();
-  const dispatchedCommand = shellConfiguration.shell === 'bash'
-    ? expect.stringContaining(command)
-    : command;
   expect(mocks.spawn).toHaveBeenCalledWith(
     shellConfiguration.executable,
-    [...shellConfiguration.argsPrefix, dispatchedCommand],
-    expect.objectContaining({ shell: false }),
+    [...shellConfiguration.argsPrefix, command],
+    expect.objectContaining({ shell: false, env: expect.objectContaining({ NoDefaultCurrentDirectoryInExePath: '1', CODEBUDDY_TOOL_SUBPROCESS: '1' }) }),
   );
   tool.dispose();
 }

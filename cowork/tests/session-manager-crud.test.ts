@@ -5,13 +5,19 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseInstance } from '../src/main/db/database';
 import type { Session } from '../src/renderer/types';
 
-vi.mock('electron', () => ({
-  app: {
-    isPackaged: false,
-    getPath: () => '/tmp',
-    getVersion: () => '0.0.0',
-  },
-}));
+vi.mock('electron', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const userData = mkdtempSync(join(tmpdir(), 'cowork-session-'));
+  return {
+    app: {
+      isPackaged: false,
+      getPath: () => userData,
+      getVersion: () => '0.0.0',
+    },
+  };
+});
 
 vi.mock('electron-store', () => {
   class MockStore<T extends Record<string, unknown>> {
@@ -1093,6 +1099,24 @@ describe('SessionManager file attachment processing', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('records only the current turn even when the runner reports no first token', async () => {
+    const manager = new SessionManager(makeDb(), vi.fn()) as unknown as PrivateSessionManager;
+    const session: Session = {
+      id: 'latency-turn', title: 'Latency', status: 'idle', memoryEnabled: false,
+      mountedPaths: [], allowedTools: [], model: 'test-model', createdAt: 1, updatedAt: 1,
+      intelligence: {
+        thinkingLevel: 'minimal', fastMode: true, executionLocation: 'local', latencyBudgetMs: 700,
+        lastLatency: { firstTokenMs: 5000, measuredAt: 1 },
+      },
+    };
+    manager.ensureSandboxInitialized = vi.fn(async () => undefined);
+    manager.runSessionTitleGeneration = vi.fn(async () => undefined);
+    manager.agentRunner = { run: vi.fn(async () => undefined), cancel: vi.fn() };
+    await manager.processPrompt(session, 'Hello');
+    expect(session.intelligence?.latencyHistory).toHaveLength(1);
+    expect(session.intelligence?.lastLatency?.firstTokenMs).toBeUndefined();
   });
 
   it('routes attachment-only Word documents through the workshop prompt', async () => {

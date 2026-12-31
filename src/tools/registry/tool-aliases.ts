@@ -37,7 +37,7 @@ export { CANONICAL_NAME, TOOL_ALIASES } from './tool-alias-map.js';
 class AliasITool implements ITool {
   readonly name: string;
   readonly description: string;
-  private primary: ITool;
+  readonly primary: ITool;
 
   constructor(aliasName: string, primaryTool: ITool) {
     this.name = aliasName;
@@ -102,6 +102,11 @@ class AliasITool implements ITool {
 // ============================================================================
 // Factory
 // ============================================================================
+
+/** Inspect the actual delegate, never infer an editor implementation from its name. */
+export function unwrapToolAlias(tool: ITool | undefined): ITool | undefined {
+  return tool instanceof AliasITool ? tool.primary : tool;
+}
 
 /**
  * Given a list of registered tools, build alias ITool wrappers for each

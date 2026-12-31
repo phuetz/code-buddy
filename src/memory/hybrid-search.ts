@@ -122,6 +122,10 @@ export class BM25Index {
     this.updateAvgDocLength();
   }
 
+  getDocument(id: string): string | undefined {
+    return this.documents.get(id);
+  }
+
   getDocumentCount(): number {
     return this.documents.size;
   }
@@ -288,7 +292,7 @@ export class HybridMemorySearch {
 
     return scores.slice(0, limit).map(s => ({
       key: s.key,
-      value: '', // Value will be filled in during merge from BM25 or looked up
+      value: this.bm25Index.getDocument(s.key) ?? '',
       score: s.score,
       source: 'semantic' as const,
     }));

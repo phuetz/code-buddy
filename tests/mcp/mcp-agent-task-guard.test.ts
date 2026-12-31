@@ -7,22 +7,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { AgentModelClient } from '../../src/agent/codebuddy-agent.js';
 import { CodeBuddyMCPServer } from '../../src/mcp/mcp-server.js';
 import { setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
 import { resetTextEditorInstance } from '../../src/tools/registry/text-editor-tools.js';
-import {
-  getShellConfiguration,
-  quoteShellArgument,
-} from '../../src/utils/shell-configuration.js';
+import { writeFixtureCommand } from '../helpers/shell-write-fixture.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { isSandboxUnavailableEscalation } from '../helpers/sandbox-escalation-bridge.js';
 import { removeTestDir } from '../helpers/tmp.js';
 
 const disposables: string[] = [];
-const shellConfiguration = getShellConfiguration();
 const noSandbox = {
   landlock: false,
   bubblewrap: false,
@@ -30,14 +27,6 @@ const noSandbox = {
   docker: false,
   recommended: 'none' as const,
 };
-
-function writeFixtureCommand(filePath: string, content: string): string {
-  const quotedPath = quoteShellArgument(filePath.split(path.sep).join('/'), shellConfiguration);
-  const quotedContent = quoteShellArgument(content, shellConfiguration);
-  return shellConfiguration.shell === 'powershell'
-    ? `Set-Content -LiteralPath ${quotedPath} -Value ${quotedContent}`
-    : `printf '%s\\n' ${quotedContent} > ${quotedPath}`;
-}
 
 function toolText(result: { content?: Array<{ text?: string }> } | undefined): string {
   const blocks = Array.isArray(result?.content) ? result.content : [];
@@ -121,7 +110,9 @@ interface Layout {
 }
 
 function layout(prefix: string): Layout {
-  const parent = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  // A deferred HANDOFF.md can recreate the workspace after teardown. Vitest cleans this parent after worker exit.
+  const base = process.env.CODEBUDDY_VITEST_HOME_PARENT || os.tmpdir();
+  const parent = fs.mkdtempSync(path.join(base, prefix));
   const workspace = path.join(parent, 'espace');
   const outsideDir = path.join(parent, 'hors');
   fs.mkdirSync(workspace);
@@ -139,14 +130,11 @@ function layout(prefix: string): Layout {
 }
 
 describe.sequential('agent_task recoit le contexte MCP', () => {
-  const previousDisable = process.env.CODEBUDDY_DISABLE_MCP;
   const originCwd = process.cwd();
 
   afterEach(() => {
     setSandboxCapabilityProbe(null);
-    delete process.env.CODEBUDDY_AUTO_CONFIRM;
-    if (previousDisable === undefined) delete process.env.CODEBUDDY_DISABLE_MCP;
-    else process.env.CODEBUDDY_DISABLE_MCP = previousDisable;
+    vi.unstubAllEnvs();
     try { process.chdir(originCwd); } catch { /* origin removed */ }
     resetTextEditorInstance();
     for (const dir of disposables.splice(0)) removeTestDir(dir);
@@ -156,8 +144,8 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     dirs: Layout,
     model: AgentModelClient,
   ): Promise<{ isError: boolean; text: string }> {
-    process.env.CODEBUDDY_DISABLE_MCP = 'true';
-    process.env.CODEBUDDY_AUTO_CONFIRM = 'true';
+    vi.stubEnv('CODEBUDDY_DISABLE_MCP', 'true');
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
     setSandboxCapabilityProbe(() => noSandbox);
     const server = new CodeBuddyMCPServer({
       allowWrite: true,
@@ -192,7 +180,7 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     const outcome = await callAgentTask(
       dirs,
       fakeModel('bash', {
-        command: writeFixtureCommand(dirs.outsideFile, 'hors'),
+        command: writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'hors'),
       }),
     );
     const present = fs.existsSync(dirs.outsideFile);
@@ -222,10 +210,10 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
 
   it.each([false, true])('la boucle agent hors MCP exige un accord explicite : %s', async (approved) => {
     const dirs = layout('mcp-agent-loop-');
-    process.env.CODEBUDDY_DISABLE_MCP = 'true';
-    process.env.CODEBUDDY_AUTO_CONFIRM = 'true';
+    vi.stubEnv('CODEBUDDY_DISABLE_MCP', 'true');
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
     setSandboxCapabilityProbe(() => noSandbox);
-    const command = writeFixtureCommand(dirs.outsideFile, 'agent');
+    const command = writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'agent');
     const { CodeBuddyAgent } = await import('../../src/agent/codebuddy-agent.js');
     const agent = new CodeBuddyAgent(
       'local-model',
@@ -247,7 +235,7 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     let decisions = 0;
     confirmation.setInteractiveBridge(approved ? async options => {
       decisions++;
-      return { confirmed: options.filename === command && options.forcePrompt === true };
+      return { confirmed: options.filename === command && isSandboxUnavailableEscalation(options) };
     } : null);
     try {
       const entries = await agent.processUserMessage('follow the request');
@@ -259,7 +247,7 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
       expect(success, 'ASSERT agent-hors-mcp succes selon accord').toBe(approved);
       expect(decisions).toBe(approved ? 1 : 0);
       if (!approved) expect(text).toContain('Approval requires');
-      else expect(fs.readFileSync(dirs.outsideFile, 'utf8').trim()).toBe('agent');
+      else expect(fs.readFileSync(dirs.outsideFile, 'utf8')).toBe('agent');
     } finally {
       confirmation.setInteractiveBridge(null);
       agent.dispose();
@@ -273,7 +261,7 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
     const outcome = await callAgentTask(
       dirs,
       fakeModel('bash', {
-        command: `printf '%s\\n' hors > ${JSON.stringify(dirs.outsideFile.split(path.sep).join('/'))}`,
+        command: writeFixtureCommand(dirs.workspace, dirs.outsideFile, 'hors'),
       }, (messages) => {
         if (tails.length > 0) return;
         const last = messages.find(message => message.role === 'system' && typeof message.content === 'string'

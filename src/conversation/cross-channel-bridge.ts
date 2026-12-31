@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
 import {
   appendFile,
   chmod,
@@ -7,16 +7,16 @@ import {
   open,
   readFile,
   stat,
-  unlink,
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import type { ChannelType, ContentType } from '../channels/core.js';
 import { getChannelManager } from '../channels/core.js';
 import { resolveUserName } from '../companion/user-name.js';
+import { journalLockState, tryJournalLock } from '../utils/file-lock.js';
 import { logger } from '../utils/logger.js';
-import { writeFileAtomic } from '../utils/atomic-write.js';
+import { writeFileAtomic, writeFileAtomicSync } from '../utils/atomic-write.js';
 import {
   resolvePrefetchedTurnContextForConversation,
   type PrefetchedTurnContext,
@@ -41,6 +41,8 @@ export interface CrossChannelConversationEvent extends ConversationTurn {
   conversationId: string;
   origin: ConversationOrigin;
   timestamp: string;
+  /** A recovered inbound line has not yet been claimed by a message handler. */
+  awaitingRetry?: boolean;
   externalId?: string;
   channel?: ChannelType;
   channelId?: string;
@@ -215,6 +217,9 @@ function eventIsSafeForSharedConversation(event: CrossChannelConversationEvent):
   return event.origin !== 'cowork' || isSafeCoworkSharedContent(event.content);
 }
 
+/** Orders the durable copies made within the same millisecond. */
+let keptTurnSequence = 0;
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -308,44 +313,80 @@ function eventIsValid(value: unknown): value is CrossChannelConversationEvent {
   );
 }
 
-async function journalContainsDuplicate(
+// O_APPEND is preserved. Only the newly written bytes are read back.
+async function appendVerified(file: string, text: string): Promise<void> {
+  const expected = Buffer.from(text);
+  await appendFile(file, text, { encoding: 'utf8', mode: 0o600 });
+  const reader = await open(file, 'r');
+  try {
+    const offset = (await reader.stat()).size - expected.length;
+    const tail = Buffer.alloc(expected.length);
+    if (offset < 0 || (await reader.read(tail, 0, tail.length, offset)).bytesRead !== tail.length ||
+        !tail.equals(expected)) throw new Error('incomplete journal append');
+  } finally {
+    await reader.close();
+  }
+}
+
+async function existingClaim(
   historyPath: string,
   candidate: CrossChannelConversationEvent,
-): Promise<boolean> {
+  recovering: boolean,
+  failedAppend: boolean,
+  assertOwned: () => void,
+): Promise<DurableTurnClaim | undefined> {
   let raw: string;
   try {
     raw = await readFile(historyPath, 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw error;
+  }
+  // The existing deduplication pass also gives us the last byte. Seal a
+  // valid final object or isolate a fragment before accepting any duplicate.
+  if (raw && !raw.endsWith('\n')) {
+    assertOwned();
+    await appendVerified(historyPath, '\n');
+    raw += '\n';
   }
   const candidateConversationId = boundedPersistedMetadata(candidate.conversationId);
   const candidateId = boundedPersistedMetadata(candidate.id);
   const candidateExternalId = candidate.externalId
     ? externalDedupKey(candidate.origin, candidate.externalId)
     : undefined;
-  return raw
-    .split(/\r?\n/)
-    .some((line) => {
-      if (!line.trim()) return false;
-      try {
-        const persisted = JSON.parse(line) as unknown;
-        if (!eventIsValid(persisted)) return false;
-        if (
-          boundedPersistedMetadata(persisted.conversationId) !== candidateConversationId
-        ) {
-          return false;
-        }
-        if (boundedPersistedMetadata(persisted.id) === candidateId) return true;
-        return Boolean(
-          candidateExternalId &&
-          persisted.externalId &&
-          externalDedupKey(persisted.origin, persisted.externalId) === candidateExternalId
-        );
-      } catch {
-        return false;
+  const lines = raw.split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (!line.trim()) continue;
+    let persisted: unknown;
+    try {
+      persisted = JSON.parse(line);
+    } catch { continue; }
+    if (!eventIsValid(persisted) ||
+        boundedPersistedMetadata(persisted.conversationId) !== candidateConversationId) continue;
+    if (recovering && index === 0 && 'compacted' in persisted && persisted.compacted === true &&
+        candidate.timestamp < persisted.timestamp) {
+      logger.warn('[conversation-bridge] Skipping a recovery copy older than the retained history window. Its delivery cannot be confirmed.');
+      return 'duplicate';
+    }
+    if (candidateExternalId && persisted.externalId &&
+        externalDedupKey(persisted.origin, persisted.externalId) === candidateExternalId) {
+      // A reported append failure can still have left a complete line.
+      // Only a failed copy of that exact event can mark it as unhandled.
+      // An explicit false fences off leftover copies after the retry wins.
+      const repair = failedAppend && persisted.id === candidateId && persisted.awaitingRetry === undefined;
+      const retry = persisted.awaitingRetry === true && !candidate.awaitingRetry;
+      if ((repair || retry) && candidate.origin === 'channel' &&
+          candidate.role === 'user' && persisted.role === 'user') {
+        persisted.awaitingRetry = repair;
+        lines[index] = JSON.stringify(persisted);
+        await writeFileAtomic(historyPath, lines.join('\n'), { beforeRename: assertOwned });
+        return repair ? 'duplicate' : 'committed';
       }
-    });
+      return 'duplicate';
+    }
+    if (boundedPersistedMetadata(persisted.id) === candidateId) return 'duplicate';
+  }
+  return undefined;
 }
 
 function mirroredLabel(event: CrossChannelConversationEvent, companionName: string): string {
@@ -455,6 +496,10 @@ export class CrossChannelConversationBridge {
   private persistenceQueue: Promise<void> = Promise.resolve();
   /** Commit + mirror operations are ordered so Telegram cannot see Lisa before the user turn. */
   private deliveryQueue: Promise<void> = Promise.resolve();
+  /** Turns the journal does not hold yet, with the path of their durable copy when there is one. */
+  private readonly waiting = new Map<CrossChannelConversationEvent, string | undefined>();
+  private readonly failed = new Set<CrossChannelConversationEvent>();
+  private closing = false;
 
   constructor(
     readonly config: CrossChannelBridgeConfig = resolveCrossChannelBridgeConfig(),
@@ -464,7 +509,8 @@ export class CrossChannelConversationBridge {
     this.now = dependencies.now ?? (() => new Date());
     this.createId = dependencies.createId ?? randomUUID;
     this.voiceMirrorContent = dependencies.voiceMirrorContent ?? voiceMirrorContentForEvent;
-    this.loadPersistedHistory();
+    this.loadPersistedHistory(true);
+    this.resumeKeptTurns();
   }
 
   isActive(): boolean {
@@ -507,9 +553,138 @@ export class CrossChannelConversationBridge {
     return renderSharedRelationshipContext(this.relationshipSnapshot());
   }
 
-  /** Wait for this process' queued journal appends (tests and graceful shutdown). */
+  /** Wait for this process' queued journal appends and mirrors. */
   async flush(): Promise<void> {
     await Promise.all([this.persistenceQueue, this.deliveryQueue]);
+  }
+
+  /** Wait for the local journal only: a slow messaging service must not hold it back. */
+  async flushJournal(): Promise<void> {
+    await this.persistenceQueue;
+  }
+
+  /**
+   * First step of a shutdown. The journal lock can be held for longer than a process may take
+   * to leave, so every turn still waiting is copied to its own file, synchronously, and so is
+   * any turn that arrives later. The next bridge opened on this journal writes the copies.
+   * Returns how many turns have neither been written nor copied: at 0 the process can end at
+   * any moment without losing one.
+   */
+  prepareToClose(): number {
+    this.closing = true;
+    let exposed = 0;
+    for (const [event, copy] of this.waiting) {
+      if (!copy && !this.keepTurn(event)) exposed += 1;
+    }
+    return exposed;
+  }
+
+  private get keptTurnsDirectory(): string {
+    return `${this.config.historyPath}.pending`;
+  }
+
+  private keepTurn(event: CrossChannelConversationEvent): boolean {
+    // Names sort in the order of the turns, within a process and from one start to the next.
+    const order = [Date.now(), keptTurnSequence++].map((part) => String(part).padStart(15, '0'));
+    const copy = join(this.keptTurnsDirectory, `${order.join('-')}-${randomUUID()}.json`);
+    try {
+      mkdirSync(this.keptTurnsDirectory, { recursive: true, mode: 0o700 });
+      const kept = persistedEventWithin(event, journalByteLimit(this.config));
+      writeFileAtomicSync(copy, `${JSON.stringify(kept)}\n`);
+      this.waiting.set(event, copy);
+      return true;
+    } catch (error) {
+      logger.warn(
+        `[conversation-bridge] turn not kept for the next start: ${error instanceof Error ? error.message : String(error)}`
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Write the turns a previous process had to leave behind. The duplicate check made under the
+   * journal lock covers a copy already written, by that process or by another reader. They are
+   * not mirrored: their moment has passed.
+   */
+  private resumeKeptTurns(): void {
+    if (!this.config.persist) return;
+    let names: string[];
+    try {
+      names = readdirSync(this.keptTurnsDirectory).filter((name) => name.endsWith('.json')).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      const copy = join(this.keptTurnsDirectory, name);
+      try {
+        const event = JSON.parse(readFileSync(copy, 'utf8')) as unknown;
+        if (!eventIsValid(event) || !eventIsSafeForSharedConversation(event)) {
+          throw new Error('not a shared conversation turn');
+        }
+        this.waiting.set(event, copy);
+        void this.enqueuePersist(event, true);
+      } catch (error) {
+        // Another process may have just written this turn and removed its copy.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        logger.warn(
+          `[conversation-bridge] kept turn ${name} is unreadable: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+  }
+
+  private enqueuePersist(event: CrossChannelConversationEvent, replay = false): Promise<DurableTurnClaim> {
+    const committed = this.persistenceQueue.then(async () => {
+      // Retry only earlier failures. An explicit transport retry of the same
+      // external ID must itself be allowed to win the durable claim.
+      for (const previous of this.failed) {
+        if (event.externalId && previous.origin === event.origin && previous.externalId === event.externalId) continue;
+        await this.persistWaiting(previous, true);
+      }
+      const claim = await this.persistWaiting(event, replay);
+      if (claim !== 'failed' && event.externalId) {
+        for (const previous of this.failed) {
+          if (previous.origin === event.origin && previous.externalId === event.externalId) {
+            this.forgetWaiting(previous);
+          }
+        }
+      }
+      return claim;
+    });
+    // Keep the queue alive after a failed append; callers still receive the
+    // precise claim result through `committed`.
+    this.persistenceQueue = committed.then(
+      () => undefined,
+      () => undefined,
+    );
+    return committed;
+  }
+
+  private async persistWaiting(event: CrossChannelConversationEvent, replay: boolean): Promise<DurableTurnClaim> {
+    const claim = await this.persist(event, replay);
+    if (claim === 'failed') {
+      if (event.origin === 'channel' && event.role === 'user' && event.externalId) event.awaitingRetry = true;
+      this.failed.add(event);
+      if (!this.waiting.get(event)) this.keepTurn(event);
+    } else {
+      this.forgetWaiting(event);
+    }
+    return claim;
+  }
+
+  private forgetWaiting(event: CrossChannelConversationEvent): void {
+    const copy = this.waiting.get(event);
+    if (copy) {
+      try {
+        unlinkSync(copy);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          logger.warn('[conversation-bridge] written copy remains pending removal');
+        }
+      }
+    }
+    this.waiting.delete(event);
+    this.failed.delete(event);
   }
 
   async recordVoiceTurn(turn: ConversationTurn, externalId?: string): Promise<boolean> {
@@ -571,11 +746,16 @@ export class CrossChannelConversationBridge {
     if (!this.matchesChannel(input.channel, input.channelId, input.threadId)) return 'failed';
     const content = input.content.replace(/\s+/g, ' ').trim();
     if (!content) return 'failed';
-    if (
-      input.externalId &&
-      this.externalIds.has(externalDedupKey('channel', input.externalId))
-    ) {
-      return 'duplicate';
+    if (input.externalId && this.externalIds.has(externalDedupKey('channel', input.externalId))) {
+      // A complete line may be visible before its failed copy has been replayed.
+      await this.persistenceQueue;
+      for (const previous of this.failed) {
+        if (previous.awaitingRetry && previous.externalId === input.externalId) {
+          if (await this.enqueuePersist(previous, true) === 'failed') return 'failed';
+        }
+      }
+      this.loadPersistedHistory();
+      if (this.externalIds.has(externalDedupKey('channel', input.externalId))) return 'duplicate';
     }
     const appended = this.appendChannelTurn(input);
     return appended ? appended.committed : 'duplicate';
@@ -645,7 +825,9 @@ export class CrossChannelConversationBridge {
     return this.enqueueCommittedDelivery(appended.committed, async () => {
       if (!this.config.mirrorCowork || !target) return true;
       try {
-        return await this.deliver(target, mirroredLabel(event, this.config.companionName), 'text');
+        const delivered = await this.deliver(target, mirroredLabel(event, this.config.companionName), 'text');
+        if (!delivered) logger.warn('[conversation-bridge] Cowork mirror failed after local acceptance');
+        return delivered;
       } catch (error) {
         logger.warn(
           `[conversation-bridge] Cowork mirror failed: ${error instanceof Error ? error.message : String(error)}`
@@ -713,34 +895,40 @@ export class CrossChannelConversationBridge {
     this.eventIds.add(boundedPersistedMetadata(event.id));
     if (input.externalId) this.externalIds.add(externalDedupKey(input.origin, input.externalId));
     this.trimEventWindow();
-    const committed = this.config.persist
-      ? this.persistenceQueue.then(() => this.persist(event))
-      : Promise.resolve<DurableTurnClaim>('committed');
-    if (this.config.persist) {
-      // Keep the queue alive after a failed append; callers still receive the
-      // precise claim result through `committed`.
-      this.persistenceQueue = committed.then(
-        () => undefined,
-        () => undefined,
-      );
-    }
-    return { event, committed };
+    if (!this.config.persist) return { event, committed: Promise.resolve('committed') };
+    this.waiting.set(event, undefined);
+    if (this.closing) this.keepTurn(event);
+    return { event, committed: this.enqueuePersist(event) };
   }
 
-  private loadPersistedHistory(): void {
+  private lockAdvice(): string {
+    return `After a crash, remove ${this.config.historyPath}.lock manually only if no other Code Buddy instance is running, including in other containers.`;
+  }
+
+  private loadPersistedHistory(opening = false): void {
     if (!this.config.persist || !existsSync(this.config.historyPath)) return;
     try {
       const lockPath = `${this.config.historyPath}.lock`;
-      if (existsSync(lockPath)) {
-        try {
-          const lockAge = Date.now() - statSync(lockPath).mtimeMs;
-          // A Windows replacement fallback rewrites the destination under this
-          // lock. Keep the last complete in-memory view until that short
-          // critical section ends instead of parsing a transient partial file.
-          if (lockAge <= JOURNAL_LOCK_STALE_MS) return;
-        } catch {
-          return;
+      let lock: ReturnType<typeof journalLockState> = 'free';
+      try {
+        const info = lstatSync(lockPath, { throwIfNoEntry: false });
+        if (info?.isDirectory()) {
+          lock = journalLockState(readdirSync(lockPath));
+        } else if (info && (!info.isFile() || info.size !== 0 || Date.now() - info.mtimeMs < JOURNAL_LOCK_STALE_MS)) {
+          lock = 'unknown';
         }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') lock = 'unknown';
+      }
+      // Keep the last complete view while a writer is active.
+      if (lock !== 'free') {
+        if (opening) {
+          const advice = lock === 'busy'
+            ? `Wait for the writer holding ${lockPath} to finish. If the wait continues, check for a crash on the host or in another container. A write timeout will show recovery steps.`
+            : this.lockAdvice();
+          logger.warn(`[conversation-bridge] history unavailable while locked. ${advice}`);
+        }
+        return;
       }
       const historyStat = statSync(this.config.historyPath);
       const mtimeMs = historyStat.mtimeMs;
@@ -773,7 +961,10 @@ export class CrossChannelConversationBridge {
           this.events.push(event);
           this.eventIds.add(eventId);
         }
-        if (event.externalId) this.externalIds.add(externalDedupKey(event.origin, event.externalId));
+        if (event.awaitingRetry !== undefined) {
+          const local = this.events.find(item => boundedPersistedMetadata(item.id) === eventId);
+          if (local) local.awaitingRetry = event.awaitingRetry;
+        }
       }
       this.events.sort((left, right) => left.timestamp.localeCompare(right.timestamp));
       this.trimEventWindow();
@@ -807,73 +998,144 @@ export class CrossChannelConversationBridge {
     this.externalIds.clear();
     for (const event of this.events) {
       this.eventIds.add(boundedPersistedMetadata(event.id));
-      if (event.externalId) this.externalIds.add(externalDedupKey(event.origin, event.externalId));
+      if (event.externalId && !event.awaitingRetry) {
+        this.externalIds.add(externalDedupKey(event.origin, event.externalId));
+      }
     }
   }
 
-  private async persist(event: CrossChannelConversationEvent): Promise<DurableTurnClaim> {
-    const lockPath = `${this.config.historyPath}.lock`;
-    let lock: Awaited<ReturnType<typeof open>> | undefined;
-    let claimed = false;
-    try {
-      const historyDirectory = dirname(this.config.historyPath);
-      await mkdir(historyDirectory, { recursive: true, mode: 0o700 });
-      const lockDeadline = Date.now() + JOURNAL_LOCK_WAIT_MS;
-      while (!lock && Date.now() <= lockDeadline) {
+  /** Erase the local shared journal and its recovery files as one queued operation. */
+  clearHistory(): Promise<void> {
+    const clearing = this.persistenceQueue.then(() => this.withJournalLock(async (assertOwned) => {
+      try {
+        let names: string[] = [];
         try {
-          lock = await open(lockPath, 'wx', 0o600);
-          break;
+          names = readdirSync(this.keptTurnsDirectory);
         } catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code !== 'EEXIST') throw error;
-          try {
-            const lockStat = await stat(lockPath);
-            if (Date.now() - lockStat.mtimeMs >= JOURNAL_LOCK_STALE_MS) {
-              await unlink(lockPath);
-              continue;
-            }
-          } catch {
-            continue;
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+        const file = this.config.historyPath;
+        const temporary = /^\.tmp\.[1-9]\d*\.[a-f0-9]{12}$/;
+        for (const name of names) {
+          const copy = /^\d{15}-\d{15}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.json/.exec(name);
+          if (name.endsWith('.json') || (copy && temporary.test(name.slice(copy[0].length)))) {
+            assertOwned();
+            unlinkSync(join(this.keptTurnsDirectory, name));
           }
-          const remainingMs = lockDeadline - Date.now();
-          if (remainingMs <= 0) break;
-          await delay(Math.min(JOURNAL_LOCK_RETRY_MS, remainingMs));
+        }
+        for (const name of readdirSync(dirname(file))) {
+          if (name.startsWith(basename(file)) && temporary.test(name.slice(basename(file).length))) {
+            assertOwned();
+            unlinkSync(join(dirname(file), name));
+          }
+        }
+        try {
+          assertOwned();
+          unlinkSync(file);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      } catch (error) {
+        throw new Error('Cannot clear shared history. Check journal and .pending permissions and retry.', { cause: error });
+      }
+      for (const event of this.failed) this.waiting.delete(event);
+      this.failed.clear();
+      this.events.splice(0, this.events.length, ...this.waiting.keys());
+      this.trimEventWindow();
+      this.lastHistorySize = this.lastHistoryMtimeMs = -1;
+    }));
+    this.persistenceQueue = clearing.catch(() => undefined);
+    return clearing;
+  }
+
+  private async withJournalLock<T>(operation: (assertOwned: () => void) => Promise<T>): Promise<T> {
+    const file = this.config.historyPath;
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    const deadline = Date.now() + JOURNAL_LOCK_WAIT_MS;
+    do {
+      const lock = tryJournalLock(file, JOURNAL_LOCK_STALE_MS);
+      if (lock) {
+        const assertOwned = () => {
+          if (!lock.owned()) throw new Error('conversation journal lock lost');
+        };
+        try {
+          return await operation(assertOwned);
+        } finally {
+          if (lock.owned()) lock.release();
         }
       }
-      if (!lock) throw new Error('conversation journal lock timed out');
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(JOURNAL_LOCK_RETRY_MS, remaining));
+    } while (Date.now() <= deadline);
+    throw new Error(`conversation journal lock timed out. ${this.lockAdvice()}`);
+  }
 
-      const maxBytes = journalByteLimit(this.config);
-      const persistedEvent = persistedEventWithin(event, maxBytes);
-      // The optimistic in-memory check cannot see another process between its
-      // load and append. Recheck both idempotency keys under the journal lock.
-      if (await journalContainsDuplicate(this.config.historyPath, persistedEvent)) {
-        // This process lost an inter-process idempotency race. Roll back its
-        // optimistic projection so a subsequent reload cannot contain both
-        // the local phantom event and the winner's persisted event.
-        const localIndex = this.events.findIndex((candidate) => candidate === event);
-        if (localIndex >= 0) this.events.splice(localIndex, 1);
-        this.trimEventWindow();
-        return 'duplicate';
-      }
-      await appendFile(this.config.historyPath, `${JSON.stringify(persistedEvent)}\n`, {
-        encoding: 'utf8',
-        mode: 0o600,
+  private async persist(event: CrossChannelConversationEvent, replay: boolean): Promise<DurableTurnClaim> {
+    let claimed = false;
+    try {
+      return await this.withJournalLock(async (check) => {
+        const assertOwned = () => {
+          try {
+            check();
+          } catch (error) {
+            claimed = false;
+            throw error;
+          }
+        };
+        const maxBytes = journalByteLimit(this.config);
+        const unhandled = replay && event.origin === 'channel' && event.role === 'user' && event.externalId;
+        const persistedEvent = persistedEventWithin(unhandled ? { ...event, awaitingRetry: true } : event, maxBytes);
+        // The optimistic in-memory check cannot see another process between its
+        // load and append. Recheck both idempotency keys under the journal lock.
+        const copy = this.waiting.get(event);
+        // A different reader may have committed or cleared this copy while we waited.
+        let removed = false;
+        if (copy) {
+          try {
+            await stat(copy);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+            removed = true;
+          }
+        }
+        const existing = removed ? 'duplicate'
+          : await existingClaim(this.config.historyPath, persistedEvent, Boolean(copy), event.awaitingRetry === true, assertOwned);
+        if (existing) {
+          // A retry consumes the original line. A losing writer also keeps
+          // only the original, never a second optimistic projection.
+          const localIndex = this.events.findIndex((candidate) => candidate === event);
+          if (localIndex >= 0) this.events.splice(localIndex, 1);
+          if (existing === 'committed') {
+            for (const old of this.events) {
+              if (old.origin === event.origin && old.externalId === event.externalId) old.awaitingRetry = false;
+            }
+          }
+          this.trimEventWindow();
+          return existing;
+        }
+        assertOwned();
+        await appendVerified(this.config.historyPath, `${JSON.stringify(persistedEvent)}\n`);
+        assertOwned();
+        claimed = true;
+        try {
+          await chmod(this.config.historyPath, 0o600);
+        } catch {
+          /* advisory on Windows */
+        }
+
+        const historyStat = await stat(this.config.historyPath);
+        if (historyStat.size > maxBytes) {
+          await this.compactPersistedHistory(assertOwned);
+        }
+        assertOwned();
+        return 'committed';
       });
-      claimed = true;
-      try {
-        await chmod(this.config.historyPath, 0o600);
-      } catch {
-        /* advisory on Windows */
-      }
-
-      const historyStat = await stat(this.config.historyPath);
-      if (historyStat.size > maxBytes) await this.compactPersistedHistory();
-      return 'committed';
     } catch (error) {
       logger.warn(
         `[conversation-bridge] history append failed: ${error instanceof Error ? error.message : String(error)}`
       );
-      // Once appendFile succeeds the claim is durable even if a later stat or
+      // Once the line is read back the claim is durable even if a later stat or
       // compaction step fails. Delivery may proceed exactly once. Otherwise
       // remove the optimistic event/external ID so the same update can retry.
       if (!claimed) {
@@ -882,24 +1144,11 @@ export class CrossChannelConversationBridge {
         this.trimEventWindow();
       }
       return claimed ? 'committed' : 'failed';
-    } finally {
-      try {
-        await lock?.close();
-      } catch {
-        /* best effort */
-      }
-      if (lock) {
-        try {
-          await unlink(lockPath);
-        } catch {
-          /* another recovery path may already have removed it */
-        }
-      }
     }
   }
 
   /** Called only while holding the cross-process journal lock. */
-  private async compactPersistedHistory(): Promise<void> {
+  private async compactPersistedHistory(assertOwned: () => void): Promise<void> {
     const raw = await readFile(this.config.historyPath, 'utf8');
     const candidates = raw
       .split(/\r?\n/)
@@ -920,18 +1169,21 @@ export class CrossChannelConversationBridge {
       .slice(-this.config.maxEvents);
     const maxBytes = journalByteLimit(this.config);
     const retained: CrossChannelConversationEvent[] = [];
-    let retainedBytes = 0;
+    // Mark the window in the same atomic replacement, without a side file.
+    const markerBytes = Buffer.byteLength(',"compacted":true');
+    let retainedBytes = markerBytes;
     for (let index = candidates.length - 1; index >= 0; index -= 1) {
-      const candidate = persistedEventWithin(candidates[index]!, maxBytes);
+      const candidate = persistedEventWithin(candidates[index]!, maxBytes - markerBytes);
       const candidateBytes = Buffer.byteLength(`${JSON.stringify(candidate)}\n`, 'utf8');
       if (retained.length > 0 && retainedBytes + candidateBytes > maxBytes) break;
       retained.unshift(candidate);
       retainedBytes += candidateBytes;
     }
+    if (retained[0]) Object.assign(retained[0], { compacted: true });
     const serialized = retained.length > 0
       ? `${retained.map((item) => JSON.stringify(item)).join('\n')}\n`
       : '';
-    await writeFileAtomic(this.config.historyPath, serialized);
+    await writeFileAtomic(this.config.historyPath, serialized, { beforeRename: assertOwned });
   }
 }
 

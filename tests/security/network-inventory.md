@@ -301,21 +301,25 @@ guard src/voice/voicebox-tts.ts guardedModelFetch guardedModelFetch guardedModel
 guard src/wizard/environment-detection.ts modelFetch
 guard src/wizard/onboarding.ts checkAutomaticNetwork
 guard src/wizard/provider-onboarding.ts modelFetch modelFetch
-launch cowork/src/main/autonomy/autonomy-daemon-bridge.ts execFile
-launch cowork/src/main/claude/agent-runner.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync spawn
+launch cowork/src/main/autonomy/autonomy-daemon-bridge.ts execFile execImpl
+launch cowork/src/main/claude/agent-runner.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync originalExecute originalExecute spawn
+launch cowork/src/main/comfy-lab/comfy-lab-service.ts this.openExternal
 launch cowork/src/main/diff/hunk-diff-service.ts execFileSync execFileSync
 launch cowork/src/main/fleet/discovery.ts spawn
 launch cowork/src/main/git/git-bridge.ts execFileSync
-launch cowork/src/main/hooks/hooks-bridge.ts spawn
-launch cowork/src/main/index.ts execFileSync execFileSync shell.openExternal shell.openExternal shell.openExternal shell.openExternal shell.openExternal
+launch cowork/src/main/hooks/hooks-bridge.ts spawnHook
+launch cowork/src/main/index.ts BrowserWindow BrowserWindow BrowserWindow execFileSync execFileSync shell.openExternal shell.openExternal shell.openExternal shell.openExternal shell.openExternal shell.openPath shell.openPath shell.openPath shell.showItemInFolder shell.showItemInFolder shell.showItemInFolder shell.showItemInFolder
 launch cowork/src/main/ipc/config-model-ipc.ts shell.openExternal
+launch cowork/src/main/ipc/logs-ipc.ts shell.openPath
 launch cowork/src/main/ipc/spec-next-ipc.ts spawn
-launch cowork/src/main/launcher/live-launcher-bridge.ts this.spawnImpl
+launch cowork/src/main/launcher/live-launcher-bridge.ts this.spawnImpl this.spawnSyncImpl
 launch cowork/src/main/mcp/gui-operate-server.ts execFileAsync spawn spawn spawn
-launch cowork/src/main/mcp/mcp-manager.ts execAsync execFileAsync execFileAsync shell.openExternal spawn
+launch cowork/src/main/mcp/mcp-manager.ts StdioClientTransport execAsync execFileAsync execFileAsync shell.openExternal spawn
+launch cowork/src/main/mcp/mcp-oauth.ts this._openExternal
 launch cowork/src/main/mcp/software-dev-server-example.ts exec execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync
 launch cowork/src/main/meeting/local-speaker-diarization.ts spawn
-launch cowork/src/main/meeting/meeting-display-audio.ts spawn spawnSync
+launch cowork/src/main/meeting/meeting-display-audio.ts spawn spawnSync this.spawnProcess this.spawnSyncProcess
+launch cowork/src/main/nav-credentials.ts promisify(execFile)
 launch cowork/src/main/quickask-appshot-ipc.ts execFileSync execFileSync
 launch cowork/src/main/sandbox/lima-agent/index.ts spawn spawn
 launch cowork/src/main/sandbox/lima-bridge.ts execAsync execAsync execAsync execAsync execAsync execAsync execFileAsync spawn spawn spawn
@@ -327,6 +331,7 @@ launch cowork/src/main/sandbox/wsl-bridge.ts execFileAsync execFileAsync execFil
 launch cowork/src/main/skills/plugin-runtime-service.ts execFileAsync execSync execSync
 launch cowork/src/main/studio/child-env.ts spawn
 launch cowork/src/main/studio/command-runner.ts this.spawnImpl this.spawnImpl
+launch cowork/src/main/studio/github-service.ts this.exec this.exec this.exec this.exec
 launch cowork/src/main/studio/preview-probe-service.ts spawn
 launch cowork/src/main/studio/site-export-service.ts spawn
 launch cowork/src/main/studio/studio-versions-service.ts execFile
@@ -334,6 +339,7 @@ launch cowork/src/main/studio2/deploy-service.ts execFileAsync execFileAsync
 launch cowork/src/main/studio2/git-service.ts gitFileAsync
 launch cowork/src/main/testing/test-runner-bridge.ts spawn spawnSync
 launch cowork/src/main/tools/tool-executor.ts spawn spawn
+launch cowork/src/main/updater.ts updater.quitAndInstall
 launch cowork/src/main/voice/kyutai-bridge.ts spawn
 launch cowork/src/main/voice/system-dictation.ts execFile nodeExecFile
 launch cowork/src/main/voice/tts-bridge.ts spawn
@@ -341,22 +347,22 @@ launch cowork/src/main/voice/voice-bridge.ts spawn
 launch cowork/src/main/workflow-service.ts spawn
 launch src/action/index.ts execSync
 launch src/agent/autonomous/agentic-coding-edits.ts execAsync
-launch src/agent/autonomous/agentic-coding-runner.ts execAsync execAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync
+launch src/agent/autonomous/agentic-coding-runner.ts execAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync
 launch src/agent/autonomous/edit-proposal-producer.ts spawn spawn
 launch src/agent/autonomous/fleet-tick-handler.ts execFileP
 launch src/agent/autonomous/verification-loop.ts execFileAsync
 launch src/agent/background-tasks.ts spawn spawnSync spawnSync
-launch src/agent/dev-loop/dev-loop.ts spawnSync
+launch src/agent/dev-loop/dev-loop.ts runWindowsCommandSync spawnSync
 launch src/agent/dev-loop/structural-gate.ts execFileAsync
 launch src/agent/film/film-producer.ts spawn
 launch src/agent/film/video-studio.ts spawn
-launch src/agent/hermes-browser-backends.ts Stagehand spawnSync
+launch src/agent/hermes-browser-backends.ts Stagehand playwright.chromium.launch spawnSync stagehand.init
 launch src/agent/hermes-runtime-backends.ts spawnSync spawnSync spawnSync
 launch src/agent/hermes-runtime-lifecycle.ts spawnSync
 launch src/agent/multi-agent/agent-tools.ts execSync
 launch src/agent/parallel/advanced-parallel-executor.ts spawn
 launch src/agent/repair/iterative-repair.ts spawn
-launch src/agent/research-script-job-runner.ts spawn
+launch src/agent/research-script-job-runner.ts spawnTimed
 launch src/agent/scope-awareness.ts execFileAsync
 launch src/agent/self-improvement/evolution/archived-experiment.ts execFileSync
 launch src/agent/self-improvement/evolution/evolution-engine.ts execFileSync execFileSync spawn
@@ -369,22 +375,27 @@ launch src/analytics/code-evolution.ts execFileSync execFileSync execFileSync
 launch src/analytics/codebase-heatmap.ts execSync execSync
 launch src/analytics/repo-explainer-collector.ts execFileSync execFileSync
 launch src/automation/polls.ts execSync
-launch src/browser-automation/browser-operator-executor.ts Stagehand
+launch src/browser-automation/browser-manager.ts browserType.launch
+launch src/browser-automation/browser-operator-executor.ts Stagehand this.stagehand.init
+launch src/browser-automation/browser-tool.ts this.manager.launch
 launch src/browser-automation/browser-use-runner.ts spawn spawnSync
 launch src/browser-automation/camofox-runner.ts spawn
 launch src/browser-automation/chrome-discovery.ts execSync execSync execSync execSync
-launch src/browser/controller.ts spawn
+launch src/browser/controller.ts browserInstance.launch spawn
 launch src/browser/embedded-browser.ts spawn spawn spawn
 launch src/canvas/canvas-manager.ts execFileAsync
 launch src/capture/captured-bridge.ts spawn
+launch src/capture/screen-recorder.ts this.doSpawn this.doSpawn
 launch src/capture/screen-watcher.ts execFile
 launch src/catalog/generate.ts execFileSync
+launch src/channels/companion-channel-turn.ts execFn
 launch src/channels/pro/enhanced-commands.ts execFileSync execFileSync execFileSync execFileSync execSync
 launch src/checkpoints/ghost-snapshot.ts execFileAsync
 launch src/cli/headless.ts execFileSync
-launch src/codebuddy/providers/provider-agy-cli.ts spawn
-launch src/codebuddy/providers/provider-claude-cli.ts (this.config.spawn??spawn)
-launch src/codebuddy/providers/provider-gemini-cli.ts spawn spawn
+launch src/cloud/cloud-task-subprocess.ts forkFn
+launch src/codebuddy/providers/provider-agy-cli.ts spawnTimed
+launch src/codebuddy/providers/provider-claude-cli.ts (this.config.spawn??spawnTimed)
+launch src/codebuddy/providers/provider-gemini-cli.ts spawnTimed spawnTimed
 launch src/commands/assistant.ts execFileSync
 launch src/commands/changelog.ts execFile
 launch src/commands/cli/catalog-command.ts execFileSync
@@ -392,38 +403,41 @@ launch src/commands/cli/evolve-command.ts execFileSync execFileSync
 launch src/commands/cli/fleet-mission-commands.ts execFileSync
 launch src/commands/cli/ruche-command.ts execFileSync
 launch src/commands/cli/screen-commands.ts execFile execFile
-launch src/commands/cli/speak-command.ts execSync
+launch src/commands/cli/speak-command.ts execFileSync
 launch src/commands/delegate.ts execFileAsync
 launch src/commands/dev/golden-path.ts execFileSync execFileSync execFileSync execFileSync execFileSync
 launch src/commands/dev/issue-pipeline.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execSync
 launch src/commands/dev/workflows.ts execSync
 launch src/commands/gpu-worker.ts execFile
-launch src/commands/handlers/batch-handlers.ts execFileSync execFileSync
+launch src/commands/handlers/batch-handlers.ts execFileSync execFileSync spawnFn
 launch src/commands/handlers/dev-handlers.ts execSync execSync
 launch src/commands/handlers/extra-handlers.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync spawnSync spawnSync
 launch src/commands/handlers/pr-handlers.ts execFileSync execFileSync execFileSync execFileSync execFileSync spawnSync spawnSync spawnSync spawnSync spawnSync
 launch src/commands/handlers/worktree-handlers.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync
 launch src/commands/influencer.ts spawn
+launch src/commands/login-chatgpt.ts open
 launch src/commands/login-xai.ts openModule.default
 launch src/commands/ollama.ts spawn
 launch src/commands/scrape.ts spawn
+launch src/commands/share.ts open
+launch src/commands/spec-next.ts execFileSync
 launch src/commands/token.ts spawn
 launch src/commands/try.ts execFile
 launch src/commands/update.ts execSync execSync
 launch src/companion/assistant-config.ts execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync
 launch src/companion/attached-image-grounding.ts spawn
-launch src/companion/camera.ts nodeExecFile nodeSpawn
-launch src/companion/companion-mode.ts nodeExecFile nodeExecFile
+launch src/companion/camera.ts nodeExecFile nodeSpawn runtime.execFile runtime.spawn
+launch src/companion/companion-mode.ts nodeExecFile nodeExecFile runtime.execFile
 launch src/companion/idle-loop.ts spawn
 launch src/companion/inner-life.ts execFile
-launch src/config/advanced-config.ts execSync
+launch src/config/advanced-config.ts execFileSync
 launch src/config/secret-ref.ts execFileSync execSync
 launch src/context/codebase-map.ts execFileAsync
 launch src/context/git-context.ts spawn
 launch src/context/lm-resizer-compressor.ts spawnImpl
 launch src/context/lm-resizer-diagnostics.ts run run run
 launch src/context/smart-preloader.ts spawn
-launch src/daemon/agent-task-executor.ts doSpawn doSpawn
+launch src/daemon/agent-task-executor.ts doSpawn doSpawn spawnKillable
 launch src/daemon/campaign/store.ts spawnSync
 launch src/daemon/daemon-manager.ts fork
 launch src/daemon/killable-spawn.ts spawn
@@ -441,6 +455,7 @@ launch src/desktop-automation/permission-manager.ts execAsync execAsync execSync
 launch src/desktop-automation/screen-recorder.ts execSync execSync execSync execSync execSync spawn
 launch src/desktop-automation/smart-snapshot.ts execAsync execAsync execAsync execAsync execAsync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync
 launch src/desktop-automation/system-control.ts execFileSync execFileSync execFileSync execFileSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync
+launch src/desktop-automation/visual-regions.ts promisify(execFile)
 launch src/desktop-automation/window-evidence.ts exec exec exec
 launch src/desktop-automation/windows-native-provider.ts execSync execSync spawn
 launch src/desktop/installer.ts execFileSync runNpm runNpm runNpm
@@ -448,21 +463,23 @@ launch src/desktop/launcher.ts spawn
 launch src/docs/config.ts execFileSync execFileSync
 launch src/doctor/assistant-runtime.ts execFile
 launch src/doctor/index.ts execSync execSync execSync
+launch src/fleet/capability-registry.ts pty.spawn
 launch src/fleet/peer-tool-bridge.ts spawn
 launch src/git/safe-worktree-removal.ts execFileSync execFileSync
 launch src/git/worktree-sessions.ts execFileSync execFileSync execFileSync
 launch src/gpu-worker/gpu-media-worker-server.ts spawn
 launch src/hardware/gpu-monitor.ts execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync
 launch src/harness/mission-store.ts execFileSync execFileSync
-launch src/hooks/advanced-hooks.ts spawn
-launch src/hooks/hook-manager.ts spawn
-launch src/hooks/hook-runner.ts spawn
-launch src/hooks/hook-system.ts spawn
-launch src/hooks/lifecycle-hooks.ts spawn
-launch src/hooks/smart-hooks.ts spawn
-launch src/hooks/user-hooks.ts spawn spawnSync
+launch src/hooks/advanced-hooks.ts spawnHook
+launch src/hooks/hook-manager.ts spawnHook
+launch src/hooks/hook-process.ts spawnTimed spawnTimed
+launch src/hooks/hook-runner.ts spawnHook
+launch src/hooks/hook-system.ts spawnHook
+launch src/hooks/lifecycle-hooks.ts spawnHook
+launch src/hooks/smart-hooks.ts spawnHook
+launch src/hooks/user-hooks.ts runWindowsCommandSync spawnHook spawnSync
 launch src/inference/inference-optimizer.ts execSync
-launch src/input/context-mentions.ts execAsync execAsync execAsync execFileAsync
+launch src/input/context-mentions.ts execAsync execAsync execFileAsync
 launch src/input/multimodal-input.ts spawn spawn
 launch src/input/text-to-speech.ts spawn spawn spawn spawn spawn spawn
 launch src/input/voice-control.ts spawn spawn spawn spawn spawn spawn spawn
@@ -472,42 +489,54 @@ launch src/integrations/cicd-integration.ts spawn spawn
 launch src/integrations/code-review.ts spawn
 launch src/integrations/git-platform-integration.ts execSync execSync
 launch src/integrations/github-actions.ts spawn spawn
-launch src/integrations/json-rpc/server.ts execAsync execAsync execAsync execAsync execAsync
-launch src/integrations/mcp/mcp-server.ts execAsync execAsync execAsync execAsync execAsync execAsync execAsync
+launch src/integrations/host-command.ts runFile runShell
+launch src/integrations/json-rpc/server.ts integrationCommand integrationCommand integrationCommand integrationCommand integrationSearch
+launch src/integrations/mcp/mcp-server.ts integrationCommand integrationCommand integrationCommand integrationCommand integrationCommand integrationCommand integrationSearch
 launch src/integrations/pr-session-linker.ts execFileAsync
 launch src/integrations/tailscale.ts execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync
 launch src/intelligence/proactive-suggestions.ts execSync execSync execSync execSync execSync
+launch src/intents/intent-checker.ts spawnProcess
 launch src/interpreter/computer/os.ts execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execFileAsync execSync spawn spawn spawn spawn spawn spawn
 launch src/interpreter/computer/skills.ts execAsync
-launch src/lsp/lsp-client.ts spawn
+launch src/lsp/lsp-client.ts spawn this.launchServer
+launch src/mcp/guard-stdio-start.ts startStdio.call
 launch src/mcp/mcp-client.ts spawn
-launch src/mcp/mcp-oauth.ts exec
+launch src/mcp/mcp-oauth.ts execFile
 launch src/mcp/mcp-resources.ts execSync
-launch src/memory/adapters/cli-memory-adapters.ts spawn spawn
+launch src/mcp/transports.ts (StdioClientTransportasunknownas(config:typeoftransportConfig)=>StdioClientTransport) StdioClientTransport
+launch src/memory/adapters/cli-memory-adapters.ts spawnTimed spawnTimed
 launch src/memory/buddy-memory-client.ts spawn
+launch src/memory/ocr-memory-pipeline.ts createWorker
 launch src/modes/code-review.ts spawn
 launch src/nodes/transports/process-runner.ts spawn spawnSync
 launch src/observability/run-viewer.ts execSync
 launch src/openclaw/gateway-bridge.ts execFile
 launch src/plugins/code-explorer/CodeExplorerManager.ts execFileSync execFileSync execSync spawn spawn spawn
 launch src/plugins/git-plugin-installer.ts execFile
+launch src/plugins/isolated-plugin-runner.ts Worker
+launch src/plugins/sandbox-worker.ts Worker
 launch src/protocols/acp/acp-agentic-runner.ts spawn
 launch src/providers/chatgpt-models.ts spawnSync
+launch src/providers/codex-oauth.ts open
+launch src/providers/gemini-oauth.ts open
+launch src/providers/xai-oauth.ts open
+launch src/research/paper-qa/pdf-structure.ts tesseractModule.createWorker
 launch src/runtime/runtime-status.ts execFileSync execFileSync execFileSync
 launch src/sandbox/auto-sandbox.ts spawnSync
 launch src/sandbox/docker-sandbox.ts execFile execSync execSync spawn spawnSync spawnSync
 launch src/sandbox/openshell-backend.ts spawn
-launch src/sandbox/os-sandbox.ts spawn spawn spawn spawn spawn
+launch src/sandbox/os-sandbox.ts spawn spawn spawn spawnTimed
 launch src/sandbox/ssh-sandbox.ts spawnSync this.spawnImpl this.spawnImpl
-launch src/scheduler/pre-check-runner.ts spawn
-launch src/scheduler/script-runner.ts spawn
+launch src/scheduler/pre-check-runner.ts spawnTimed
+launch src/scheduler/script-runner.ts spawnTimed
 launch src/scheduler/watchdog-handlers.ts spawn
 launch src/scripting/builtins.ts execSync execSync spawn spawn
 launch src/scripting/codebuddy-bindings.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execSync execSync execSync
 launch src/security/dependency-vuln-scanner.ts execSync
+launch src/security/host-command-sync.ts execFileSync
 launch src/security/native-sandbox.ts run spawnSync
 launch src/security/powershell-parser.ts spawnSync
-launch src/security/sandboxed-terminal.ts spawn spawn
+launch src/security/project-tool.ts execFileSync spawnTimed
 launch src/security/security-audit.ts execSync execSync execSync
 launch src/security/tracked-secret-shell.ts run
 launch src/security/user-data-scope.ts execFileSync
@@ -516,9 +545,10 @@ launch src/sensory/elevenlabs-library.ts spawnSync
 launch src/sensory/reachy-process.ts spawn
 launch src/sensory/resident-conversation.ts spawn
 launch src/sensory/robot-gpu-nvml.ts run
-launch src/sensory/sensory-action-executor.ts spawn spawn
+launch src/sensory/sensory-action-executor.ts spawnTimed spawnTimed
 launch src/sensory/speech-reaction.ts spawn spawn spawn spawn spawn
 launch src/sensory/voice-loop.ts spawn spawn
+launch src/sensory/voice-playback-duck.ts promisify(execFile)
 launch src/sensory/voice-playback-observer.ts spawn
 launch src/server/mobile/voice-note.ts spawn spawn
 launch src/server/tls-config.ts execFileSync execFileSync
@@ -527,20 +557,19 @@ launch src/sidecar/sidecar-bridge.ts spawn
 launch src/skills/bash-injection.ts execFileSync
 launch src/skills/eligibility.ts spawnSync
 launch src/skills/skill-sources.ts execFileSync execFileSync
-launch src/speculative/shadow-workspace.ts spawn spawnSync
+launch src/speculative/shadow-workspace.ts spawn spawnSync this.spawnFn
 launch src/talk-mode/providers/edge-tts.ts spawn spawn spawn
 launch src/talk-mode/providers/pocket-tts.ts spawn spawn
 launch src/tasks/background-tasks.ts spawn
 launch src/templates/project-scaffolding.ts spawn
-launch src/testing/auto-lint.ts spawn
-launch src/testing/auto-test.ts spawn
 launch src/tools/app-server-tool.ts spawn spawn spawnSync
-launch src/tools/archive-tool.ts spawn spawn spawn spawn spawn spawn spawn spawn
+launch src/tools/archive-tool.ts execFile spawn spawn spawn spawn spawn spawn
 launch src/tools/auto-commit.ts execFileAsync
-launch src/tools/bash/bash-tool.ts spawn spawn spawn
+launch src/tools/bash/bash-tool.ts spawnTimed spawnTimed
 launch src/tools/bash/rtk-rewrite.ts spawn
-launch src/tools/bash/streaming-executor.ts spawn
-launch src/tools/build-project-tool.ts execFile
+launch src/tools/bash/streaming-executor.ts spawnTimed
+launch src/tools/browser-tool.ts browserLauncher.launch
+launch src/tools/browser/playwright-tool.ts chromium.launch
 launch src/tools/changelog-generator.ts execSync execSync
 launch src/tools/clipboard-tool.ts execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync execSync spawn spawn spawn spawn spawnSync spawnSync spawnSync spawnSync spawnSync spawnSync spawnSync
 launch src/tools/code-exec-preflight.ts spawn
@@ -556,31 +585,27 @@ launch src/tools/docker-tool.ts spawn
 launch src/tools/enhanced-search.ts spawn
 launch src/tools/env-doctor-tool.ts execFileAsync
 launch src/tools/execute-code-rpc-invoker.ts spawn
-launch src/tools/execute-code-runner.ts spawn
+launch src/tools/execute-code-runner.ts spawnTimed
 launch src/tools/export-tool.ts execFileSync
-launch src/tools/format-project-tool.ts execFile
 launch src/tools/git-summary-tool.ts execFileAsync
 launch src/tools/git-tool.ts spawn
 launch src/tools/gui-tool.ts execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execFileSync execSync
-launch src/tools/interactive-bash.ts spawn
 launch src/tools/kubernetes-tool.ts spawn spawn
-launch src/tools/lint-project-tool.ts execFile
-launch src/tools/lint-runner.ts spawnSync spawnSync spawnSync
+launch src/tools/markdown-convert.ts this.spawnFn
+launch src/tools/mcp/mcp-manager.ts StdioClientTransport
 launch src/tools/merge-conflict-tool.ts spawnSync
 launch src/tools/notebook-tool.ts execFileAsync execFileAsync execFileAsync spawn
-launch src/tools/ocr-tool.ts this.spawnImpl
+launch src/tools/ocr-tool.ts createWorker this.execFileImpl this.execFileSyncImpl this.execSyncImpl this.execSyncImpl this.execSyncImpl this.spawnImpl
 launch src/tools/office-macro-tool.ts execAsync
 launch src/tools/post-write-syntax-check.ts spawnSync
 launch src/tools/process-tool.ts execSync
 launch src/tools/qr-tool.ts spawnSync
 launch src/tools/registry/code-graph-tools.ts execSync execSync
-launch src/tools/registry/lessons-tools.ts spawnSync spawnSync
+launch src/tools/registry/lessons-tools.ts spawnTimed
 launch src/tools/registry/subagent-isolation.ts execFileAsync
 launch src/tools/screenshot-tool.ts execAsync execAsync execSync execSync execSync execSync spawn spawn spawn spawn
 launch src/tools/search-diagnostics.ts spawn
 launch src/tools/search.ts spawn
-launch src/tools/test-generator.ts execAsync execAsync
-launch src/tools/test-runner-tool.ts execFile
 launch src/tools/text-to-speech-tool.ts options.spawnImpl
 launch src/tools/video-tool.ts spawn spawn spawn spawn
 launch src/tools/video/film-assemble.ts spawn
@@ -596,24 +621,30 @@ launch src/tools/video/youtube-master-quality.ts execFile execFile
 launch src/tools/video/youtube-storyboard.ts resolveYtdlp spawn
 launch src/tools/vision/blender-render.ts spawn
 launch src/tools/vision/object-detection.ts spawn
+launch src/tools/vision/ocr-tool.ts createWorker
 launch src/tools/voice-input.ts execAsync execAsync execAsync execAsync execAsync spawn
+launch src/tools/web-scrape-tool.ts spawnProcess
 launch src/ui/clipboard-manager.ts exec exec
 launch src/ui/interactive-shell-handoff.ts spawnSync
 launch src/ui/sound-notifications.ts exec exec exec exec
 launch src/ui/status-line.ts execSync
 launch src/undo/checkpoint-manager.ts spawn
 launch src/utils/audio-player.ts execFile execFileAsync
+launch src/utils/child-timeout.ts Worker spawn spawn spawnSync spawnSync spawnSync spawnSync
 launch src/utils/clipboard.ts execSync execSync execSync execSync execSync execSync execSync
+launch src/utils/command-exists.ts runtime.spawn
 launch src/utils/confirmation-service.ts spawn
 launch src/utils/git-safety.ts execFileSync
-launch src/utils/rtk-compressor.ts execSync
 launch src/utils/shell-snapshot.ts execSync
 launch src/utils/terminal-notifications.ts spawn spawn spawn
+launch src/utils/windows-job.ts execFileSync execFileSync
+launch src/utils/windows-tree-worker.ts spawn
 launch src/voice/local-tts.ts spawn spawn
 launch src/voice/local-whisper.ts spawn
 launch src/voice/speech-adapters.ts spawn spawn
 launch src/voice/speech-recognition.ts execFileAsync
 launch src/voice/stt-gpu.ts execFile
+launch src/widgets/widget-image-renderer.ts launch.call launch.call launcher.launch
 launch src/wizard/ollama-install.ts spawn
 launch src/wizard/onboarding.ts spawn
 launch src/workspace/workspace-config.ts execFileSync

@@ -1,3 +1,4 @@
+import { previewLines } from './tool-preview.js';
 import { withGitSafety } from '../utils/git-safety.js';
 /**
  * Git Merge Conflict Resolver Tool
@@ -147,18 +148,22 @@ export async function resolveAllConflicts(
   }
 
   const lines = fileContent.split('\n');
+  const safe = strategy === 'ai' && llmCall ? previewLines(fileContent) : undefined;
   // Process conflicts in reverse order so line indices remain stable
   const sorted = [...conflicts].sort((a, b) => b.startLine - a.startLine);
 
   for (const conflict of sorted) {
     let replacement: string;
 
-    if (strategy === 'ai' && llmCall) {
+    if (strategy === 'ai' && llmCall && safe) {
+      if (safe.slice(conflict.startLine - 1, conflict.endLine).some((line, i) => line !== lines[conflict.startLine - 1 + i])) {
+        throw new Error('Review this conflict locally. It contains redacted material.');
+      }
       // Build context: 5 lines before and after the conflict region
-      const contextBefore = lines
+      const contextBefore = safe
         .slice(Math.max(0, conflict.startLine - 6), conflict.startLine - 1)
         .join('\n');
-      const contextAfter = lines
+      const contextAfter = safe
         .slice(conflict.endLine, Math.min(lines.length, conflict.endLine + 5))
         .join('\n');
 
@@ -246,10 +251,12 @@ export async function executeResolveConflicts(args: {
     if (strategy === 'ai') {
       // In tool mode, we can't do AI resolution without an injected LLM call
       // Return conflict details so the agent can handle it
-      const details = conflicts.map((c, i) =>
-        `Conflict ${i + 1} (lines ${c.startLine}-${c.endLine}):\n` +
-        `  Ours (${c.oursLabel}):\n${indent(c.ours)}\n` +
-        `  Theirs (${c.theirsLabel}):\n${indent(c.theirs)}`
+      const safe = previewLines(fileContent);
+      const details = conflicts.map((c, i) => safe.slice(c.startLine - 1, c.endLine).includes('[REDACTED:private_key]')
+        ? `Conflict ${i + 1} (lines ${c.startLine}-${c.endLine}): [REDACTED:private_key]`
+        : `Conflict ${i + 1} (lines ${c.startLine}-${c.endLine}):\n` +
+        `  Ours (${c.oursLabel}):\n${indent(previewLines(c.ours).join('\n'))}\n` +
+        `  Theirs (${c.theirsLabel}):\n${indent(previewLines(c.theirs).join('\n'))}`
       ).join('\n\n');
 
       return {

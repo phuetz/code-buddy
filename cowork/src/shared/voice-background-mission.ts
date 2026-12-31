@@ -5,7 +5,7 @@
  * classification and display rules.
  */
 
-export type VoiceMissionDisplayStatus = 'queued' | 'running' | 'completed' | 'failed';
+export type VoiceMissionDisplayStatus = 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed';
 
 export interface VoiceBackgroundMissionInput {
   prompt: string;
@@ -65,7 +65,7 @@ export const VOICE_MISSION_EVENT = {
 
 const LONG_TASK_PATTERNS: Array<{ pattern: RegExp; reason: string; weight: number }> = [
   {
-    pattern: /\b(recherche approfondie|deep research|étude complète|analyse approfondie|audit complet)\b/iu,
+    pattern: /(?<![\p{L}\p{M}\p{N}_])(recherche approfondie|deep research|étude complète|analyse approfondie|audit complet)(?![\p{L}\p{M}\p{N}_])/iu,
     reason: 'recherche longue',
     weight: 3,
   },
@@ -75,7 +75,7 @@ const LONG_TASK_PATTERNS: Array<{ pattern: RegExp; reason: string; weight: numbe
     weight: 3,
   },
   {
-    pattern: /\b(plusieurs|multiple|en parallèle|parallèle|étapes?|phases?|puis|ensuite|et enfin)\b/iu,
+    pattern: /(?<![\p{L}\p{M}\p{N}_])(plusieurs|multiple|en parallèle|parallèle|étapes?|phases?|puis|ensuite|et enfin)(?![\p{L}\p{M}\p{N}_])/iu,
     reason: 'travail multi-étapes',
     weight: 2,
   },
@@ -91,7 +91,7 @@ const EXTERNAL_ACTION_PATTERN =
 
 /** Recommend a background mission without ever selecting it for the user. */
 export function assessVoiceMissionIntent(text: string): VoiceMissionAssessment {
-  const normalized = text.trim();
+  const normalized = text.trim().normalize('NFC');
   const reasons: string[] = [];
   let score = 0;
 
@@ -196,7 +196,7 @@ export function voiceMissionError(mission: VoiceMissionLike): string | undefined
 export function toVoiceMissionDisplayStatus(status: string): VoiceMissionDisplayStatus {
   if (status === 'completed') return 'completed';
   if (status === 'failed' || status === 'cancelled') return 'failed';
-  if (status === 'running' || status === 'waiting_approval') return 'running';
+  if (status === 'running' || status === 'waiting_approval') return status;
   return 'queued';
 }
 

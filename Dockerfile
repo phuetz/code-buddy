@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package files
-COPY package*.json check-node-version.cjs ./
+COPY package*.json check-node-version.cjs fix-pty-helper.cjs ./
 COPY packages ./packages
 
 # Install dependencies (including devDependencies for build)
@@ -134,7 +134,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package files and install
-COPY package*.json check-node-version.cjs ./
+COPY package*.json check-node-version.cjs fix-pty-helper.cjs ./
 COPY packages ./packages
 RUN npm ci
 

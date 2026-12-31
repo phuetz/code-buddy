@@ -6,9 +6,12 @@ import { pathToFileURL } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import * as pty from 'node-pty';
 
-const cliEntry = process.env.CODEBUDDY_TEST_CLI_ENTRY ?? resolve('src/cli-boot.ts');
+// `npm run validate` gives the product it has just built. Without it, a developer tests the sources.
+const cliEntry = resolve(process.env.CODEBUDDY_TEST_CLI_ENTRY ?? 'src/cli-boot.ts');
+const fromSource = cliEntry.endsWith('.ts');
+const loader = fromSource ? ['--import', pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href] : [];
 
-describe('first-hour real terminal lifecycle', () => {
+describe(`first-hour real terminal lifecycle (${fromSource ? 'sources' : 'built product'})`, () => {
   it('renders a prompt, logs the active provider, leaves TOOLS.md absent, and exits on Ctrl+C', async () => {
     const root = await mkdtemp(join(tmpdir(), 'first-hour-pty-'));
     const home = join(root, 'home');
@@ -29,10 +32,10 @@ describe('first-hour real terminal lifecycle', () => {
     let output = '';
     let exited = false;
     let exitCode: number | undefined;
-    const terminal = pty.spawn(process.execPath, ['--import', pathToFileURL(resolve('node_modules/tsx/dist/loader.mjs')).href, cliEntry], {
+    const terminal = pty.spawn(process.execPath, [...loader, cliEntry], {
       name: 'xterm-256color', cols: 100, rows: 35, cwd: project,
       env: { HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: join(home, '.config'), XDG_CACHE_HOME: join(home, '.cache'),
-        TMPDIR: root, PATH: process.env.PATH!, TERM: 'xterm-256color', CODEBUDDY_DISABLE_MCP: 'true', CODEBUDDY_TELEMETRY_ENABLED: 'false',
+        TMPDIR: root, TEMP: root, TMP: root, PATH: process.env.PATH!, TERM: 'xterm-256color', CODEBUDDY_DISABLE_MCP: 'true', CODEBUDDY_TELEMETRY_ENABLED: 'false',
         ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
         ...(process.env.WINDIR ? { WINDIR: process.env.WINDIR } : {}) },
     });

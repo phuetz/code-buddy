@@ -1,9 +1,13 @@
+import { getPermissionModeManager } from '../../src/security/permission-modes.js';
+import { ShadowWorkspace } from '../../src/speculative/shadow-workspace.js';
+import { MultiEditTool } from '../../src/tools/multi-edit.js';
+import { ApplyPatchTool } from '../../src/tools/apply-patch.js';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { TextEditorTool } from '../../src/tools/text-editor.js';
 import { maybeReviewGatedWrite } from '../../src/tools/review-gate-helper.js';
@@ -75,6 +79,40 @@ describe('GK29 shadow write-gate on the real editor path', () => {
     if (previousReview === undefined) delete process.env.CODEBUDDY_DIFF_REVIEW;
     else process.env.CODEBUDDY_DIFF_REVIEW = previousReview;
     fs.rmSync(testRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  it('keeps all four writes usable without starting shadow validation after a document import', async () => {
+    vi.stubEnv('CODEBUDDY_IMPORTED_SKILL_ROOTS', testRoot);
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { typecheck: 'node --version' } }));
+    const skill = path.join(testRoot, 'imported-document');
+    fs.mkdirSync(skill);
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '# Notes');
+    const editor = new TextEditorTool();
+    editor.setBaseDirectory(repo);
+    const multi = new MultiEditTool();
+    multi.setBaseDirectory(repo);
+    const launch = vi.fn(() => { throw new Error('unexpected launch'); });
+    const shadow = vi.spyOn(ShadowWorkspace.prototype, 'runSpeculative');
+    try {
+      await getPermissionModeManager().withModeAsync('dontAsk', async () => {
+        expect((await editor.create('proof.txt', 'one')).success).toBe(true);
+        expect((await editor.strReplace('proof.txt', 'one', 'two')).success).toBe(true);
+        expect((await multi.execute('proof.txt', [{ old_string: 'two', new_string: 'three' }])).success).toBe(true);
+        expect((await new ApplyPatchTool().execute({
+          patch: '*** Begin Patch\n*** Add File: other.txt\n+four\n*** End Patch',
+        }, repo)).success).toBe(true);
+        expect(fs.readFileSync(path.join(repo, 'proof.txt'), 'utf8')).toBe('three');
+        expect(shadow).not.toHaveBeenCalled();
+        const direct = new ShadowWorkspace(repo, launch);
+        expect(await direct.runSpeculative([])).toMatchObject({ unavailable: true, stdoutTail: expect.stringMatching(/imported skills/) });
+        expect((await direct.runWorkingTree()).unavailable).toBe(true);
+        expect(launch).not.toHaveBeenCalled();
+      });
+    } finally {
+      shadow.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('rejects a test-breaking edit without touching the real tree, then applies a valid one after ghost validation', async () => {

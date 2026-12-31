@@ -1,3 +1,4 @@
+import { runProjectTool } from '../security/project-tool.js';
 /**
  * Auto-Lint Integration Module
  *
@@ -13,7 +14,6 @@
  * - RuboCop (Ruby)
  */
 
-import { spawn, SpawnOptions } from "child_process";
 import * as path from "path";
 import * as fs from "fs";
 import { EventEmitter } from "events";
@@ -49,6 +49,7 @@ export interface LintResult {
  */
 export interface LinterConfig {
   name: string;
+  /** "npx" with a package of the project, or a program of PATH. */
   command: string;
   args: string[];
   extensions: string[];
@@ -314,68 +315,38 @@ export class AutoLintManager extends EventEmitter {
     fix: boolean = false
   ): Promise<LintResult> {
     const startTime = Date.now();
-    const args = [...linter.args, file];
-
-    if (fix && linter.fixArgs) {
-      args.push(...linter.fixArgs);
+    const args = fix && linter.fixArgs ? [...linter.args, ...linter.fixArgs] : linter.args;
+    const { status, stdout, stderr, error } = await runProjectTool(
+      this.workingDirectory, [linter.command, ...args], [file], { timeout: this.config.timeout });
+    if (error) {
+      return {
+        success: false,
+        errors: [{
+          file,
+          line: 1,
+          column: 1,
+          message: `Linter error: ${error}`,
+          rule: "linter-error",
+          severity: "error",
+          fixable: false,
+        }],
+        warnings: [],
+        fixedCount: 0,
+        duration: Date.now() - startTime,
+        linter: linter.name,
+      };
     }
 
-    return new Promise((resolve) => {
-      const options: SpawnOptions = {
-        cwd: this.workingDirectory,
-        timeout: this.config.timeout,
-        shell: true,
-      };
-
-      let stdout = "";
-      let stderr = "";
-
-      const proc = spawn(linter.command, args, options);
-
-      proc.stdout?.on("data", (data) => {
-        stdout += data.toString();
-      });
-
-      proc.stderr?.on("data", (data) => {
-        stderr += data.toString();
-      });
-
-      proc.on("error", (error) => {
-        resolve({
-          success: false,
-          errors: [{
-            file,
-            line: 1,
-            column: 1,
-            message: `Linter error: ${error.message}`,
-            rule: "linter-error",
-            severity: "error",
-            fixable: false,
-          }],
-          warnings: [],
-          fixedCount: 0,
-          duration: Date.now() - startTime,
-          linter: linter.name,
-        });
-      });
-
-      proc.on("close", (code) => {
-        const output = stdout || stderr;
-        const errors = linter.parseOutput(output, file);
-
-        const lintErrors = errors.filter((e) => e.severity === "error");
-        const lintWarnings = errors.filter((e) => e.severity !== "error");
-
-        resolve({
-          success: code === 0 || lintErrors.length === 0,
-          errors: lintErrors,
-          warnings: lintWarnings,
-          fixedCount: fix ? errors.filter((e) => e.fixable).length : 0,
-          duration: Date.now() - startTime,
-          linter: linter.name,
-        });
-      });
-    });
+    const errors = linter.parseOutput(stdout || stderr, file);
+    const lintErrors = errors.filter((e) => e.severity === "error");
+    return {
+      success: status === 0 || lintErrors.length === 0,
+      errors: lintErrors,
+      warnings: errors.filter((e) => e.severity !== "error"),
+      fixedCount: fix ? errors.filter((e) => e.fixable).length : 0,
+      duration: Date.now() - startTime,
+      linter: linter.name,
+    };
   }
 
   /**

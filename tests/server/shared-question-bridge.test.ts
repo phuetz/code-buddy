@@ -3,7 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { wireMobileConfirmationBridge, unwireMobileConfirmationBridge } from '../../src/server/websocket/confirmation-bridge.js';
-import { closeSharedQuestionHub } from '../../src/server/questions/runtime.js';
+import { closeSharedQuestionHub, getSharedQuestionHub } from '../../src/server/questions/runtime.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import type { WebSocketExtensionContext, WebSocketExtensionRegistration } from '../../src/server/websocket/handler.js';
 import type { WebSocketResponse } from '../../src/server/types.js';
@@ -49,6 +49,18 @@ describe('pont partagé opt-in', () => {
     await expect(promise).resolves.toEqual({ confirmed: false });
     expect(frames.length).toBe(1);
     expect(await stat(path.join(root, 'questions.json')).then(() => true, () => false)).toBe(false);
+  });
+  it('rend la réponse donnée avant que le pont n’attende la question', async () => {
+    vi.stubEnv('CODEBUDDY_MOBILE_CONFIRM_TIMEOUT_MS', '300');
+    await setup(true);
+    const hub = getSharedQuestionHub();
+    const publish = hub.publish.bind(hub);
+    vi.spyOn(hub, 'publish').mockImplementation(async (input) => {
+      const question = await publish(input);
+      await hub.answer(question.id, question.choix[0]!.id, 'android');
+      return question;
+    });
+    await expect(ConfirmationService.getInstance().getWsApprovalBridge()!(options)).resolves.toEqual({ confirmed: true });
   });
   it('exige authentification, portée tools et socket destinataire, même avec un id valide', async () => {
     const { frames, extensions } = await setup(true);

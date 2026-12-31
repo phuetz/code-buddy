@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { ConfirmationService } from '../../src/utils/confirmation-service.js';
+import { approveSandboxUnavailableEscalations, clearSandboxEscalationBridge } from '../helpers/sandbox-escalation-bridge.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 
 const refusal = /TRACKED_SECRET/;
@@ -75,7 +77,12 @@ describe('tracked credential admission at the shell boundary', () => {
 
   it('checks direct argv and permits the same binary in a clean repository', async () => {
     const argv = [process.execPath, '--version'];
-    expect(await bash.shellFreeExec(argv, 3000, clean)).toMatchObject({ success: true, output: process.version });
+    const service = ConfirmationService.getInstance();
+    approveSandboxUnavailableEscalations(service);
+    try {
+      const result = await bash.shellFreeExec(argv, 3000, clean);
+      expect(result, result.error).toMatchObject({ success: true, output: process.version });
+    } finally { clearSandboxEscalationBridge(service); }
     expect(await bash.shellFreeExec(argv, 3000, root)).toMatchObject({ success: false, error: expect.stringMatching(refusal) });
   });
 

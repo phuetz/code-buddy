@@ -138,6 +138,7 @@ export function guardedModelFetch(transport: unknown = globalThis.fetch): unknow
   /* eslint-enable no-redeclare */
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     checkRequestAddress(typeof input === 'string' ? input : 'url' in input ? input.url : input.href);
+    requestScope?.getStore()?.();
     // Node's 'error' mode hides the status behind a generic network failure.
     // Never let fetch follow Location, even on the same origin or for an SDK.
     const response = await (transport as typeof fetch)(input, { ...init, redirect: 'manual' });
@@ -158,6 +159,24 @@ export function guardedModelFetch(transport: unknown = globalThis.fetch): unknow
 /** Keep integration redirect behaviour unchanged outside local-only mode. */
 export function integrationFetch(transport: typeof fetch): typeof fetch {
   return isLocalOnly() ? guardedModelFetch(transport) : transport;
+}
+
+// The shared address helpers also run in the browser. Load Node's request
+// scope only for an explicitly budgeted comparison, never patch global fetch.
+let requestScope: import('node:async_hooks').AsyncLocalStorage<() => void> | undefined;
+export function inSingleModelRequest(): boolean {
+  return requestScope?.getStore() !== undefined;
+}
+
+export async function withSingleModelRequest<T>(onSend: () => void, run: () => Promise<T>): Promise<T> {
+  const { AsyncLocalStorage } = await import('node:async_hooks');
+  requestScope ??= new AsyncLocalStorage<() => void>();
+  let sent = false;
+  return requestScope.run(() => {
+    if (sent) throw new BeforeSendError('Comparison request already sent');
+    sent = true;
+    onSend();
+  }, run);
 }
 
 export const modelFetch: typeof fetch = (input, init) => guardedModelFetch()(input, init);

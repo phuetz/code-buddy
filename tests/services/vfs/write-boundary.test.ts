@@ -37,6 +37,24 @@ it('refuses a new file through an escaping symlink', async () => {
   expect(fs.existsSync(path.join(dir, 'escape'))).toBe(false);
 });
 
+it.each(['off', 'static'])('rechecks a dangling file link before creation with review %s', async mode => {
+  const { TextEditorTool } = await import('../../../src/tools/text-editor.js');
+  const dest = path.join(dir, 'fixture.txt');
+  const link = path.join(workspace, 'link.txt');
+  fs.symlinkSync(dest, link, 'file');
+  const editor = new TextEditorTool();
+  editor.setBaseDirectory(workspace);
+  vi.stubEnv('CODEBUDDY_DIFF_REVIEW', mode);
+  try {
+    expect((await editor.create(link, 'marker')).success).toBe(false);
+    await expect(vfs.writeFile(link, 'marker')).rejects.toThrow();
+    expect(fs.existsSync(dest)).toBe(false);
+  } finally {
+    editor.dispose();
+    vi.unstubAllEnvs();
+  }
+});
+
 it('writes allowed text and binary content and creates directories', async () => {
   const dest = path.join(workspace, 'images');
   await vfs.ensureDir(dest);

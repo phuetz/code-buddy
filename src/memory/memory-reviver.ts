@@ -41,8 +41,38 @@ function summaryPath(cwd: string) {
 
 /** True when an agent MEMORY.md entry is just an empty placeholder. */
 export function isPlaceholderEntry(block: string): boolean {
-  const body = block.replace(/^##\s*\S+\s*\n/, '').trim();
+  const body = block.replace(/^##[^\n]*(\n|$)/, '').trim();
   return body.length === 0 || /^done\s*$/i.test(body);
+}
+
+/**
+ * Cut a file before each `## ` heading found outside a code fence. Joining the
+ * pieces gives the input back; the first piece is the preamble.
+ */
+function splitBlocks(content: string): string[] {
+  const blocks = [''];
+  let fence: string | undefined;
+  for (const line of content.split(/(?<=\n)/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!fence && /^##[ \t]/.test(line)) blocks.push('');
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = undefined;
+    }
+    blocks[blocks.length - 1] += line;
+  }
+  return blocks;
+}
+
+/** Bytes as a latin1 string: every byte survives a round trip. `null` when the file cannot be read. */
+function readBytes(file: string): string | null {
+  try {
+    return fs.readFileSync(file).toString('latin1');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    logger.warn(`Memory file left untouched, it cannot be read: ${file}`, { error: String(error) });
+    return null;
+  }
 }
 
 /**
@@ -51,11 +81,10 @@ export function isPlaceholderEntry(block: string): boolean {
  */
 export function extractRealEntries(content: string): Array<{ date: string; text: string }> {
   const out: Array<{ date: string; text: string }> = [];
-  const parts = content.split(/(?=^##\s+)/m);
-  for (const part of parts) {
-    const m = part.match(/^##\s*(\S+)\s*\n([\s\S]*)$/);
+  for (const part of splitBlocks(content).slice(1)) {
+    const m = part.match(/^##[ \t]+([^\r\n]+)\r?\n([\s\S]*)$/);
     if (!m) continue;
-    const date = m[1];
+    const date = m[1]?.trim();
     const rawText = m[2];
     if (date === undefined || rawText === undefined) continue;
     const text = rawText.trim();
@@ -98,46 +127,60 @@ export function reviveMemory(options: ReviverOptions = {}): ReviveResult {
       if (!entry.isDirectory()) continue;
       const memFile = path.join(aDir, entry.name, 'MEMORY.md');
       if (!fs.existsSync(memFile)) continue;
+      const bytes = readBytes(memFile);
+      if (bytes === null) continue;
       result.agentsScanned++;
-      const content = readTextAtomicSync(memFile, '');
-      const real = extractRealEntries(content);
+      const real = extractRealEntries(Buffer.from(bytes, 'latin1').toString('utf8'));
       result.realEntriesFound += real.length;
       for (const r of real) allReal.push({ ...r, agent: entry.name });
 
       if (drop) {
-        const cleaned = ['# Agent Memory — ' + entry.name, '', ...real.map((r) => `## ${r.date}\n\n${r.text}`)].join('\n');
-        const originalBlocks = content.split(/(?=^##\s+)/m).filter((b) => b.trim());
-        result.placeholdersDropped += originalBlocks.length - real.length;
-        writeFileAtomicSync(memFile, cleaned + '\n', { mode: 0o600 });
+        const [preamble = '', ...blocks] = splitBlocks(bytes);
+        const kept = blocks.filter((block) => !isPlaceholderEntry(block));
+        if (kept.length < blocks.length) {
+          result.placeholdersDropped += blocks.length - kept.length;
+          writeFileAtomicSync(memFile, Buffer.from(preamble + kept.join(''), 'latin1'), { mode: 0o600 });
+        }
       }
     }
   }
 
   // Promote into global CODEBUDDY_MEMORY.md under ## Custom
   const gPath = globalMemoryPath(cwd);
-  let global = readTextAtomicSync(gPath, '');
-  if (!global.includes('## Custom')) {
+  // An unreadable global file is left alone: nothing is promoted this time.
+  const readable = readBytes(gPath) !== null;
+  let global = readable ? readTextAtomicSync(gPath, '') : '';
+  const customHeading = /^## Custom[^\S\r\n]*(\r?\n|$)/m;
+  if (!customHeading.test(global)) {
     global += '\n## Custom\n';
   }
-  // Les entrees sont ECRITES sous la forme « - [agent · date] texte ». Comparer
-  // la ligne brute au seul `text` ne pouvait donc jamais correspondre, et chaque
-  // passage repromouvait l'integralite des entrees. On compare desormais les deux
-  // cotes sous la meme forme : le texte, prefixe retire, premiere ligne seulement.
-  const cleParEntree = (texte: string): string =>
-    (texte.split('\n')[0] ?? '').trim().toLowerCase();
-  const cleParLigne = (ligne: string): string =>
-    cleParEntree(ligne.replace(/^-\s*\[[^\]]*\]\s*/, ''));
-
-  const existingCustom = new Set(
-    (global.split('## Custom')[1] ?? '')
-      .split('\n')
-      .map(cleParLigne)
-      .filter(Boolean),
-  );
-  const toPromote = allReal.filter((r) => !existingCustom.has(cleParEntree(r.text)));
-  if (toPromote.length > 0) {
-    const block = toPromote.map((r) => `- [${r.agent} · ${r.date}] ${r.text}`).join('\n');
-    global = global.replace(/## Custom\s*\n/, `## Custom\n${block}\n`);
+  // Les entrees sont ECRITES sous la forme « - [agent · date] texte », les
+  // lignes suivantes prefixees de `  |` : le format de continuation que
+  // PersistentMemoryManager relit. Sans ce prefixe, le fichier devenait
+  // illisible a la session suivante. Une entree se compare en entier, avec ou
+  // sans la cle que ce gestionnaire ajoute en reecrivant le fichier.
+  const cle = (texte: string): string =>
+    texte.split(/\r?\n/).map((ligne) => ligne.trim()).join('\n').trim().toLowerCase();
+  const existing: string[] = [];
+  let inEntry = false;
+  for (const ligne of global.split(/\r?\n/)) {
+    if (/^-\s/.test(ligne)) {
+      existing.push(ligne.replace(/^-\s*(?:\*\*[^*]*\*\*:\s*)?(?:\[[^\]]*? · (?:[^[\]]|\[[^\]]*\])*\]\s*)?/, ''));
+      inEntry = true;
+    } else if (inEntry && ligne.startsWith('  |')) {
+      existing[existing.length - 1] += `\n${ligne.slice(3)}`;
+    } else {
+      inEntry = false;
+    }
+  }
+  const existingCustom = new Set(existing.map(cle).filter(Boolean));
+  const toPromote = allReal.filter((r) => !existingCustom.has(cle(r.text)));
+  if (readable && toPromote.length > 0) {
+    const block = toPromote
+      .map((r) => `- [${r.agent} · ${r.date.replace(/\[/g, '(').replace(/\]/g, ')')}] ${r.text.replace(/\r?\n/g, '\n  |')}`)
+      .join('\n');
+    // A function, so that `$` in a remembered text stays itself.
+    global = global.replace(customHeading, (heading) => `${heading}${heading.endsWith('\n') ? '' : '\n'}${block}\n`);
     writeFileAtomicSync(gPath, global, { mode: 0o600 });
     result.promoted = toPromote.length;
   }
@@ -147,8 +190,12 @@ export function reviveMemory(options: ReviverOptions = {}): ReviveResult {
   if (!fs.existsSync(memDir)) fs.mkdirSync(memDir, { recursive: true });
   const facts = allReal.slice(-12).map((r) => `- ${r.text}`);
   const summary = ['# Memory Summary', '', 'Living memory (revived):', ...facts, ''].join('\n');
-  writeFileAtomicSync(summaryPath(cwd), summary.substring(0, maxSummary), { mode: 0o600 });
-  result.summaryWritten = true;
+  const text = summary.substring(0, maxSummary);
+  const current = readBytes(summaryPath(cwd));
+  if (current !== null && current !== Buffer.from(text, 'utf8').toString('latin1')) {
+    writeFileAtomicSync(summaryPath(cwd), text, { mode: 0o600 });
+  }
+  result.summaryWritten = current !== null;
 
   logger.info('Memory revived', { ...result });
   return result;

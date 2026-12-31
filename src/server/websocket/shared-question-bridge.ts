@@ -31,7 +31,7 @@ export function wireSharedQuestionBridge(deps: Parameters<typeof wireMobileConfi
       classe: q.classe, choix: q.choix, expiresAt: q.expiresAt }, timestamp: new Date().toISOString() },
     'tools', target => recipients.has(target.id));
   };
-  const unsubscribe = hub.subscribe(q => {
+  const settle = (q: SharedQuestion): void => {
     if (q.status === 'pending') return;
     const entry = waiting.get(q.id);
     if (!entry) return;
@@ -42,7 +42,8 @@ export function wireSharedQuestionBridge(deps: Parameters<typeof wireMobileConfi
     entry.resolve(q);
     deps.broadcast({ type: 'confirmation_resolved', payload: { id: q.id, status: q.status },
       timestamp: new Date().toISOString() }, 'tools', target => entry.recipients.has(target.id));
-  });
+  };
+  const unsubscribe = hub.subscribe(settle);
 
   async function present(texte: string, choix: QuestionChoice[], classe: QuestionClass, tool: string, risk: string): Promise<SharedQuestion> {
     if (closed) throw new Error('Question bridge closed');
@@ -61,6 +62,9 @@ export function wireSharedQuestionBridge(deps: Parameters<typeof wireMobileConfi
       timer.unref();
       waiting.set(q.id, { resolve, timer, recipients, tool, risk });
       emitPrompt(q, recipients, tool, risk);
+      // An answer given between publication and this waiter sent its event to
+      // nobody. Reads are serialised with writes: a later change still emits.
+      void hub.get(q.id).then((latest) => { if (latest) settle(latest); }).catch(() => undefined);
     });
   }
 

@@ -47,7 +47,7 @@ import { parseRateLimitHeaders, storeRateLimitInfo } from '../../utils/rate-limi
 import { mapProviderError } from '../../errors/index.js';
 import { classifyProviderError, preserveProviderErrorMetadata } from '../provider-error-classifier.js';
 import { getModelInfo } from '../../utils/model-utils.js';
-import { getModelToolConfig } from '../../config/model-tools.js';
+import { getModelToolConfig, isOfficialOpenAIEndpoint, requiresOpenAIResponsesForTools } from '../../config/model-tools.js';
 import {
   injectAnthropicCacheBreakpoints,
   injectJsonSystemPromptForAnthropic,
@@ -117,25 +117,6 @@ function streamUsageRequested(): boolean {
   return raw !== 'false' && raw !== '0' && raw !== 'off';
 }
 
-function isOfficialOpenAIEndpoint(baseURL: string): boolean {
-  try {
-    const hostname = new URL(baseURL).hostname.toLowerCase();
-    return hostname === 'openai.com' || hostname.endsWith('.openai.com');
-  } catch {
-    return false;
-  }
-}
-
-/**
- * OpenAI `/v1/chat/completions` rejects function tools on GPT-5.6 / GPT-6+
- * models unless `reasoning_effort` is `'none'` (and `gpt-6.2-sol` rejects
- * `'none'` altogether). Routing official OpenAI tool calls for those families
- * to `/v1/responses` preserves reasoning and function calling cleanly.
- */
-function requiresOpenAIResponsesForTools(baseURL: string, model: string, useTools: boolean): boolean {
-  return useTools && isOfficialOpenAIEndpoint(baseURL) && /^(?:gpt-5\.6|gpt-(?:[6-9]|\d{2,}))(?:$|[.-])/i.test(model);
-}
-
 function adaptPayloadForOpenAIReasoningModel<T extends ReasoningCompatiblePayload>(
   payload: T,
   baseURL: string,
@@ -167,6 +148,7 @@ export interface OpenAICompatProviderOptions {
   baseURL: string;
   model: string;
   defaultMaxTokens: number;
+  maxRetries?: number;
   /**
    * Read at call-time (not snapshot at construction) so changes via
    * `client.setCircuitBreakerConfig()` after construction propagate.
@@ -278,6 +260,8 @@ export function mergeSystemMessagesToFront(messages: CodeBuddyMessage[]): CodeBu
   return [merged, ...rest];
 }
 
+type ResponsesOptions = ChatOptions & { reasoningEffort?: 'low' };
+
 export class OpenAICompatProvider implements Provider {
   private client: OpenAI;
   private apiKey: string;
@@ -313,6 +297,7 @@ export class OpenAICompatProvider implements Provider {
       apiKey: this.apiKey,
       baseURL: this.baseURL,
       timeout: 360000,
+      ...(opts.maxRetries !== undefined ? { maxRetries: opts.maxRetries } : {}),
       ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
     });
   }
@@ -543,7 +528,12 @@ export class OpenAICompatProvider implements Provider {
         max_tokens: 50,
       };
       adaptPayloadForOpenAIReasoningModel(probePayload, this.baseURL);
-      const response = await this.client.chat.completions.create(probePayload);
+      const response = requiresOpenAIResponsesForTools(this.baseURL, model, true)
+        ? await this.chatViaOpenAIResponses(probePayload.messages, [testTool], {
+          // The output budget includes reasoning before the first function call.
+          maxTokens: 1024, tool_choice: 'required', reasoningEffort: 'low',
+        }, model)
+        : await this.client.chat.completions.create(probePayload);
 
       if (!response.choices || response.choices.length === 0) {
         logger.warn('Tool support probe returned empty choices array');
@@ -554,6 +544,8 @@ export class OpenAICompatProvider implements Provider {
       const message = response.choices[0]?.message;
       const hasToolCall = !!(message?.tool_calls && message.tool_calls.length > 0);
 
+      // An exhausted output budget says nothing about support. Let a later probe try again.
+      if (!hasToolCall && response.choices[0]?.finish_reason === 'length') return false;
       this.cacheToolSupport(hasToolCall, model, generation);
 
       if (hasToolCall) {
@@ -982,7 +974,23 @@ export class OpenAICompatProvider implements Provider {
 
       const activeModel = opts.model || this.currentModel;
       if (requiresOpenAIResponsesForTools(this.baseURL, activeModel, useTools)) {
-        return await this.chatViaOpenAIResponses(finalMessages, tools ?? [], opts, activeModel);
+        const perform = (input: CodeBuddyMessage[]) =>
+          this.chatViaOpenAIResponses(input, tools ?? [], opts, activeModel);
+        let response = await perform(finalMessages);
+        // Only repair final text answers. Preserve intermediate tool calls and truncation metadata.
+        const hasAnswer = () => !response.truncated && !response.choices[0]?.message.tool_calls?.length;
+        if (opts.responseFormat !== 'json' || !hasAnswer()) return response;
+
+        const { generateJsonWithRetry } = await import('../../utils/llm-retry.js');
+        const parsed = await generateJsonWithRetry<unknown>(async prompt => {
+          if (prompt !== 'initial') {
+            response = await perform([...finalMessages, { role: 'user', content: prompt }]);
+            if (!hasAnswer()) return 'null';
+          }
+          return response.choices[0]?.message.content ?? '';
+        }, 'initial', 2, { retryGenerationErrors: false });
+        if (hasAnswer()) response.choices[0]!.message.content = JSON.stringify(parsed);
+        return response;
       }
 
       const requestPayload: ChatRequestPayload = {
@@ -1018,7 +1026,7 @@ export class OpenAICompatProvider implements Provider {
       if (this.isXaiProvider() && opts.autoThinkingLevel && !thinkingManager.isExplicitlyConfigured()) {
         thinkingConfig.thinking = { type: 'enabled', budget_tokens: THINKING_LEVEL_BUDGETS[opts.autoThinkingLevel]! };
       }
-      if (thinkingConfig.thinking) {
+      if (thinkingConfig.thinking && !isOfficialOpenAIEndpoint(this.baseURL)) {
         requestPayload.thinking = thinkingConfig.thinking;
       }
       adaptPayloadForAnthropic(requestPayload as unknown as Parameters<typeof adaptPayloadForAnthropic>[0], this.baseURL, {
@@ -1269,7 +1277,7 @@ export class OpenAICompatProvider implements Provider {
         // does not simply ignores the field. `CODEBUDDY_STREAM_USAGE=false` is
         // the escape hatch for a gateway that rejects unknown parameters.
         ...(streamUsageRequested() ? { stream_options: { include_usage: true } } : {}),
-        ...(thinkingConfig.thinking ? { thinking: thinkingConfig.thinking } : {}),
+        ...(thinkingConfig.thinking && !isOfficialOpenAIEndpoint(this.baseURL) ? { thinking: thinkingConfig.thinking } : {}),
         ...(opts.service_tier ? { service_tier: opts.service_tier } : {}),
         ...(opts.responseFormat === 'json' ? { response_format: { type: 'json_object' } } : {}),
       };
@@ -1412,7 +1420,7 @@ export class OpenAICompatProvider implements Provider {
   private async chatViaOpenAIResponses(
     messages: CodeBuddyMessage[],
     tools: CodeBuddyTool[],
-    opts: ChatOptions,
+    opts: ResponsesOptions,
     model: string,
   ): Promise<CodeBuddyResponse> {
     let content = '';
@@ -1420,10 +1428,12 @@ export class OpenAICompatProvider implements Provider {
     let finishReason: string | undefined;
     let truncated = false;
     let actualModel: string | undefined;
+    let responseId: string | undefined;
     let usage: CodeBuddyResponse['usage'] | undefined;
 
     for await (const chunk of this.streamViaOpenAIResponses(messages, tools, opts, model)) {
       if (chunk.model) actualModel = chunk.model;
+      if (chunk.id) responseId = chunk.id;
       const delta = chunk.choices[0]?.delta;
       if (delta?.content) content += delta.content;
       if (delta?.tool_calls) {
@@ -1464,6 +1474,7 @@ export class OpenAICompatProvider implements Provider {
         : (finishReason ?? 'stop');
 
     return {
+      id: responseId,
       model: actualModel ?? model,
       choices: [{
         message: {
@@ -1481,7 +1492,7 @@ export class OpenAICompatProvider implements Provider {
   private async *streamViaOpenAIResponses(
     messages: CodeBuddyMessage[],
     tools: CodeBuddyTool[],
-    opts: ChatOptions,
+    opts: ResponsesOptions,
     model: string,
   ): AsyncGenerator<ChatCompletionChunk, void, unknown> {
     const { instructions, input } = convertMessagesToResponses(messages);
@@ -1490,9 +1501,11 @@ export class OpenAICompatProvider implements Provider {
       instructions,
       input,
       tools,
+      reasoningEffort: opts.reasoningEffort,
     });
     const responsesBody: Record<string, unknown> = {
       ...baseBody,
+      ...(opts.responseFormat === 'json' ? { text: { format: { type: 'json_object' } } } : {}),
       tool_choice: opts.tool_choice ?? 'auto',
       max_output_tokens: opts.maxTokens ?? this.defaultMaxTokens,
       ...(opts.service_tier ? { service_tier: opts.service_tier } : {}),
@@ -1507,25 +1520,29 @@ export class OpenAICompatProvider implements Provider {
       ...(extraHeaders ?? {}),
     };
 
-    const response = await modelFetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(responsesBody),
+    // Retry only before handing any SSE bytes to the caller. Replaying a partly
+    // consumed stream could duplicate text or tool calls.
+    const response = await this.withCircuitBreaker(opts.circuitBreaker, () => retry(async () => {
+      const result = await modelFetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(responsesBody),
+        signal: opts.signal,
+      });
+      if (!result.ok) {
+        const errorText = await result.text().catch(() => '');
+        throw Object.assign(new Error(
+          `OpenAI Responses API error (${result.status}): ${errorText || result.statusText}`,
+        ), { status: result.status, headers: result.headers });
+      }
+      if (!result.body) throw new Error('OpenAI Responses API returned an empty response body');
+      return { body: result.body, headers: result.headers };
+    }, {
+      ...RetryStrategies.llmApi,
+      maxRetries: this.client.maxRetries,
       signal: opts.signal,
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      const err = new Error(
-        `OpenAI Responses API error (${response.status}): ${errorText || response.statusText}`,
-      ) as Error & { status?: number };
-      err.status = response.status;
-      throw err;
-    }
-
-    if (!response.body) {
-      throw new Error('OpenAI Responses API returned an empty response body');
-    }
+      isRetryable: error => classifyProviderError(error).retryable,
+    }));
 
     const rateLimits = parseRateLimitHeaders(Object.fromEntries(response.headers.entries()));
     if (rateLimits) {

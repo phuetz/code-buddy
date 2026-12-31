@@ -101,8 +101,7 @@ export interface PreHookResult {
 }
 
 /**
- * Run PreToolUse hooks for a tool call. Hook errors are swallowed
- * (non-critical) and treated as "allowed".
+ * Run PreToolUse hooks for a tool call. Only permissive mode can continue on a hook error.
  */
 export async function runPreToolUseHook(
   cwd: string,
@@ -128,6 +127,9 @@ export async function runPreToolUseHook(
     });
     return { allowed: r.allowed, feedback: r.feedback };
   } catch {
+    if (process.env.CODEBUDDY_HOOKS_STRICT === 'true') {
+      return { allowed: false, feedback: 'Hook strict mode refused action: handler failed' };
+    }
     return { allowed: true };
   }
 }
@@ -176,7 +178,9 @@ export async function runPostToolUseHook(
 export async function recordToolMetric(
   toolName: string,
   success: boolean,
-  durationMs: number
+  durationMs: number,
+  failedTools?: Set<string> | null,
+  workDir?: string,
 ): Promise<void> {
   try {
     const { getToolMetricsTracker } = await import('../../observability/tool-metrics.js');
@@ -185,11 +189,10 @@ export async function recordToolMetric(
 
   // Session-level counters for the skill generator (best-effort, never throws).
   try {
-    const { recordToolCall, recordRecoveredError } = await import(
+    const { recordSessionToolResult } = await import(
       '../../memory/session-metrics-tracker.js'
     );
-    recordToolCall();
-    if (!success) recordRecoveredError();
+    recordSessionToolResult(toolName, success, failedTools, workDir);
   } catch {
     /* tracker is optional; keep tool execution fast */
   }

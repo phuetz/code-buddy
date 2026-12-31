@@ -67,6 +67,21 @@ describe('ToolHandler active tool filter enforcement', () => {
     (RunStore as unknown as { _instance: RunStore | null })._instance = null;
   });
 
+  it('recognizes both unknown tool messages from the real handler', async () => {
+    const { handler } = makeHandler();
+    const { ConfirmationService } = await import('../../src/utils/confirmation-service.js');
+    const approve = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
+    const name = 'fixture_missing';
+    const call = { id: 'fixture', type: 'function' as const, function: { name, arguments: '{}' } };
+    try {
+      expect((await handler.executeTool(call)).error).toMatch(/^Unknown tool: fixture_missing\./);
+      const has = vi.spyOn(handler['registry'], 'has').mockReturnValue(true);
+      try {
+        expect((await handler.executeTool(call)).error).toBe('Tool "fixture_missing" not found in registry');
+      } finally { has.mockRestore(); }
+    } finally { approve.mockRestore(); }
+  });
+
   it('blocks even read tools in ask mode before hooks or registry dispatch', async () => {
     getOperatingModeManager().setMode('ask');
     const { handler, executeHooks } = makeHandler();

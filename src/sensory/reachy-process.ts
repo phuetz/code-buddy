@@ -94,7 +94,7 @@ export async function startReachyProcess(buddyUrl: string, signal?: AbortSignal)
     const entry = fileURLToPath(new URL('../../scripts/reachy/run.py', import.meta.url));
     const launch = () => {
       if (config.engine === 'hosted') checkAutomaticNetwork('hosted Reachy');
-      else checkRequestAddress(config.realtimeUrl!);
+      if (config.engine !== 'hosted') checkRequestAddress(config.realtimeUrl!);
       return spawn(config.python, [entry], { cwd: runDir, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     };
     const admission = process.env.CODEBUDDY_ROBOT_GPU_BUDGET === 'true'

@@ -18,8 +18,9 @@ mkdir -- "$1"
 dossier=$(cd -- "$1" && pwd -P)
 mkdir -- "$dossier/principal" "$dossier/ext"
 git -C "$dossier/principal" init -q
-git -C "$dossier/principal" config user.name 'Code Buddy QA'
-git -C "$dossier/principal" config user.email 'qa@example.invalid'
+# Même identité explicite pour le commit de départ et pour la CLI.
+export GIT_AUTHOR_NAME='Code Buddy QA' GIT_AUTHOR_EMAIL='qa@example.invalid'
+export GIT_COMMITTER_NAME="$GIT_AUTHOR_NAME" GIT_COMMITTER_EMAIL="$GIT_AUTHOR_EMAIL"
 printf 'base\n' > "$dossier/principal/LISEZMOI"
 git -C "$dossier/principal" add -- LISEZMOI
 git -C "$dossier/principal" -c core.hooksPath=/dev/null -c commit.gpgSign=false commit -qm 'test: base'
@@ -41,6 +42,7 @@ printf '\nTraces conservées : %s\n' "$dossier"
 if [[ $code != 0 ]]; then exit "$code"; fi
 # Un code CLI 0 ne prouve pas que l'agent a exécuté le commit.
 [[ $(git -C "$dossier/liee" log -1 --format=%s) == 'test: preuve bac natif' ]]
+[[ $(git -C "$dossier/liee" log -1 --format='%an|%ae|%cn|%ce') == 'Code Buddy QA|qa@example.invalid|Code Buddy QA|qa@example.invalid' ]]
 [[ $(git -C "$dossier/liee" show HEAD:preuve.txt) == ok ]]
 [[ $(git -C "$dossier/liee" diff-tree --no-commit-id --name-only -r HEAD) == preuve.txt ]]
 [[ $(git -C "$dossier/principal" log -1 --format=%s) == 'test: base' ]]

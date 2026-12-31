@@ -311,7 +311,7 @@ function createExtensionContext(
     connectionId: state.id,
     principal: extensionPrincipal(state),
     send(message: WebSocketResponse): boolean {
-      if (ws.readyState !== 1) return false;
+      if (ws.readyState !== 1 || !deviceSessionIsActive(state)) return false;
       ws.send(JSON.stringify(message));
       return true;
     },
@@ -428,6 +428,27 @@ function deviceSessionIsActive(state: ConnectionState): boolean {
   return state.deviceAuthExpiresAt === undefined || (
     state.deviceAuthExpiresAt > Date.now() && !!state.deviceId && getDeviceAuthStore().isActive(state.deviceId)
   );
+}
+
+/** An expired or revoked credential gives up what the socket still holds. */
+function endExpiredSession(state: ConnectionState): void {
+  state.authenticated = false;
+  state.approvalCapable = false;
+  abortActiveTurn(state);
+  cleanupWebSocketExtensions(state);
+  releaseConnectionSharedSession(state);
+}
+
+/** Dispose the agent of a socket that is gone, including one still being created. */
+function releaseConnectionAgent(state: ConnectionState): void {
+  void Promise.resolve(state.agentInitializing)
+    .catch(() => undefined)
+    .then(() => {
+      state.agent?.dispose?.();
+      state.agent = undefined;
+      state.agentInitializing = undefined;
+    })
+    .catch((error: unknown) => logger.debug('[ws] agent disposal failed', { error: String(error) }));
 }
 
 /**
@@ -1962,9 +1983,7 @@ async function processMessage(ws: WebSocket, state: ConnectionState, data: RawDa
     // tools (writes, bash) for a client that left.
     if (ws.readyState !== ws.OPEN) return;
     if (type !== 'authenticate' && !deviceSessionIsActive(state)) {
-      state.authenticated = false;
-      state.approvalCapable = false;
-      abortActiveTurn(state);
+      endExpiredSession(state);
       sendError(ws, 'AUTH_FAILED', 'Invalid credentials', id);
       return;
     }
@@ -2186,6 +2205,7 @@ export async function setupWebSocket(
       connections.delete(ws);
       releaseConnectionSharedSession(state);
       getAvatarRendererRegistry().disconnectConnection(state.id);
+      releaseConnectionAgent(state);
     });
 
     ws.on('error', (error) => {
@@ -2197,6 +2217,7 @@ export async function setupWebSocket(
       connections.delete(ws);
       releaseConnectionSharedSession(state);
       getAvatarRendererRegistry().disconnectConnection(state.id);
+      releaseConnectionAgent(state);
     });
   });
 
@@ -2213,8 +2234,10 @@ export async function setupWebSocket(
         cleanupWebSocketExtensions(state);
         connections.delete(ws);
         releaseConnectionSharedSession(state);
+        releaseConnectionAgent(state);
         ws.terminate();
       } else {
+        if (state.authenticated && !deviceSessionIsActive(state)) endExpiredSession(state);
         if (ws.readyState === 1) {
           ws.ping();
         }

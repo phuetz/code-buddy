@@ -1,3 +1,4 @@
+import { editPreview, previewLines } from './tool-preview.js';
 /**
  * Unified Diff Editor - Aider-inspired code editing system
  *
@@ -105,7 +106,7 @@ export class UnifiedDiffEditor {
 
       // Apply each hunk
       for (const hunk of operation.hunks) {
-        const hunkResult = this.applyHunk(content, hunk);
+        const hunkResult = this.applyHunk(content, hunk, originalContent);
 
         if (hunkResult.success) {
           content = hunkResult.newContent;
@@ -136,7 +137,7 @@ export class UnifiedDiffEditor {
   /**
    * Apply a single hunk to content
    */
-  private applyHunk(content: string, hunk: DiffHunk): {
+  private applyHunk(content: string, hunk: DiffHunk, original = content): {
     success: boolean;
     newContent: string;
     error?: string;
@@ -158,7 +159,7 @@ export class UnifiedDiffEditor {
       return {
         success: false,
         newContent: content,
-        error: `Could not find match for: "${this.truncate(hunk.searchText, 50)}"`,
+        error: `Could not find match for: "${this.truncate(editPreview(hunk.searchText, content, original).request, 50)}"`,
       };
     }
 
@@ -363,6 +364,9 @@ export class UnifiedDiffEditor {
     const oldLines = oldContent.split('\n');
     const newLines = newContent.split('\n');
 
+    const left = previewLines(oldContent);
+    const right = previewLines(newContent);
+    const context = (i: number) => left[i] !== oldLines[i] ? left[i] : right[i];
     let diff = `--- ${diffHeaderPath('a', filePath)}\n+++ ${diffHeaderPath('b', filePath)}\n`;
 
     // Simple diff implementation
@@ -380,19 +384,19 @@ export class UnifiedDiffEditor {
           hunkStart = i;
           // Add context before
           for (let j = Math.max(0, i - 3); j < i; j++) {
-            currentHunk.push(` ${oldLines[j] || ''}`);
+            currentHunk.push(` ${context(j) || ''}`);
           }
         }
 
         if (oldLine !== undefined) {
-          currentHunk.push(`-${oldLine}`);
+          currentHunk.push(`-${left[i]}`);
         }
         if (newLine !== undefined) {
-          currentHunk.push(`+${newLine}`);
+          currentHunk.push(`+${right[i]}`);
         }
       } else if (hunkStart !== -1) {
         // Add context after
-        currentHunk.push(` ${oldLine || ''}`);
+        currentHunk.push(` ${context(i) || ''}`);
 
         if (currentHunk.filter(l => l.startsWith(' ')).length >= 3) {
           // Finish hunk

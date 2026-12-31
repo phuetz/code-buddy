@@ -5,7 +5,13 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
 import { makeTmpDir, removeTestDirAsync } from '../helpers/tmp.js';
+
+// Keep provider CLIs out of this fixture, but retain the host shell needed by the CLI.
+const fixturePath = process.platform === 'win32'
+  ? [path.dirname(process.execPath), path.dirname(getShellConfiguration().executable)].join(path.delimiter)
+  : [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter);
 
 const FAKE_KEY = 'fake-openai-key-for-tests';
 
@@ -51,6 +57,7 @@ describe('CLI key destination', () => {
     const env: NodeJS.ProcessEnv = {};
     for (const [name, value] of Object.entries(process.env)) {
       if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|BASE_URL|_HOST$|MODEL/i.test(name)) continue;
+      if (process.platform === 'win32' && options.env?.PATH && /^path$/i.test(name)) continue;
       env[name] = value;
     }
     Object.assign(env, {
@@ -126,7 +133,7 @@ describe('CLI key destination', () => {
     const closed = 'http://127.0.0.1:9';
     const env = {
       OPENAI_API_KEY: undefined, GROK_API_KEY: undefined, OPENAI_BASE_URL: undefined, GROK_BASE_URL: url,
-      PATH: [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter), AGY_CLI_PATH: '/nonexistent-cli',
+      PATH: fixturePath, AGY_CLI_PATH: '/nonexistent-cli',
       LMSTUDIO_BASE_URL: undefined,
     };
     const elsewhere = prepare('https://proxy.invalid/v1');
@@ -159,7 +166,7 @@ describe('CLI key destination', () => {
     const closed = 'http://127.0.0.1:9';
     const env = {
       OPENAI_BASE_URL: url, CODEBUDDY_FALLBACK_PROVIDERS: 'openai', GROK_API_KEY: undefined,
-      PATH: [path.dirname(process.execPath), '/usr/bin', '/bin'].join(path.delimiter), AGY_CLI_PATH: '/nonexistent-cli',
+      PATH: fixturePath, AGY_CLI_PATH: '/nonexistent-cli',
       OLLAMA_HOST: closed, LMSTUDIO_BASE_URL: `${closed}/v1`, VLLM_BASE_URL: `${closed}/v1`,
       LEMONADE_HOST: `${closed}/api/v1`, OMNIROUTE_BASE_URL: `${closed}/v1`,
     };

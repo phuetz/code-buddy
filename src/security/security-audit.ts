@@ -291,7 +291,7 @@ export class SecurityAuditor {
           description: `Credentials directory has permissions ${mode.toString(8)}, which allows group/other access.`,
           impact: 'Other users on the system may be able to read credentials.',
           recommendation: 'Run: chmod 700 ~/.codebuddy/credentials',
-          details: { path: this.config.credentialsPath, mode: mode.toString(8) },
+          details: { path: this.config.credentialsPath, mode: mode.toString(8), expected: '700' },
         });
       }
     } catch {
@@ -800,8 +800,27 @@ export class SecurityAuditor {
       ) {
         try {
           const targetMode = parseInt(finding.details.expected as string, 8);
-          await fs.chmod(finding.details.path, targetMode);
-          fixed++;
+          const target = path.resolve(finding.details.path);
+          const before = await fs.lstat(target, { bigint: true });
+          if (before.isSymbolicLink()) throw new Error('Path is a link');
+          if (!before.isFile() && !before.isDirectory()) throw new Error('Unexpected file type');
+          for (let dir = path.dirname(target); dir !== path.dirname(dir); dir = path.dirname(dir)) {
+            const parent = await fs.lstat(dir);
+            if (parent.isSymbolicLink() && !await isSystemLink(dir, parent.uid)) {
+              throw new Error('Parent is a link');
+            }
+          }
+          // Pin the checked object: chmod by name would follow a late replacement.
+          const flags = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
+          const handle = await fs.open(target, flags);
+          try {
+            const opened = await handle.stat({ bigint: true });
+            if (opened.dev !== before.dev || opened.ino !== before.ino) throw new Error('Path changed');
+            await handle.chmod(targetMode);
+            fixed++;
+          } finally {
+            await handle.close();
+          }
         } catch (err) {
           errors.push(`Failed to fix ${finding.details.path}: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -871,6 +890,27 @@ export class SecurityAuditor {
 
     return lines.join('\n');
   }
+}
+
+// Check each component without following another link. Owning the link
+// alone is insufficient if someone can replace an ancestor of either path.
+async function protectedSystemDirectory(directory: string): Promise<boolean> {
+  let current = '/';
+  for (const part of directory.split('/')) {
+    if (part === '..') return false;
+    current = path.join(current, part);
+    const stat = await fs.lstat(current);
+    if (!stat.isDirectory() || stat.uid !== 0 || (stat.mode & 0o022) !== 0) return false;
+  }
+  return true;
+}
+
+async function isSystemLink(link: string, uid: number): Promise<boolean> {
+  if (process.platform === 'win32' || uid !== 0) return false;
+  const parent = path.dirname(link);
+  if (!await protectedSystemDirectory(parent)) return false;
+  const target = await fs.readlink(link);
+  return protectedSystemDirectory(path.isAbsolute(target) ? target : parent + '/' + target);
 }
 
 // ============================================================================

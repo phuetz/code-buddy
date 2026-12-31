@@ -28,6 +28,8 @@ export interface ScanFinding {
   evidence: string;
   /** Documentary risk retained for review, never an executable authorization. */
   documentary?: boolean;
+  /** A temporary I/O failure still denies this scan, without revoking prior text. */
+  readErrorCode?: string;
 }
 
 export interface ScanResult {
@@ -103,22 +105,25 @@ const O_NOFOLLOW = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_
 
 /** lstat, then stat only to classify a symlink target. Neither call blocks on a fifo. */
 function followedFile(filePath: string): fs.Stats | null {
-  try {
-    const linked = fs.lstatSync(filePath);
-    if (!linked.isSymbolicLink()) return linked.isFile() ? linked : null;
-    const target = fs.statSync(filePath);
-    return target.isFile() ? target : null;
-  } catch {
-    return null;
-  }
+  const linked = fs.lstatSync(filePath);
+  if (!linked.isSymbolicLink()) return linked.isFile() ? linked : null;
+  const target = fs.statSync(filePath);
+  return target.isFile() ? target : null;
 }
 
-function unreadFinding(filePath: string, kind: string): ScanResult {
+function temporaryReadCode(error: unknown): string | undefined {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' ? code : undefined;
+}
+
+function unreadFinding(filePath: string, kind: string, error?: unknown): ScanResult {
+  const code = temporaryReadCode(error);
   return {
     file: filePath,
     findings: [{
       severity: 'high',
       pattern: 'special-file-not-read',
+      ...(code ? { readErrorCode: code } : {}),
       description: `Refused to read a ${kind}; the scan did not follow or block on it`,
       file: filePath,
       line: 0,
@@ -165,22 +170,12 @@ function readOrRefuse(result: ScanResult): ScanResult {
  * from blocking; the open fd is checked again before any read.
  */
 function readTextForScan(filePath: string): string | null {
-  let linked: fs.Stats;
-  try {
-    linked = fs.lstatSync(filePath);
-  } catch {
-    return null;
-  }
+  const linked = fs.lstatSync(filePath);
   if (!followedFile(filePath)) return null;
   const flags = fs.constants.O_RDONLY
     | fs.constants.O_NONBLOCK
     | (linked.isSymbolicLink() ? 0 : O_NOFOLLOW);
-  let fd: number;
-  try {
-    fd = fs.openSync(filePath, flags);
-  } catch {
-    return null;
-  }
+  const fd = fs.openSync(filePath, flags);
   try {
     const opened = fs.fstatSync(fd);
     if (!opened.isFile()) return null;
@@ -192,8 +187,6 @@ function readTextForScan(filePath: string): string | null {
       offset += n;
     }
     return buf.subarray(0, offset).toString('utf8');
-  } catch {
-    return null;
   } finally {
     fs.closeSync(fd);
   }
@@ -670,12 +663,21 @@ function textForPattern(pattern: DangerousPattern, text: string): string {
 }
 
 /**
- * Scan a single file for dangerous patterns.
+ * Scan a single file for dangerous patterns. When registering parsed text,
+ * require the same full source (including frontmatter) on the checked fd.
  */
-export function scanFile(filePath: string, executableContext = false): ScanResult {
+export function scanFile(filePath: string, executableContext = false, expectedContent?: string): ScanResult {
   try {
-    const content = readTextForScan(filePath);
+    let content: string | null;
+    try {
+      content = readTextForScan(filePath);
+    } catch (error) {
+      return temporaryReadCode(error) ? unreadFinding(filePath, 'file', error) : refusalResult(filePath);
+    }
     if (content === null) return refusalResult(filePath);
+    if (expectedContent !== undefined && content !== expectedContent) {
+      return unreadFinding(filePath, 'changed file');
+    }
     return scanSkillContent(content, filePath, executableContext);
   } catch (error) {
     logger.debug(`Failed to scan file: ${filePath}`, { error });
@@ -856,6 +858,27 @@ export function scanDeniesInstall(result: ScanResult): boolean {
   return buildSkillFirewallReport(result.file, [result]).verdict !== 'allow';
 }
 
+interface ExpectedManifest {
+  file: string;
+  content: string;
+}
+
+// A case variant is only an alias if both spellings actually resolve to the
+// same directory entry. Do not follow a link to substitute another manifest.
+function matchesManifest(file: string, expected: string): boolean {
+  const actual = path.resolve(file);
+  const requested = path.resolve(expected);
+  if (actual === requested) return true;
+  if (actual.toLowerCase() !== requested.toLowerCase()) return false;
+  try {
+    const a = fs.lstatSync(actual, { bigint: true });
+    const b = fs.lstatSync(requested, { bigint: true });
+    return a.ino !== 0n && a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Scan a directory of skill files recursively.
  */
@@ -863,22 +886,49 @@ export function scanDirectory(
   dirPath: string,
   withinScripts = false,
   isIgnored: SkillIgnorePredicate = createSkillIgnore(dirPath),
+  manifest?: ExpectedManifest,
 ): ScanResult[] {
   const results: ScanResult[] = [];
 
   let dirInfo: fs.Stats;
   try {
     dirInfo = fs.lstatSync(dirPath);
-  } catch {
-    return results;
+  } catch (error) {
+    if (!manifest && (error as NodeJS.ErrnoException).code === 'ENOENT') return results;
+    return [unreadFinding(manifest?.file ?? dirPath, 'directory', error)];
   }
   if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) {
     results.push(unreadFinding(dirPath, dirInfo.isSymbolicLink() ? 'symlink' : 'special'));
     return results;
   }
 
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  } catch (error) {
+    return [unreadFinding(manifest?.file ?? dirPath, 'directory', error)];
+  }
+  function scanPackageFile(file: string, content?: string): void {
+    // The importer copies every support file. A suffix cannot hide a payload.
+    const executable = withinScripts || !/\.md$/i.test(file) || isExecutableOrShebang(file);
+    const result = readOrRefuse(scanFile(file, executable, content));
+    if (result.findings.length > 0) results.push(result);
+  }
+
+  // Check the manifest before applying any exclusions to the package.
+  let expected: fs.Dirent | undefined;
+  if (manifest) {
+    const name = path.basename(manifest.file);
+    expected = entries.find(entry => entry.name === name) ??
+      entries.find(entry => entry.name.toLowerCase() === name.toLowerCase());
+    if (!expected || !(expected.isFile() || expected.isSymbolicLink()) ||
+        !matchesManifest(path.join(dirPath, expected.name), manifest.file)) {
+      return [unreadFinding(manifest.file, 'missing or non-regular file')];
+    }
+    scanPackageFile(path.join(dirPath, expected.name), manifest.content);
+  }
   for (const entry of entries) {
+    if (entry === expected) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (isIgnored(fullPath, entry.isDirectory())) continue;
 
@@ -886,10 +936,11 @@ export function scanDirectory(
       let target: fs.Stats | undefined;
       try {
         target = fs.statSync(fullPath);
-      } catch {
-        target = undefined;
+      } catch (error) {
+        results.push(unreadFinding(fullPath, 'symlink', error));
+        continue;
       }
-      if (!target?.isFile()) {
+      if (!target.isFile()) {
         results.push(unreadFinding(fullPath, 'symlink'));
         continue;
       }
@@ -901,13 +952,7 @@ export function scanDirectory(
     if (entry.isDirectory()) {
       results.push(...scanDirectory(fullPath, withinScripts || entry.name.toLowerCase() === 'scripts', isIgnored));
     } else if (entry.isFile() || entry.isSymbolicLink()) {
-      // The importer copies every support file. A suffix cannot hide a payload.
-      const result = scanFile(fullPath, withinScripts || !/\.md$/i.test(entry.name) || isExecutableOrShebang(fullPath));
-      if (result.textRead !== true) {
-        results.push(result.findings.length > 0 ? result : unreadFinding(fullPath, 'file'));
-      } else if (result.findings.length > 0) {
-        results.push(result);
-      }
+      scanPackageFile(fullPath);
     }
   }
 
@@ -941,31 +986,36 @@ export function scanAllSkills(projectRoot: string = process.cwd()): ScanResult[]
  * a trust score, capability flags, and an install verdict suitable for
  * marketplace/candidate quarantine flows.
  */
-export function scanSkillFirewall(targetPath: string, options: { ignoreRoot?: string } = {}): SkillFirewallReport {
+export function scanSkillFirewall(
+  targetPath: string, options: { ignoreRoot?: string; manifest?: ExpectedManifest } = {},
+): SkillFirewallReport {
   const normalizedTarget = path.resolve(targetPath);
   let info: fs.Stats | undefined;
   try {
     info = fs.lstatSync(normalizedTarget);
-  } catch {
-    info = undefined;
+  } catch (error) {
+    return buildSkillFirewallReport(normalizedTarget,
+      [unreadFinding(options.manifest?.file ?? normalizedTarget, 'missing file', error)]);
   }
-  if (!info) return buildSkillFirewallReport(normalizedTarget, []);
+  if (options.manifest && !info.isDirectory() && !matchesManifest(normalizedTarget, options.manifest.file)) {
+    return buildSkillFirewallReport(normalizedTarget, [unreadFinding(options.manifest.file, 'different file')]);
+  }
   if (info.isSymbolicLink()) {
     let target: fs.Stats | undefined;
     try {
       target = fs.statSync(normalizedTarget);
-    } catch {
-      target = undefined;
+    } catch (error) {
+      return buildSkillFirewallReport(normalizedTarget, [unreadFinding(normalizedTarget, 'symlink', error)]);
     }
-    if (!target?.isFile()) {
+    if (!target.isFile()) {
       return buildSkillFirewallReport(normalizedTarget, [unreadFinding(normalizedTarget, 'symlink')]);
     }
   } else if (!info.isDirectory() && !info.isFile()) {
     return buildSkillFirewallReport(normalizedTarget, [unreadFinding(normalizedTarget, 'special')]);
   }
   const results = info.isDirectory() && !info.isSymbolicLink()
-    ? scanDirectory(normalizedTarget, false, createSkillIgnore(options.ignoreRoot ?? normalizedTarget))
-    : [readOrRefuse(scanFile(normalizedTarget))];
+    ? scanDirectory(normalizedTarget, false, createSkillIgnore(options.ignoreRoot ?? normalizedTarget), options.manifest)
+    : [readOrRefuse(scanFile(normalizedTarget, false, options.manifest?.content))];
   return buildSkillFirewallReport(normalizedTarget, results);
 }
 

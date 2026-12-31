@@ -762,6 +762,11 @@ router.post(
     };
     const sessionKey = requestSessionKey(req, chatRequest.sessionId);
 
+    if (body.stream && !req.auth?.scopes.includes('chat:stream') && !req.auth?.scopes.includes('admin')) {
+      writeOpenAIError(res, 403, 'Streaming requires chat:stream scope', 'insufficient_scope');
+      return;
+    }
+
     if (body.stream) {
       // Use OpenAI-compatible streaming format for /completions
       return handleOpenAIStreamingChat(req, res, chatRequest, sessionKey, startTime);

@@ -403,6 +403,9 @@ export class RefactoringAssistant {
 
       interfaceLines.push("}");
       const interfaceCode = interfaceLines.join("\n");
+      if (interfaceCode.includes('…')) {
+        return this.errorResult('extractInterface', 'Cannot generate an interface from a masked literal type.');
+      }
 
       // Find insertion point (before the class)
       const classLine = targetClass.range.start.line - 1;

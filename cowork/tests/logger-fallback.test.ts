@@ -1,18 +1,33 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const FALLBACK_USER_DATA_DIR = path.join(process.cwd(), '.cowork-user-data');
-const FALLBACK_LOGS_DIR = path.join(FALLBACK_USER_DATA_DIR, 'logs');
+const launchDir = process.cwd();
+let scratch: string;
+let logsDir: string;
 
 describe('logger fallback behavior', () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.restoreAllMocks();
+    // Without app.getPath the logger rotates files relative to cwd, even
+    // when HOME is isolated. Never let a test rotate the caller's logs.
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cowork-fallback-'));
+    logsDir = path.join(scratch, '.cowork-user-data', 'logs');
+    vi.spyOn(process, 'cwd').mockReturnValue(scratch);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    const logger = await import('../src/main/utils/logger');
+    logger.closeLogFile();
     vi.restoreAllMocks();
+    await fs.promises.rm(scratch, { recursive: true, force: true, maxRetries: 3 });
+  });
+
+  it('keeps fallback rotation outside the launch folder', async () => {
+    vi.doMock('electron', () => ({ app: {} }));
+    const logger = await import('../src/main/utils/logger');
+    expect(logger.getLogsDirectory()).not.toBe(path.join(launchDir, '.cowork-user-data', 'logs'));
   });
 
   it('uses fallback userData path when electron app path API is unavailable', async () => {
@@ -22,13 +37,13 @@ describe('logger fallback behavior', () => {
 
     const logger = await import('../src/main/utils/logger');
 
-    expect(logger.getLogsDirectory()).toBe(FALLBACK_LOGS_DIR);
+    expect(logger.getLogsDirectory()).toBe(logsDir);
 
     // Trigger lazy init by writing a log entry
     logger.log('init');
     const logFilePath = logger.getLogFilePath();
     expect(logFilePath).toBeTruthy();
-    expect(logFilePath?.startsWith(FALLBACK_LOGS_DIR)).toBe(true);
+    expect(logFilePath?.startsWith(logsDir)).toBe(true);
     logger.closeLogFile();
   });
 
@@ -53,7 +68,7 @@ describe('logger fallback behavior', () => {
 
     const recoveredLogPath = logger.getLogFilePath();
     expect(recoveredLogPath).toBeTruthy();
-    expect(recoveredLogPath?.startsWith(FALLBACK_LOGS_DIR)).toBe(true);
+    expect(recoveredLogPath?.startsWith(logsDir)).toBe(true);
     logger.closeLogFile();
   });
 

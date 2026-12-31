@@ -1,3 +1,5 @@
+import { findRuntimeProviderByBaseURL } from '../providers/provider-catalog.js';
+import { isSameDestination } from '../utils/base-url.js';
 import { keyForAddress, isLocalOnly, assertAddressAllowed } from '../providers/address-key.js';
 /**
  * Agent reply — the "voice COMMAND" brain. Turns a spoken instruction into a REAL
@@ -272,9 +274,17 @@ async function resolveGroundedAgentRoute(transcript: string): Promise<GroundedAg
       return { model: pinned, apiKey: 'oauth-chatgpt', baseURL: CHATGPT_RESPONSES_BASE_URL };
     }
     const fallback = await resolveVoiceModel(transcript);
+    // The operator may have selected the paid API for voice and a different
+    // model for ACT. Keep the resolved destination and key, never switch a
+    // local or implicit route to a paid service.
+    if (isSameDestination(fallback.baseURL, process.env.CODEBUDDY_SENSORY_SPEAK_BASE_URL) &&
+        findRuntimeProviderByBaseURL(fallback.baseURL, {})?.id === 'openai' &&
+        fallback.apiKey !== 'local' && fallback.apiKey !== 'oauth-chatgpt') {
+      return { model: pinned, apiKey: fallback.apiKey, baseURL: fallback.baseURL };
+    }
     logger.warn(
       `[voice-act] '${pinned}' is a ChatGPT model but no OAuth creds (~/.codebuddy/codex-auth.json) — ` +
-        'run `buddy login`; falling back to the local route (likely wrong/slow).',
+        'using the voice route and its configured model.',
     );
     return { model: fallback.model, apiKey: fallback.apiKey, baseURL: fallback.baseURL };
   }

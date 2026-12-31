@@ -1,3 +1,4 @@
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,8 +30,8 @@ it('ArchiveAgent refuses an ordinary source outside the workspace', async () => 
   const result = await new ArchiveAgent().execute({ action: 'create', inputFiles: [path.join(root, 'outside.csv')], outputFile: 'leak.zip' });
   expect(fs.existsSync('leak.zip')).toBe(false); expect(result.success).toBe(false);
 });
-it.skipIf(process.platform === 'win32')('ArchiveAgent refuses symbolic links from TAR metadata', async () => {
-  fs.symlinkSync(root, 'escape'); execFileSync('tar', ['cf', 'input.tar', 'escape']); fs.unlinkSync('escape');
+it.skipIf(!canCreateSymlink('dir'))('ArchiveAgent refuses symbolic links from TAR metadata', async () => {
+  fs.symlinkSync(root, 'escape', 'dir'); execFileSync('tar', ['cf', 'input.tar', 'escape']); fs.unlinkSync('escape');
   const result = await new ArchiveAgent().execute({ action: 'extract', inputFiles: ['input.tar'], params: { outputDir: path.resolve('out') } });
   expect(result.success).toBe(false); expect(fs.existsSync('out/escape')).toBe(false);
 });

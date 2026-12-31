@@ -15,7 +15,7 @@ beforeEach(() => {
   sources.forEach((file, i) => fs.writeFileSync(file, `content ${i}`));
 });
 afterEach(() => { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); });
-describe.skipIf(process.platform === 'win32')('archive creation treats names as data', () => {
+describe('archive creation treats names as data', () => {
   it('preserves a literal name starting with a dash', async () => {
     fs.writeFileSync('-dash.txt', 'literal dash');
     const result = await new ArchiveExecuteTool().execute({ operation: 'create', format: 'tar', sources: ['-dash.txt'], output_path: 'dash.tar' });
@@ -28,7 +28,7 @@ describe.skipIf(process.platform === 'win32')('archive creation treats names as 
       const result = await new ArchiveExecuteTool().execute({ operation: 'create', format, sources, output_path: output });
       expect(fs.existsSync('CREATED_BY_CREATE')).toBe(false);
       expect(result.success, result.error).toBe(true);
-      const names = execFileSync('tar', ['tf', output], { encoding: 'utf8' }).trim().split('\n');
+      const names = execFileSync('tar', ['tf', output], { encoding: 'utf8' }).replace(/\r?\n$/, '').split(/\r?\n/);
       expect(names.sort()).toEqual([...sources].sort());
       fs.mkdirSync('restored');
       execFileSync('tar', ['xf', output, '-C', 'restored']);

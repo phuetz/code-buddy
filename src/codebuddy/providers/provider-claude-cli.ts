@@ -1,6 +1,7 @@
+import { spawnTimed } from '../../utils/child-timeout.js';
 import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 /** Claude subscription conversation bridge. No native, MCP or Code Buddy tools. */
-import { spawn } from 'node:child_process';
+import type { spawn } from 'node:child_process';
 import { advisorEnvironment, childStopper } from './advisor-process.js';
 import { CLIENT_RUNTIME } from '../../config/client-runtime.js';
 import { StringDecoder } from 'node:string_decoder';
@@ -119,7 +120,7 @@ export class ClaudeCliProvider implements Provider {
     if (opts?.signal?.aborted) throw abortError(opts.signal);
     checkAutomaticNetwork('claude CLI');
     const env = buildClaudeCliEnvironment(process.env, this.config.extraEnv);
-    const child = (this.config.spawn ?? spawn)(
+    const child = (this.config.spawn ?? spawnTimed)(
       this.config.binaryPath || process.env.CODEBUDDY_CLAUDE_CLI_PATH || 'claude', this.args(stream, opts),
       { shell: false, stdio: ['pipe', 'pipe', 'pipe'], env },
     );
@@ -136,7 +137,7 @@ export class ClaudeCliProvider implements Provider {
     let pending = '';
     const fail = (error: Error): void => {
       terminalError ??= error;
-      stopChild();
+      void stopChild();
       notify();
     };
     const timeoutMs = opts?.timeoutMs ?? this.config.requestTimeoutMs ?? CLIENT_RUNTIME.advisorProcess.timeoutMs;
@@ -208,7 +209,7 @@ export class ClaudeCliProvider implements Provider {
     } finally {
       clearTimeout(timer);
       opts?.signal?.removeEventListener('abort', onAbort);
-      if (!closed) stopChild();
+      if (!closed || terminalError) await stopChild();
     }
   }
 

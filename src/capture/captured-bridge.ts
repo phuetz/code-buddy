@@ -63,6 +63,7 @@ export class CapturedBridge {
       throw new Error('codebuddy-captured not found. Build with: npm run build:captured');
     }
     this.process = spawn(this.binaryPath, [], { stdio: ['pipe', 'pipe', 'pipe'] });
+    this.process.stdin?.on?.('error', () => {});
     this.readline = createInterface({ input: this.process.stdout!, crlfDelay: Infinity });
     this.readline.on('line', (line: string) => {
       let resp: { id: number; result?: unknown; error?: string };

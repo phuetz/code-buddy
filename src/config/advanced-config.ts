@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Advanced Configuration
  *
@@ -41,8 +42,15 @@ export class FileSuggestionProvider {
     }
 
     try {
-      const { execSync } = await import('child_process');
-      const output = execSync(`${this.config.script} ${JSON.stringify(query)}`, {
+      const { execFileSync } = await import('child_process');
+      assertHostLaunch();
+      // The shell reads the command of the settings, never the query: it is "$1".
+      // cmd.exe has no such argument, so Windows only splits the command into words.
+      // As for cmd.exe, only a double quote keeps spaces: an apostrophe can be in a path.
+      const [program = '', ...args] = process.platform === 'win32'
+        ? [...this.config.script.matchAll(/(?:"[^"]*"|[^\s"])+/g)].map(word => word[0].replace(/"([^"]*)"/g, '$1'))
+        : ['/bin/sh', '-c', this.config.script + ' "$1"', 'sh'];
+      const output = execFileSync(program, [...args, query], {
         encoding: 'utf-8',
         timeout: 5000,
       });

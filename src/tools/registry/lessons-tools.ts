@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Lessons Tool Adapters
  *
@@ -10,7 +11,7 @@
  */
 
 import { refuseTrackedSecretExecution } from '../../security/tracked-secret-shell.js';
-import { spawnSync } from 'child_process';
+import { spawnTimed, stopTimedOutChild } from '../../utils/child-timeout.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ToolResult } from '../../types/index.js';
@@ -370,7 +371,8 @@ export class LessonsListTool implements ITool {
 
     try {
       const tracker = getLessonsTracker(execContext?.cwd ?? process.cwd());
-      const items = tracker.list(category);
+      const items = process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true'
+        ? tracker.activeLessons(category) : tracker.list(category);
       if (items.length === 0) {
         return { success: true, output: 'No lessons recorded yet.' };
       }
@@ -530,20 +532,54 @@ export class LessonsGraphTool implements ITool {
 
 type VerifyCheck = 'typescript' | 'tests' | 'lint';
 
-function runCheck(cmd: string, args: string[], cwd: string, timeoutMs = 60_000): { pass: boolean; output: string } {
-  const result = spawnSync(cmd, args, {
-    cwd,
-    encoding: 'utf-8',
-    timeout: timeoutMs,
-    shell: false,
-  });
+type CheckResult = { pass: boolean; output: string };
 
-  const raw = [result.stdout ?? '', result.stderr ?? ''].join('\n').trim();
-  // Truncate to last 2000 chars to keep output manageable
-  const output = raw.length > 2000 ? '...(truncated)\n' + raw.slice(-2000) : raw;
-  const pass = result.status === 0 && !result.error;
-
-  return { pass, output };
+async function runCheck(cmd: string, args: string[], cwd: string, signal?: AbortSignal, timeoutMs = 60_000, shell = false): Promise<CheckResult> {
+  if (signal?.aborted) return { pass: false, output: 'Verification aborted' };
+  try {
+    assertHostLaunch();
+    const child = spawnTimed(cmd, args, {
+      cwd, shell, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, CODEBUDDY_TOOL_SUBPROCESS: '1' },
+    });
+    return await new Promise<CheckResult>(resolve => {
+      let stopping = false;
+      let stdout = '';
+      let stderr = '';
+      let bytes = 0;
+      const finish = (pass: boolean, reason = '') => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        const raw = [stdout, stderr, reason].join('\n').trim();
+        resolve({ pass, output: raw.length > 2000 ? '...(truncated)\n' + raw.slice(-2000) : raw });
+      };
+      const stop = (reason: string) => {
+        if (stopping) return;
+        stopping = true;
+        void stopTimedOutChild(child).then(() => finish(false, reason));
+      };
+      const abort = () => stop('Verification aborted');
+      const timer = setTimeout(() => stop('Verification timed out'), timeoutMs);
+      child.stdout.setEncoding('utf8').on('data', chunk => {
+        if (stopping) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > 1024 * 1024) stop('Verification output limit exceeded');
+        else stdout += chunk;
+      });
+      child.stderr.setEncoding('utf8').on('data', chunk => {
+        if (stopping) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > 1024 * 1024) stop('Verification output limit exceeded');
+        else stderr += chunk;
+      });
+      child.once('error', () => { if (!stopping) finish(false, 'Verification failed to start'); });
+      child.once('close', code => { if (!stopping) finish(code === 0); });
+      signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+    });
+  } catch {
+    return { pass: false, output: 'Verification failed to start' };
+  }
 }
 
 /**
@@ -566,7 +602,7 @@ export function resolveProjectBin(name: string, cwd: string): string | null {
   }
 }
 
-function runProjectBin(name: string, args: string[], cwd: string, packageHint: string, timeoutMs = 60_000): { pass: boolean; output: string } {
+async function runProjectBin(name: string, args: string[], cwd: string, packageHint: string, signal?: AbortSignal): Promise<CheckResult> {
   const bin = resolveProjectBin(name, cwd);
   if (!bin) {
     return {
@@ -577,11 +613,9 @@ function runProjectBin(name: string, args: string[], cwd: string, packageHint: s
   if (bin.endsWith('.cmd')) {
     // Windows shims need a shell; args are fixed internal flags, only the path needs quoting.
     const quoted = [`"${bin}"`, ...args].join(' ');
-    const result = spawnSync(quoted, { cwd, encoding: 'utf-8', timeout: timeoutMs, shell: true });
-    const raw = [result.stdout ?? '', result.stderr ?? ''].join('\n').trim();
-    return { pass: result.status === 0 && !result.error, output: raw.length > 2000 ? '...(truncated)\n' + raw.slice(-2000) : raw };
+    return runCheck(quoted, [], cwd, signal, 60_000, true);
   }
-  return runCheck(bin, args, cwd, timeoutMs);
+  return runCheck(bin, args, cwd, signal);
 }
 
 export class TaskVerifyTool implements ITool {
@@ -609,11 +643,13 @@ export class TaskVerifyTool implements ITool {
 
     const results: Array<{ check: VerifyCheck; pass: boolean; output: string }> = [];
 
+    const signal = execContext?.abortSignal;
     for (const check of checks) {
+      if (signal?.aborted) return { success: false, error: 'Verification aborted' };
       let res: { pass: boolean; output: string };
 
       if (check === 'typescript') {
-        res = runProjectBin('tsc', ['--noEmit'], workDir, 'typescript');
+        res = await runProjectBin('tsc', ['--noEmit'], workDir, 'typescript', signal);
       } else if (check === 'tests') {
         // Try to detect test command from RepoProfiler cache
         let testCmd = 'npm';
@@ -632,13 +668,14 @@ export class TaskVerifyTool implements ITool {
         } catch {
           // use default npm test
         }
-        res = runCheck(testCmd, testArgs, workDir, 120_000);
+        res = await runCheck(testCmd, testArgs, workDir, signal, 120_000);
       } else {
         // lint
-        res = runProjectBin('eslint', ['.', '--max-warnings=0'], workDir, 'eslint', 60_000);
+        res = await runProjectBin('eslint', ['.', '--max-warnings=0'], workDir, 'eslint', signal);
       }
 
       results.push({ check, pass: res.pass, output: res.output });
+      if (signal?.aborted) break;
     }
 
     const allPass = results.every(r => r.pass);

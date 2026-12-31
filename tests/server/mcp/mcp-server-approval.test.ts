@@ -39,7 +39,7 @@ describe('MCP Server End-to-End Tool Confirmation Flow', () => {
         elicitInput: vi.fn().mockImplementation(async (params) => {
           expect(params.mode).toBe('form');
           expect(params.message).toContain('sample.txt');
-          return { action: 'accept' };
+          return { action: 'accept', content: { decision: 'accept' } };
         }),
       },
     };

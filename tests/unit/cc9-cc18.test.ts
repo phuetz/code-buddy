@@ -348,8 +348,11 @@ describe('CC11: Bash Injection', () => {
 
   it('handles failed commands gracefully', async () => {
     const { resolveBashInjections } = await import('../../src/skills/bash-injection.js');
-    const result = resolveBashInjections('Result: !`nonexistent_command_12345`', process.cwd(), shippedSkill);
-    expect(result).toContain('<!-- bash error');
+    const failed = resolveBashInjections('Result: !`git log no-such-revision-12345`', process.cwd(), shippedSkill);
+    expect(failed).toContain('<!-- bash error');
+    // Nobody can approve a form missing from the table while a template is read: it never starts.
+    const unknown = resolveBashInjections('Result: !`nonexistent_command_12345`', process.cwd(), shippedSkill);
+    expect(unknown).toContain('<!-- bash blocked');
   });
 
   it('blocks dangerous shell injection syntax before execution', async () => {

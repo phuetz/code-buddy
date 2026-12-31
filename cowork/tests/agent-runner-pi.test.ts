@@ -1,4 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const { refusal, execute } = vi.hoisted(() => ({ refusal: vi.fn(), execute: vi.fn() }));
+vi.mock('../../src/security/imported-skill-host.js', () => ({ importedHostRefusal: refusal, assertHostLaunch: vi.fn() }));
+vi.mock('child_process', async original => ({
+  ...await original<typeof import('node:child_process')>(), execFileSync: execute,
+}));
+vi.mock('electron', () => ({ app: { isPackaged: true } }));
+vi.mock('../src/main/utils/shell-resolver', () => ({ getDefaultShell: () => '/bin/sh' }));
+vi.mock('../src/main/utils/logger', () => ({ log: vi.fn(), logWarn: vi.fn(), logError: vi.fn() }));
+vi.mock('@mariozechner/pi-coding-agent', () => ({}));
+vi.mock('../src/main/claude/shared-auth', () => ({}));
+vi.mock('../src/main/config/config-store', () => ({}));
+vi.mock('../src/main/mcp/mcp-config-store', () => ({}));
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -6,6 +19,50 @@ const agentRunnerPath = path.resolve(process.cwd(), 'src/main/claude/agent-runne
 const agentRunnerContent = readFileSync(agentRunnerPath, 'utf8');
 
 describe('ClaudeAgentRunner pi-coding-agent integration', () => {
+  it('keeps packaged PATH enrichment retryable when host execution is refused', () => {
+    const start = agentRunnerContent.indexOf('async function enrichProcessPathForBuild');
+    const body = agentRunnerContent.slice(start, agentRunnerContent.indexOf('\n}', start));
+    const guard = body.indexOf('if (importedHostRefusal()) return;');
+    expect(guard).toBeGreaterThan(0);
+    expect(guard).toBeLessThan(body.indexOf('execFileSync('));
+    expect(body.indexOf('pathEnriched = true')).toBeGreaterThan(guard);
+    expect(body.lastIndexOf('pathEnriched = true')).toBeGreaterThan(body.lastIndexOf('execFileSync('));
+  });
+
+  it.each(['linux', 'win32'])('retries packaged PATH after initial and late refusals on %s', async platform => {
+    vi.resetModules();
+    const { enrichProcessPathForBuild } = await import('../src/main/claude/agent-runner');
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const resources = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
+    const windows = platform === 'win32';
+    const current = windows ? 'C:\\base' : '/base';
+    const restored = windows ? 'D:\\tools' : '/tools';
+    const delimiter = windows ? ';' : ':';
+    try {
+      Object.defineProperty(process, 'platform', { ...original, value: platform });
+      Object.defineProperty(process, 'resourcesPath', { configurable: true, value: path.join(process.cwd(), 'missing-bundle') });
+      vi.stubEnv('PATH', current);
+      execute.mockReturnValue(restored + delimiter + current);
+      const denied = { success: false, error: 'refused' };
+      refusal.mockReturnValueOnce(denied).mockReturnValueOnce(undefined).mockReturnValueOnce(denied);
+      await enrichProcessPathForBuild();
+      await enrichProcessPathForBuild();
+      expect(execute).not.toHaveBeenCalled();
+      expect(process.env.PATH).toBe(current);
+      await enrichProcessPathForBuild();
+      expect(process.env.PATH).toBe(restored + delimiter + current);
+      expect(execute).toHaveBeenCalledWith(windows ? 'powershell.exe' : '/bin/sh',
+        expect.arrayContaining([windows ? '-NoProfile' : '-l']), expect.objectContaining({ timeout: 5000 }));
+      await enrichProcessPathForBuild();
+      expect(execute).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      Object.defineProperty(process, 'platform', original);
+      if (resources) Object.defineProperty(process, 'resourcesPath', resources);
+      else Reflect.deleteProperty(process, 'resourcesPath');
+    }
+  });
+
   it('avoids dynamic re-import shadowing for config store singletons', () => {
     expect(agentRunnerContent).toContain(
       "import { mcpConfigStore } from '../mcp/mcp-config-store'"

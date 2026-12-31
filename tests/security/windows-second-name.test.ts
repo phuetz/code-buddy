@@ -23,7 +23,7 @@ describe('second name of a protected entry, simulated', () => {
   /** Second name on the disk of the test, and the entry it stands for. */
   const names = { 'AUTRE~1': '.git', 'REGLAG~1': '.codebuddy', 'CLES~1': '.env', 'PROJET~1': 'projet-long' };
   beforeEach(() => {
-    root = makeTmpDir('nom-', repoScratchRoot(process.cwd()));
+    root = makeTmpDir('nom-');
     fs.mkdirSync(path.join(root, 'AUTRE~1'));
     fs.mkdirSync(path.join(root, 'REGLAG~1'));
     fs.writeFileSync(path.join(root, 'CLES~1'), 'x');
@@ -170,7 +170,7 @@ describe.skipIf(process.platform !== 'win32')('second name on a real Windows dis
   ).trim();
 
   it('protects .git and opens the workspace under either name', (context) => {
-    const candidates = [os.tmpdir(), repoScratchRoot(process.cwd())];
+    const candidates = [os.tmpdir(), process.env.CODEBUDDY_TEST_HOST_PARENT ?? repoScratchRoot(process.cwd())];
     for (const base of candidates) {
       const root = makeTmpDir('dossier-au-nom-long-', base);
       dirs.push(root);
@@ -184,7 +184,19 @@ describe.skipIf(process.platform !== 'win32')('second name on a real Windows dis
       expect(isolate(alias).validatePath(path.join(root, 'neuf.txt'), 'test', 'write').valid).toBe(true);
       return;
     }
-    context.skip();
+    context.skip('No distinct 8.3 name for .git on this volume');
+  });
+
+  it('protects the real .git directory through a short-looking junction', () => {
+    const project = makeTmpDir('junction-');
+    dirs.push(project);
+    fs.mkdirSync(path.join(project, '.git'));
+    fs.symlinkSync(path.join(project, '.git'), path.join(project, 'DEPOT~1'), 'junction');
+    const isolation = isolate(project);
+    const write = (name: string) => isolation.validatePath(path.join(project, name, 'config'), 'test', 'write');
+    expect(write('DEPOT~1').valid).toBe(false);
+    fs.mkdirSync(path.join(project, 'DEPOT~2'));
+    expect(write('DEPOT~2').valid).toBe(true);
   });
 
   it('writes in the current directory whatever its letter case or name', () => {
@@ -202,7 +214,7 @@ describe.skipIf(process.platform !== 'win32')('second name on a real Windows dis
   });
 
   it('keeps, and can revoke, a trust decision recorded under the abbreviated name', (context) => {
-    const home = makeTmpDir('profil-', repoScratchRoot(process.cwd()));
+    const home = makeTmpDir('profil-');
     dirs.push(home);
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
@@ -210,7 +222,7 @@ describe.skipIf(process.platform !== 'win32')('second name on a real Windows dis
     const project = makeTmpDir('dossier-au-nom-long-', os.tmpdir());
     dirs.push(project);
     const short = second(project);
-    if (!short || fs.realpathSync(short) === fs.realpathSync.native(short)) return context.skip();
+    if (!short || fs.realpathSync(short) === fs.realpathSync.native(short)) return context.skip('No distinct short spelling from realpathSync on this volume');
     fs.mkdirSync(path.join(home, '.codebuddy'));
     const recorded = path.join(home, '.codebuddy', 'trusted-projects.json');
     fs.writeFileSync(recorded, JSON.stringify({ folders: [fs.realpathSync(short)] }));

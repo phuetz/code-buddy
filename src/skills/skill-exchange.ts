@@ -14,6 +14,7 @@ import { createHash, randomUUID } from 'crypto';
 import * as yaml from 'yaml';
 import { scanSkillFirewall } from '../security/skill-scanner.js';
 import { checkExecutablePayloads, disarmScripts, loadExecAllowlist, type ExecutableFile } from '../security/skill-executable-gate.js';
+import { SkillRegistryShutdownError } from './registry-errors.js';
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { getBundledSkillsPath } from './index.js';
@@ -634,9 +635,11 @@ export async function installSkill(dir: string, options: InstallSkillOptions = {
       const { getSkillRegistry } = await import('./registry.js');
       await getSkillRegistry().reloadAll();
     } catch (error) {
-      logger.warn('Skill reload after exchange installation failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      if (!(error instanceof SkillRegistryShutdownError)) {
+        logger.warn('Skill reload after exchange installation failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
     return result;
   } catch (error) {

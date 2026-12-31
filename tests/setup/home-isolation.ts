@@ -83,6 +83,11 @@ for (const protectedHome of protectedHomes) {
 }
 const home = path.join(root, 'home');
 fs.mkdirSync(home, { recursive: true });
+// A caller's config can replace this HOME, inject command-scope settings or
+// override the fixture identity. Clear it before imports and child processes.
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_(?:CONFIG(?:_|$)|AUTHOR_|COMMITTER_)/i.test(key)) delete process.env[key];
+}
 // Identité git neutre : sans elle, un commit de test dépendrait du ~/.gitconfig de l'appelant.
 fs.writeFileSync(
   path.join(home, '.gitconfig'),

@@ -526,3 +526,20 @@ describe('muxNarration', () => {
     }
   });
 });
+
+it('waits for process exit on mux timeout and preserves the timeout outcome', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const child = Object.assign(new EventEmitter(), { pid: 12345, kill: vi.fn(() => true) });
+  const fake = (() => child) as unknown as typeof spawn;
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    let returned = false;
+    const result = muxNarration('fixture', 'fixture', 'fixture', 4, 0, { spawn: fake, timeoutMs: 5 })
+      .then(value => { returned = true; return value; });
+    await vi.waitFor(() => expect(child.kill).toHaveBeenCalledWith('SIGKILL'));
+    expect.soft(returned).toBe(false);
+    child.emit('exit', null);
+    child.emit('close', 0);
+    expect(await result).toBe(false);
+  } finally { Object.defineProperty(process, 'platform', descriptor); }
+});

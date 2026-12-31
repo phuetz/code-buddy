@@ -15,6 +15,7 @@
  * @module companion/companion-toolset
  */
 
+import { importedToolRefusal } from '../security/imported-skill-host.js';
 import path from 'path';
 import type { CodeBuddyTool } from '../codebuddy/client.js';
 import type { ToolResult } from '../types/index.js';
@@ -367,6 +368,8 @@ export async function executeCompanionTool(
   }
 
   // 5. Execute
+  const refusal = importedToolRefusal(toolName);
+  if (refusal) return refusal;
   try {
     return await registered.tool.execute(args, {
       cwd: context.cwd ?? process.cwd(),

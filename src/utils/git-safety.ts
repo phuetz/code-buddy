@@ -50,25 +50,34 @@ function filterNeutralizerArgs(names: Iterable<string>): string[] {
   return neutralizers;
 }
 
+/** Lists the names for gitFilterNames. The exit code is 0 also without a filter. */
+export const GIT_FILTER_QUERY = ['config', '--null', '--name-only', '--list'] as const;
+
+/** Filter drivers in NUL-separated names of the Git configuration. */
+export function gitFilterNames(output: string): string[] {
+  return [...new Set(output.split('\0').map(key => /^filter\.(.+)\.[^.]+$/.exec(key)?.[1]).filter((name): name is string => Boolean(name)))];
+}
+
 /** Git config reads driver names without executing repository filters. */
 function gitFilterNeutralizers(cwd: string, prefix: readonly string[] = []): string[] {
   let output: string;
   try {
     output = execFileSync('git', withGitSafety([...prefix, 'config', '--null', '--name-only', '--get-regexp', '^filter\\.'], cwd), {
-      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
     });
   } catch (error) {
     if ((error as { status?: number }).status === 1) return [];
     throw new Error('Cannot inspect Git filter configuration safely', { cause: error });
   }
-  const names = new Set(output.split('\0').map(key => /^filter\.(.+)\.[^.]+$/.exec(key)?.[1]).filter((name): name is string => Boolean(name)));
-  return filterNeutralizerArgs(names);
+  return filterNeutralizerArgs(gitFilterNames(output));
 }
 
 /**
  * `context` is either the working directory, whose filter drivers are
  * discovered for commands that may convert content, or the filter names
- * a caller already discovered with its own Git environment (git-tool).
+ * a caller already discovered with its own Git environment (git-tool,
+ * project-tool). The discovery starts the "git" of PATH with the whole
+ * environment: a caller which chooses its Git gives the names.
  */
 export function withGitSafety(args: readonly string[], context: string | readonly string[] = process.cwd()): string[] {
   const safe = [...args];

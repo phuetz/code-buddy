@@ -363,6 +363,7 @@ function spawnPiper(
         reject(new Error(`piper exited with code ${code ?? '?'}${tail ? ` — ${tail}` : ''}`));
       }
     });
+    child.stdin?.on?.('error', reject);
     child.stdin.write(text + '\n');
     child.stdin.end();
   });

@@ -67,6 +67,7 @@ export interface CommandHandler {
   command: string;
   /** Timeout in milliseconds (default: 30000) */
   timeout?: number;
+  failClosed?: boolean;
 }
 
 /**
@@ -85,6 +86,7 @@ export interface HttpHandler {
   headers?: Record<string, string>;
   /** Timeout in milliseconds (default: 30000) */
   timeout?: number;
+  failClosed?: boolean;
 }
 
 /**

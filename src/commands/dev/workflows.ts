@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Dev Workflows — 4 golden-path workflows for buddy dev.
  *
@@ -88,16 +89,24 @@ Always use apply_patch for file modifications. Never write files directly.`,
 
 async function waitForConfirmation(prompt: string, nonInteractive: boolean): Promise<boolean> {
   if (nonInteractive) return true;
+  if (!process.stdin.isTTY) return false;
 
   return new Promise((resolve) => {
+    let settled = false;
+    const settle = (confirmed: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(confirmed);
+    };
     const rl = readline.createInterface({
       input: process.stdin,
       output: process.stdout,
     });
 
+    rl.once('close', () => settle(false));
     rl.question(`${prompt} [y/N] `, (answer) => {
+      settle(answer.trim().toLowerCase() === 'y');
       rl.close();
-      resolve(answer.trim().toLowerCase() === 'y');
     });
   });
 }
@@ -112,6 +121,7 @@ async function runTests(profile: RepoProfile): Promise<string> {
 
   const { execSync } = await import('child_process');
   try {
+    assertHostLaunch();
     const output = execSync(testCmd, {
       encoding: 'utf-8',
       stdio: 'pipe',

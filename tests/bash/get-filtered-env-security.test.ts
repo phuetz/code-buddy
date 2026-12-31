@@ -14,6 +14,7 @@
  * restored around each case.
  */
 
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { getFilteredEnv } from '../../src/tools/bash/command-validator.js';
 
@@ -28,6 +29,18 @@ afterEach(() => {
 });
 
 describe('getFilteredEnv — allowlist', () => {
+  it('keeps interpreter overrides out of a real child environment', () => {
+    process.env.NODE_OPTIONS = '--require missing-fixture.cjs';
+    process.env.NODE_PATH = 'fixture-node';
+    process.env.PYTHONPATH = 'fixture-python';
+    process.env.LANG = 'C';
+    const output = execFileSync(process.execPath, ['-e',
+      'const { LANG, NODE_OPTIONS, NODE_PATH, PYTHONPATH } = process.env; ' +
+      'console.log(JSON.stringify({ LANG, NODE_OPTIONS, NODE_PATH, PYTHONPATH }))',
+    ], { env: getFilteredEnv(), encoding: 'utf8' });
+    expect(JSON.parse(output)).toEqual({ LANG: 'C' });
+  });
+
   it('passes safe vars and drops non-allowlisted / sensitive names', () => {
     process.env.PATH = '/usr/bin:/bin';
     process.env.GROK_API_KEY = 'should-not-pass';

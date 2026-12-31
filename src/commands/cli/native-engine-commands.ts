@@ -513,8 +513,10 @@ export function registerHubCommands(program: Command): void {
         return;
       }
       const verification = skillsHub.verifySkillContentSignature(detail.content, detail.installed.signature);
+      const failed = verification.status === 'invalid' || verification.status === 'untrusted';
       if (opts.json) {
         console.log(JSON.stringify({ name, integrityOk: detail.integrityOk, verification }, null, 2));
+        if (failed) process.exitCode = 1;
         return;
       }
       console.log(`\n${name}: signature ${verification.status}`);
@@ -522,7 +524,7 @@ export function registerHubCommands(program: Command): void {
       if (verification.reason) console.log(`  Reason: ${verification.reason}`);
       console.log('');
       // Non-zero exit unless the signature is verified or the skill is intentionally unsigned.
-      if (verification.status === 'invalid' || verification.status === 'untrusted') {
+      if (failed) {
         process.exit(1);
       }
     });
@@ -673,6 +675,7 @@ export function registerHubCommands(program: Command): void {
         });
         if (opts.json) {
           console.log(JSON.stringify({ key }, null, 2));
+          if (!key) process.exitCode = 1;
           return;
         }
         console.log(key ? `Trust updated: ${key.keyId} -> ${key.trust}` : `Trusted key not found: ${keyId}`);
@@ -787,9 +790,12 @@ export function registerGatewayPairingCommands(program: Command): void {
       const { getGatewayPairingStore, isDeviceRole } = await import('../../gateway/device-pairing.js');
       const store = getGatewayPairingStore();
       try {
+        if (opts.role !== undefined && !isDeviceRole(opts.role)) {
+          throw new Error(`Invalid device role "${opts.role}" (use operator, node, control, or webchat).`);
+        }
         const result = store.approve(deviceId, {
           ...(opts.scopes ? { scopes: opts.scopes.split(',').map((s) => s.trim()).filter(Boolean) } : {}),
-          ...(opts.role && isDeviceRole(opts.role) ? { role: opts.role } : {}),
+          ...(opts.role ? { role: opts.role } : {}),
           ...(opts.approvedBy ? { approvedBy: opts.approvedBy } : {}),
         });
         if (opts.json) {
@@ -864,6 +870,19 @@ export function registerFleetAutonomyCommands(program: Command): void {
       dir?: string; outputDir?: string; json?: boolean;
       executor?: string; workspace?: string; verify?: boolean;
     }, command: Command) => {
+      if (opts.maxTicks !== undefined && !opts.watch) {
+        console.error('--max-ticks requires --watch.');
+        process.exit(1);
+        return;
+      }
+      let maxTicks: number | undefined;
+      try {
+        maxTicks = parsePositiveIntegerCliOption(opts.maxTicks, '--max-ticks');
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exit(1);
+        return;
+      }
       const { createDefaultAutonomousLoop, FleetAutonomousDaemon, watchFleetTasks } = await import('../../daemon/autonomous-daemon.js');
       const { AutonomyBriefingJournal } = await import('../../daemon/autonomy-briefing.js');
       const { openAutonomyRun, recordAutonomyTick, closeAutonomyRun } = await import('../../daemon/autonomy-run-journal.js');
@@ -936,9 +955,7 @@ export function registerFleetAutonomyCommands(program: Command): void {
         }
       };
 
-      const maxTicks = opts.watch
-        ? (opts.maxTicks ? parseInt(opts.maxTicks, 10) : undefined)
-        : 1;
+      if (!opts.watch) maxTicks = 1;
 
       // Supervised service (CODEBUDDY_SERVICE_RELIABILITY): READY once the loop
       // exists, watchdog heartbeat, a stop cancels the running turn, bounded exit.
@@ -1381,7 +1398,11 @@ export function registerFleetAutonomyCommands(program: Command): void {
         },
       });
       const result = await installer.install();
-      if (opts.json) { console.log(JSON.stringify({ result, dir, outputDir, model: opts.model, executor: executorMode, ...(agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] ? { workspace: agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] } : {}) }, null, 2)); return; }
+      if (opts.json) {
+        console.log(JSON.stringify({ result, dir, outputDir, model: opts.model, executor: executorMode, ...(agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] ? { workspace: agentEnv['CODEBUDDY_AUTONOMY_WORKSPACE_ROOT'] } : {}) }, null, 2));
+        if (!result.success) process.exitCode = 1;
+        return;
+      }
       for (const warning of result.warnings ?? []) console.warn(`Warning: ${warning}`);
       if (!result.success) {
         console.error(`Failed to install autonomy service: ${result.error}`);
@@ -1414,7 +1435,11 @@ export function registerFleetAutonomyCommands(program: Command): void {
         return;
       }
       const result = await installer.control(action);
-      if (opts.json) { console.log(JSON.stringify({ result }, null, 2)); return; }
+      if (opts.json) {
+        console.log(JSON.stringify({ result }, null, 2));
+        if (!result.success) process.exitCode = 1;
+        return;
+      }
       console.log(result.success ? `Autonomy service ${action}: ok (${result.platform})` : `Failed to ${action}: ${result.error}`);
       if (!result.success) process.exit(1);
     });
@@ -1426,7 +1451,11 @@ export function registerFleetAutonomyCommands(program: Command): void {
     .action(async (opts: { json?: boolean }) => {
       const { ServiceInstaller } = await import('../../daemon/service-installer.js');
       const result = await new ServiceInstaller({ serviceName: 'codebuddy-autonomy' }).uninstall();
-      if (opts.json) { console.log(JSON.stringify({ result }, null, 2)); return; }
+      if (opts.json) {
+        console.log(JSON.stringify({ result }, null, 2));
+        if (!result.success) process.exitCode = 1;
+        return;
+      }
       console.log(result.success ? `Autonomy service removed (${result.platform})` : `Failed: ${result.error}`);
       if (!result.success) process.exit(1);
     });

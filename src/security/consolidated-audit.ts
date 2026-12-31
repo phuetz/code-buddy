@@ -797,6 +797,15 @@ function permissionFindings(
 function measureSkill(root: string): { overflow: boolean; refused: 'symlink' | 'special' | null } {
   let files = 0;
   let bytes = 0;
+  // A skill file placed directly in skills/ is not a tree to walk.
+  let single;
+  try {
+    single = lstatSync(root);
+  } catch {
+    return { overflow: false, refused: null }; // removed since the listing
+  }
+  if (single.isFile()) return { overflow: single.size > SKILL_BYTE_CAP, refused: null };
+  if (!single.isDirectory()) return { overflow: false, refused: single.isSymbolicLink() ? 'symlink' : 'special' };
   const stack = [root];
   while (stack.length > 0) {
     const dir = stack.pop();
@@ -911,13 +920,16 @@ function skillFindings(request: ConsolidatedAuditRequest): SecurityAuditFinding[
       try {
         report = scanSkillFirewall(abs);
       } catch {
+        // A thrown error and an incomplete scan have the same audit severity.
+      }
+      if (!report || report.findings.some(f => f.pattern === 'special-file-not-read')) {
         out.push(finding(
           'skills.scan.unreadable',
           'high',
           'Skill could not be scanned',
           `${label} could not be scanned. It was not treated as allowed.`,
         ));
-        continue;
+        if (report?.verdict !== 'quarantine') continue;
       }
       if (report.verdict === 'quarantine') {
         out.push(finding(

@@ -11,34 +11,25 @@
  * @see https://github.com/rtk-ai/rtk
  */
 
-import { execSync } from 'child_process';
+import { sessionDirectory } from '../workspace/workspace-isolation.js';
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { executableSearch } from './command-exists.js';
+import { shellRtkCandidates, trustedRtk } from './trusted-rtk.js';
 
-// Cache RTK availability check
-let rtkAvailable: boolean | null = null;
+// Cache PATH expansion only. Workspace roots, imports and symlinks may change.
+let lookup: { cwd: string; searchPath: string; extensions?: string; candidates: string[] } | undefined;
 
-/**
- * Check if the RTK binary is available on the system
- */
-export function isRTKAvailable(): boolean {
-  if (rtkAvailable !== null) return rtkAvailable;
-
-  try {
-    // Cross-platform: `where` on Windows, `which` on Unix
-    const cmd = process.platform === 'win32' ? 'where rtk' : 'which rtk';
-    execSync(cmd, { stdio: 'ignore' });
-    rtkAvailable = true;
-  } catch {
-    rtkAvailable = false;
+export function isRTKAvailable(cwd = sessionDirectory()): boolean {
+  if (importedHostRefusal()) return false;
+  const { searchPath, extensions } = executableSearch(process.env);
+  if (!lookup || lookup.cwd !== cwd || lookup.searchPath !== searchPath || lookup.extensions !== extensions) {
+    lookup = { cwd, searchPath, extensions, candidates: shellRtkCandidates(cwd, process.env) };
   }
-
-  return rtkAvailable;
+  return Boolean(trustedRtk(cwd, lookup.candidates, 'shell'));
 }
 
-/**
- * Reset the cached availability check (useful for testing)
- */
 export function resetRTKCache(): void {
-  rtkAvailable = null;
+  lookup = undefined;
 }
 
 /**
@@ -80,8 +71,8 @@ const RTK_SKIP_PATTERNS = [
  * Try to wrap a bash command with RTK for token-optimized output.
  * Returns the modified command if RTK can handle it, or the original command otherwise.
  */
-export function wrapWithRTK(command: string): string {
-  if (!isRTKCompatible(command) || !isRTKAvailable()) return command;
+export function wrapWithRTK(command: string, cwd = sessionDirectory()): string {
+  if (!isRTKCompatible(command) || !isRTKAvailable(cwd)) return command;
   return `rtk ${command.trim()}`;
 }
 

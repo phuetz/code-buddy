@@ -1,3 +1,4 @@
+import { hasImportedSkills } from '../security/imported-skill-host.js';
 /**
  * Shared speculative-validation and diff-review hook for file-editing tools.
  * Both feature module graphs are lazy: with their env gates off this helper
@@ -98,7 +99,7 @@ export async function maybeReviewGatedWrite(req: GatedWriteRequest): Promise<Gat
     normalizedChanges.push({ path: rel.split(path.sep).join('/'), newContent: change.newContent });
   }
 
-  if (shadowEnabled) {
+  if (shadowEnabled && !hasImportedSkills()) {
     try {
       // The dynamic import is load-bearing: absent/false must instantiate
       // nothing and leave every legacy write path unchanged.

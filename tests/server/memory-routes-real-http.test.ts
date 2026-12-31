@@ -9,7 +9,7 @@ import os from 'os';
 import path from 'path';
 import type { AddressInfo } from 'net';
 import type { Server as HttpServer } from 'http';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   PersistentMemoryManager,
@@ -58,6 +58,23 @@ describe('memory HTTP routes (real persistent store)', () => {
   it('exposes no detached context manager or compression action', async () => {
     expect((await fetch(baseUrl + '/api/memory/context')).status).toBe(404);
     expect((await fetch(baseUrl + '/api/memory/context/compress', { method: 'POST' })).status).toBe(404);
+  });
+
+  it('POST /clear keeps the category when an age is given, and refuses an unreadable age', async () => {
+    const post = (route: string, body: unknown) => fetch(`${baseUrl}/api/memory${route}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    await post('', { key: 'old-context', content: 'a', category: 'context' });
+    await post('', { key: 'old-decision', content: 'b', category: 'decisions' });
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 90 * 24 * 60 * 60 * 1000 });
+    try {
+      expect((await post('/clear', { olderThanDays: '30' })).status).toBe(400);
+      const cleared = (await (await post('/clear', { category: 'context', olderThanDays: 30 })).json()) as
+        { cleared: number; remaining: number };
+      expect(cleared).toEqual({ cleared: 1, remaining: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('POST → GET /:id round-trips through the REAL memory file', async () => {

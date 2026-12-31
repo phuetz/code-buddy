@@ -118,7 +118,7 @@ export async function loginXai(io: XaiLoginIo): Promise<void> {
   try {
     ({ authorizeUrl } = await xai.beginLogin());
   } catch (err) {
-    fail(io, `❌ Could not start login: ${err instanceof Error ? err.message : String(err)}`);
+    return fail(io, `❌ Could not start login: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
     const openModule = await import('open');

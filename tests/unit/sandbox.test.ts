@@ -246,18 +246,21 @@ describe('SandboxManager', () => {
       });
 
       it('should allow cat on safe files', () => {
-        const result = manager.validateCommand('cat package.json');
-        expect(result.valid).toBe(true);
+        expect(manager.validateCommand('cat package.json')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
       });
 
       it('should allow grep with pipe', () => {
-        const result = manager.validateCommand('grep test file.txt | head -10');
-        expect(result.valid).toBe(true);
+        expect(manager.validateCommand('grep test file.txt | head -10')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
       });
 
       it('should allow safe pipe chains', () => {
-        const result = manager.validateCommand('cat file.txt | grep pattern | sort | uniq');
-        expect(result.valid).toBe(true);
+        expect(manager.validateCommand('cat file.txt | grep pattern | sort | uniq')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
       });
 
       it('should allow npm commands', () => {

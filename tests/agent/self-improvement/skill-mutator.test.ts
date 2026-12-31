@@ -4,6 +4,7 @@ import path from 'path';
 import os from 'os';
 import { randomUUID } from 'crypto';
 import { LiveSkillMutator } from '../../../src/agent/self-improvement/skill-mutator.js';
+import { getSkillRegistry } from '../../../src/skills/registry.js';
 import type { SkillSpec } from '../../../src/agent/self-improvement/skill-types.js';
 
 function tmpRoot(): string {
@@ -111,6 +112,27 @@ describe('LiveSkillMutator — pinning', () => {
 });
 
 describe('LiveSkillMutator — patch + update (re-gated)', () => {
+  it('accepts an identical overwrite and update, then a change only to unparsed YAML', () => {
+    const root = tmpRoot();
+    const m = new LiveSkillMutator(root);
+    const spec = { ...SPEC, name: 'authored-idempotent', content: `---\nlicense: first\n---\n${SPEC.content}` };
+    const file = path.join(root, spec.name, 'SKILL.md');
+    m.create(spec);
+    const original = fs.readFileSync(file, 'utf8');
+    expect(m.create(spec, { overwrite: true })).toEqual({ name: spec.name });
+    expect(m.update(spec.name, original)).toEqual({ ok: true, reasons: [] });
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+    const before = getSkillRegistry().get(spec.name);
+    const changed = original.replace('license: first', 'license: second');
+    expect(changed).not.toBe(original);
+    expect(m.update(spec.name, changed)).toEqual({ ok: true, reasons: [] });
+    expect(fs.readFileSync(file, 'utf8')).toBe(changed);
+    const after = getSkillRegistry().get(spec.name);
+    expect(after).not.toBe(before);
+    expect(after?.metadata).toEqual(before?.metadata);
+    expect(after?.sourcePath).toBe(file);
+  });
+
   it('patch fails on multiple matches unless replaceAll', () => {
     const root = tmpRoot();
     const m = new LiveSkillMutator(root);

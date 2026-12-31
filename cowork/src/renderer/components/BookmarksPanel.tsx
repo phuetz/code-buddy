@@ -34,6 +34,7 @@ export function BookmarksPanel() {
 
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [query, setQuery] = useState('');
+  const [removeFailed, setRemoveFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [scope, setScope] = useState<'project' | 'all'>('project');
 
@@ -75,7 +76,9 @@ export function BookmarksPanel() {
   };
 
   const handleRemove = async (bookmark: Bookmark) => {
-    await window.electronAPI?.bookmarks?.remove(bookmark.id);
+    const result = await window.electronAPI?.bookmarks?.remove(bookmark.id).catch(() => null);
+    setRemoveFailed(!result?.success);
+    if (!result?.success) return;
     toggleBookmarkedMessage(bookmark.messageId, false);
     load();
   };
@@ -87,6 +90,9 @@ export function BookmarksPanel() {
       className="fixed inset-y-0 right-0 z-40 w-96 bg-background border-l border-border shadow-2xl flex flex-col"
       data-testid="bookmarks-panel"
     >
+      {removeFailed && (
+        <p role="alert" className="p-2 text-xs text-error">{t('bookmarks.writeFailed', 'Modification du favori impossible.')}</p>
+      )}
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-border">
         <div className="flex items-center gap-2">

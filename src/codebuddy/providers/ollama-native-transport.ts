@@ -1,4 +1,4 @@
-import { guardedModelFetch } from '../../providers/model-egress.js';
+import { guardedModelFetch, inSingleModelRequest } from '../../providers/model-egress.js';
 /**
  * Ollama transport that can actually carry a context limit.
  *
@@ -172,6 +172,8 @@ export async function resolveOllamaEndpoint(
   fetchImpl: FetchLike = globalThis.fetch as FetchLike,
 ): Promise<boolean> {
   if (isOllamaEndpoint(baseURL, env)) return true;
+  // A budgeted variant has one send. Keep explicit/cached routing, skip discovery.
+  if (inSingleModelRequest()) return false;
   const provider = declaredProvider(env);
   if (provider && provider !== 'ollama') return false;
   if (!isLoopbackLlmHost(baseURL)) return false;

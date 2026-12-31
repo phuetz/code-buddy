@@ -95,16 +95,10 @@ function shouldSkipDir(dirName: string, extraExcludes: string[]): boolean {
   return false;
 }
 
-/**
- * Check if a line is a comment or test fixture
- */
-function isCommentOrTestFixture(line: string): boolean {
-  const trimmed = line.trim();
-  // Skip obvious comment lines
-  if (trimmed.startsWith('//') || trimmed.startsWith('#') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return true;
-  // Skip lines that are clearly test/example patterns
-  if (/\b(?:example|test|mock|fake|dummy|placeholder|sample)\b/i.test(trimmed)) return true;
-  return false;
+/** A line that names a fixture, around a value that says it is one. */
+function isDeclaredFixture(line: string, value: string): boolean {
+  return /\b(?:example|test|mock|fake|dummy|placeholder|sample)\b/i.test(line)
+    && /(?:example|mock|fake|dummy|placeholder|sample)/i.test(value);
 }
 
 // ============================================================================
@@ -135,15 +129,13 @@ export function scanFileForSecrets(filePath: string): SecretFinding[] {
     // Skip empty lines
     if (!line.trim()) continue;
 
-    // Skip comment lines (but still scan — some secrets end up in comments)
-    // We do skip test fixtures though
-    if (isCommentOrTestFixture(line)) continue;
-
     for (const secretPattern of SECRET_PATTERNS) {
-      const match = secretPattern.pattern.exec(line);
-      if (match) {
+      // Every value of the line: a fixture must not hide the one after it.
+      const every = new RegExp(secretPattern.pattern.source, `${secretPattern.pattern.flags.replace('g', '')}g`);
+      for (const match of line.matchAll(every)) {
         // Get the actual matched value (use capture group 1 if available, else group 0)
         const matchedValue = match[1] || match[0];
+        if (isDeclaredFixture(line, matchedValue)) continue;
 
         findings.push({
           filePath,
@@ -155,6 +147,7 @@ export function scanFileForSecrets(filePath: string): SecretFinding[] {
           description: secretPattern.description,
           suggestion: secretPattern.suggestion,
         });
+        break;
       }
     }
   }

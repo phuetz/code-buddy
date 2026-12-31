@@ -1,3 +1,5 @@
+import { hasImportedSkills } from '../security/imported-skill-host.js';
+import { maskKeyLines, previewLines } from './tool-preview.js';
 /**
  * Post-write syntax check for JavaScript files written by the edit tools.
  *
@@ -12,7 +14,7 @@
  * only for files that exist on disk.
  */
 import { spawnSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import * as path from 'path';
 
 const CHECKED_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
@@ -31,6 +33,7 @@ function canSpawnNodeCheck(): boolean {
 export function postWriteSyntaxWarning(resolvedPath: string, displayPath: string = resolvedPath): string {
   if (!CHECKED_EXTENSIONS.has(path.extname(resolvedPath).toLowerCase())) return '';
   if (!canSpawnNodeCheck() || !existsSync(resolvedPath)) return '';
+  if (hasImportedSkills()) return '\n\nHost syntax check skipped because imported skills may be present.';
   try {
     const result = spawnSync(process.execPath, ['--check', resolvedPath], {
       cwd: path.dirname(resolvedPath),
@@ -39,8 +42,12 @@ export function postWriteSyntaxWarning(resolvedPath: string, displayPath: string
       env: { ...process.env, NODE_OPTIONS: '' },
     });
     if (result.error || result.status === 0 || result.status === null) return '';
-    const details = (result.stderr || result.stdout || '')
-      .split('\n')
+    const source = maskKeyLines(readFileSync(resolvedPath, 'utf8').split('\n'));
+    const diagnostic = result.stderr || result.stdout || '';
+    const location = /:(\d+)\r?\n/.exec(diagnostic);
+    const hidden = location ? source[Number(location[1]) - 1] === '[REDACTED:private_key]'
+      : source.includes('[REDACTED:private_key]');
+    const details = hidden ? '[REDACTED:private_key]' : previewLines(diagnostic)
       .map((line) => line.replace(/\s+$/, ''))
       .filter((line) => line.length > 0 && !/^\s+at /.test(line) && !/^Node\.js v\d/.test(line))
       .slice(0, MAX_ERROR_LINES)

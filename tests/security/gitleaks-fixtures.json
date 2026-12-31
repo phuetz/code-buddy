@@ -160,10 +160,10 @@
     "reason": "Témoin synthétique local : it('scrubs exact secrets, credential assignments, bearer tokens and known key shapes', () => {"
   },
   {
-    "fingerprint": "tests/code-review.test.ts:generic-api-key:44",
+    "fingerprint": "tests/code-review.test.ts:generic-api-key:39",
     "file": "tests/code-review.test.ts",
-    "startLine": 44,
-    "endLine": 44,
+    "startLine": 39,
+    "endLine": 39,
     "sha256": "d0b5ab524eb48a68a3faf96a432395f6059352165a128890c46b45edee5132c6",
     "reason": "Témoin synthétique local : it('should detect hardcoded secrets', async () => {"
   },
@@ -552,10 +552,10 @@
     "reason": "Témoin synthétique local : it('should flag test/demo API keys', async () => {"
   },
   {
-    "fingerprint": "tests/security/secret-files-guard.test.ts:private-key:68",
+    "fingerprint": "tests/security/secret-files-guard.test.ts:private-key:71",
     "file": "tests/security/secret-files-guard.test.ts",
-    "startLine": 68,
-    "endLine": 77,
+    "startLine": 71,
+    "endLine": 80,
     "sha256": "75de3ab94a68f9999f338188e152d2a5b96aa433feb4741561b6640bc4134e82",
     "reason": "Témoin synthétique local : tests/security/secret-files-guard.test.ts:private-key:68 (tests/security/secret-files-guard.test.ts:68)"
   },

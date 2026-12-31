@@ -11,7 +11,6 @@ import {
 import { isDangerousCommand } from '../../src/security/dangerous-patterns.js';
 import { suggestAmendment } from '../../src/security/policy-amendments.js';
 import { SandboxManager } from '../../src/security/sandbox.js';
-import { SandboxedTerminal } from '../../src/security/sandboxed-terminal.js';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -101,11 +100,10 @@ describe('shared dangerous command data', () => {
   });
 
   it.each(oldPatternWitnesses.map((command, index) => [index, command] as const))(
-    'keeps blocking expression %i for %s in both terminals',
+    'keeps blocking expression %i for %s in the session',
     (index, command) => {
       expect(DANGEROUS_COMMAND_BLOCK_PATTERNS[index]?.test(command)).toBe(true);
       expect(new SandboxManager().validateCommand(command).valid).toBe(false);
-      expect(new SandboxedTerminal().validateCommand(command).valid).toBe(false);
     },
   );
 
@@ -113,8 +111,9 @@ describe('shared dangerous command data', () => {
     expect(DANGEROUS_COMMANDS.size).toBe(oldCommandNames.length);
     expect(DANGEROUS_COMMAND_BLOCK_PATTERNS.map(pattern => pattern.toString())).toEqual(oldPatternSignatures);
     expect(DANGEROUS_COMMAND_BLOCK_PATTERNS).toHaveLength(oldPatternWitnesses.length);
-    expect(new SandboxManager().validateCommand('rm relative-file').valid).toBe(true);
-    expect(new SandboxedTerminal().validateCommand('rm relative-file').valid).toBe(true);
+    expect(new SandboxManager().validateCommand('rm relative-file')).toMatchObject(
+      process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+    );
     expect(BASH_CONFIG.DANGEROUS_COMMANDS).toContain('rm');
   });
 

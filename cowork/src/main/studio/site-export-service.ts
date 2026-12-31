@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
 import { isPathWithinRoot } from '../utils/path-containment.js';
 /**
  * « Exporter le site » d'App Studio (main process).
@@ -91,6 +92,7 @@ export const runNpmBuild = (cwd: string, options: NpmBuildOptions = {}): Promise
     const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
     const output: string[] = [];
     const isWin = process.platform === 'win32';
+    assertHostLaunch();
     const child = spawn(isWin ? 'npm.cmd' : 'npm', ['run', 'build'], {
       cwd,
       shell: isWin,
@@ -160,11 +162,13 @@ export class SiteExportService {
         if (!pkg.scripts?.build) {
           return { ok: false, error: 'Le projet n’a pas de script « build » dans package.json.' };
         }
+        assertHostLaunch();
         const extraEnv = this.deps.resolveProjectEnv
           ? await this.deps.resolveProjectEnv(root).catch(() => ({}))
           : undefined;
         const runBuild =
           this.deps.runBuild ?? ((dir: string, env?: Record<string, string>) => runNpmBuild(dir, { extraEnv: env }));
+        assertHostLaunch();
         const run = await (extraEnv ? runBuild(root, extraEnv) : runBuild(root));
         buildLog = run.output.slice(-40);
         if (run.code !== 0) {

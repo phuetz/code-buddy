@@ -15,16 +15,19 @@ describe('GitSummaryTool', () => {
     await git(root, ['config', 'user.name', 'Test User']);
     await fs.writeFile(path.join(root, 'tracked.txt'), 'hello\n');
     await git(root, ['add', 'tracked.txt']);
-    await git(root, ['commit', '-m', 'initial commit']);
+    await git(root, ['commit', '-m', 'initial commit token=fixture-marker']);
     await fs.writeFile(path.join(root, 'tracked.txt'), 'changed\n');
     await fs.writeFile(path.join(root, 'new.txt'), 'new\n');
     const result = await new GitSummaryTool().execute({ root });
     expect(result.success).toBe(true);
     const data = result.data as { isRepo: boolean; modified: number; untracked: number; lastCommit?: { subject: string } };
+    expect(result.output).toMatch(/ahead.*behind/);
+    expect(result.output).toContain('initial commit');
     expect(data.isRepo).toBe(true);
     expect(data.modified).toBe(1);
     expect(data.untracked).toBe(1);
-    expect(data.lastCommit?.subject).toBe('initial commit');
+    expect(data.lastCommit?.subject).toBe('initial commit token=[REDACTED]');
+    expect(JSON.stringify(result)).not.toContain('fixture-marker');
   });
   it('returns failure when not a git repository', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'git-summary-tool-not-repo-'));

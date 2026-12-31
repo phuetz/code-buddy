@@ -22,10 +22,9 @@ import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
 import { BashTool } from '../../src/tools/bash';
 import { ConfirmationService } from '../../src/utils/confirmation-service';
 import {
-  approveSandboxUnavailableEscalations,
-  isSandboxUnavailableEscalation,
-  clearSandboxEscalationBridge,
+  approveSandboxUnavailableEscalations, isSandboxUnavailableEscalation, clearSandboxEscalationBridge,
 } from '../helpers/sandbox-escalation-bridge.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 import { canonical, canonicalShellPath } from '../helpers/shell-path.js';
 import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
@@ -155,6 +154,7 @@ describe('BashTool', () => {
     // Hosts without a sandbox backend (Windows CI) escalate every allowed
     // command to an exact grant: stand in for the approving human.
     approveSandboxUnavailableEscalations(confirmationService);
+    approveUnknownForms();
 
     bashTool = new BashTool();
     jest.clearAllMocks();

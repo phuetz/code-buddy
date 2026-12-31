@@ -697,16 +697,7 @@ describe('GitTool', () => {
       proc.on('error', reject);
     });
 
-    // Configure git user for commits
-    await new Promise<void>((resolve) => {
-      const proc = spawn('git', ['config', 'user.email', 'test@test.com'], { cwd: testRepoDir });
-      proc.on('close', () => resolve());
-    });
-    await new Promise<void>((resolve) => {
-      const proc = spawn('git', ['config', 'user.name', 'Test User'], { cwd: testRepoDir });
-      proc.on('close', () => resolve());
-    });
-
+    // Use the operator identity from the isolated test HOME.
     gitTool = new GitTool(testRepoDir);
     jest.clearAllMocks();
   });

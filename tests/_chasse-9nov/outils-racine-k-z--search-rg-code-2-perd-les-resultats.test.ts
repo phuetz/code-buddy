@@ -7,7 +7,7 @@
  * et rejette tout le reste sans analyser le JSON déjà reçu : la correspondance
  * de a.txt est perdue et la recherche échoue en entier.
  *
- * Ce test affirme le comportement CORRECT (succès partiel, a.txt présent).
+ * Ce test affirme le comportement CORRECT (échec signalé, a.txt présent).
  * Le témoin « tous lisibles » montre que la même recherche aboutit sans le
  * fichier illisible. Vrai binaire ripgrep, vrai système de fichiers, aucun mock.
  */
@@ -49,14 +49,17 @@ describe.skipIf(process.platform === 'win32' || isRoot)(
       expect(result.output).toContain('a.txt');
     });
 
-    it('b.txt en chmod 000 : succès partiel avec la correspondance de a.txt', async () => {
+    it('b.txt en chmod 000 : échec explicite avec la correspondance de a.txt', async () => {
       fs.chmodSync(unreadable, 0o000);
       const tool = new SearchTool();
       tool.setCurrentDirectory(dir);
       const result = await tool.search('needle', { searchType: 'text' });
-      expect(result.error).toBeUndefined();
-      expect(result.success).toBe(true);
       expect(result.output).toContain('a.txt');
+      expect.soft(result.error).toMatch(/incomplete/i);
+      expect.soft(result.success).toBe(false);
+      fs.chmodSync(unreadable, 0o644);
+      const retry = await tool.search('needle', { searchType: 'text' });
+      expect(retry.output).toContain('b.txt');
     });
   },
 );

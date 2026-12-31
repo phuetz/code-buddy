@@ -358,7 +358,7 @@ export class AssistantService {
       }
 
       const sample = (text ?? '').trim();
-      return mod.previewVoice(voiceName, sample || undefined);
+      return await mod.previewVoice(voiceName, sample || undefined);
     } catch (err) {
       return unavailable(errorMessage(err));
     }
@@ -416,7 +416,7 @@ export class AssistantService {
         return unavailable('module assistant indisponible (redémarrage impossible)');
       }
 
-      return mod.restartAssistantServices([...ASSISTANT_DAEMONS]);
+      return await mod.restartAssistantServices([...ASSISTANT_DAEMONS]);
     } catch (err) {
       return unavailable(errorMessage(err));
     }

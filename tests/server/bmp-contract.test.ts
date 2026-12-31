@@ -78,7 +78,8 @@ afterEach(() => {
 
 describe('BMP application JWT', () => {
   it('requires the dedicated key, issuer, app, identity, times and conversation scope', () => {
-    expect(authenticateBmpToken(signBmp(identity()))).toEqual(identity());
+    const valid = identity();
+    expect(authenticateBmpToken(signBmp(valid))).toEqual(valid);
     for (const claims of [
       identity({ aud: 'mysoulmate' }),
       identity({ iss: 'other' }),

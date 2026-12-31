@@ -1,3 +1,4 @@
+import { sandboxCredentialPaths, outermostHides, HOME_SECRET_NAMES } from './secret-files.js';
 /**
  * Opt-in kernel confinement for shell commands (Bubblewrap / Landlock / seatbelt).
  *
@@ -6,9 +7,11 @@
  * cannot be applied, the command is refused — never executed unsandboxed.
  */
 
-import { importedSkillRoots } from './skill-executable-gate.js';
+import { realPathOf, sandboxProfilePath } from './protected-project-paths.js';
+import { isPathInside } from './path-comparison.js';
+import { bubblewrapMasks, importedSkillRoots, workspaceSandboxMasks } from './skill-executable-gate.js';
 import { spawnSync as realSpawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from 'child_process';
-import { accessSync as realAccessSync, constants as fsConstants, existsSync as realExistsSync, statSync as realStatSync, mkdirSync as realMkdirSync, readFileSync as realReadFileSync, realpathSync as realRealpathSync } from 'fs';
+import { accessSync as realAccessSync, constants as fsConstants, existsSync as realExistsSync, lstatSync, statSync as realStatSync, mkdirSync as realMkdirSync, readFileSync as realReadFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -42,7 +45,7 @@ const FORBIDDEN_WRITABLE_ROOTS = new Set([
   '/home',
   '/Users',
 ]);
-export const HOME_SECRET_NAMES = ['.ssh', '.gnupg', '.codebuddy', '.codex', '.claude', '.aws', '.kube', '.docker', '.netrc', '.npmrc'];
+export { HOME_SECRET_NAMES };
 
 const LANDLOCK_ABI_PROBE = [
   'import ctypes,sys',
@@ -67,6 +70,8 @@ export interface NativeSandboxPolicy {
   readOnlyRoots: string[];
   /** Container-runtime control sockets present on the host, masked with /dev/null (bwrap) or denied (seatbelt). */
   maskSockets?: string[];
+  /** Scripts approved for this command, shown again inside a hidden folder. */
+  visibleFiles?: string[];
   /** Subset of hidePaths that are regular files (bwrap cannot mount a tmpfs on a file: bind /dev/null). */
   hideFiles?: string[];
 }
@@ -92,6 +97,7 @@ export interface ConfineSpawnInput {
   projectRoot?: string;
   network?: boolean;
   readOnlyProject?: boolean;
+  visibleFiles?: string[];
 }
 
 export type ConfineSpawnResult =
@@ -385,10 +391,7 @@ export function buildBwrapArgv(policy: NativeSandboxPolicy, command: string[]): 
   // Private scratch never writes back to the host, including metadata names.
   argv.push('--tmpfs', policy.tmpDir);
   const hideFiles = new Set(policy.hideFiles ?? []);
-  for (const hide of policy.hidePaths) {
-    if (hideFiles.has(hide)) argv.push('--ro-bind', '/dev/null', hide);
-    else argv.push('--tmpfs', hide, '--remount-ro', hide);
-  }
+  argv.push(...bubblewrapMasks(policy.hidePaths.map(hide => [hide, !hideFiles.has(hide)]), policy.visibleFiles));
   // `--ro-bind / /` leaves the host's container-runtime sockets connectable (root on
   // the host). Mask exactly those files; /run itself stays visible (DNS needs it).
   for (const sock of policy.maskSockets ?? []) {
@@ -401,11 +404,17 @@ export function buildBwrapArgv(policy: NativeSandboxPolicy, command: string[]): 
   return argv;
 }
 
+function needsMasks(policy: NativeSandboxPolicy) {
+  const grants = [policy.projectRoot, ...(policy.writableRoots ?? []), ...policy.readOnlyRoots];
+  return policy.hidePaths.some(file => grants.some(root => isPathInside(file, root) || isPathInside(root, file)));
+}
+
 export function buildLandlockArgv(
   policy: NativeSandboxPolicy,
   command: string[],
   helperPath: string,
 ): string[] {
+  if (needsMasks(policy)) throw new Error('Landlock cannot mask private paths in a granted tree.');
   const argv: string[] = [helperPath, '--project', policy.projectRoot, '--tmp', policy.tmpDir];
   for (const writable of policy.writableRoots ?? []) {
     if (writable !== policy.projectRoot) {
@@ -448,6 +457,7 @@ export function buildSeatbeltProfile(policy: NativeSandboxPolicy): string {
   for (const hide of policy.hidePaths) {
     lines.push(`(deny file-read* file-write* (subpath ${seatbeltQuote(hide)}))`);
   }
+  for (const file of policy.visibleFiles ?? []) lines.push(`(allow file-read* (literal ${seatbeltQuote(file)}))`);
   lines.push('(deny file-write* (regex #"(^|/)\\.codebuddy(/|$)"))');
   if (policy.network) {
     lines.push('(allow network*)');
@@ -465,16 +475,11 @@ export function buildSeatbeltArgv(profile: string, command: string[]): string[] 
 }
 
 export function defaultSandboxHidePaths(homeDir: string, env: NodeJS.ProcessEnv = process.env): string[] {
-  const extra = env.CODEBUDDY_HOME ? [path.resolve(env.CODEBUDDY_HOME)] : [];
   return [
     '/etc',
     // Imported skills: their scripts are inert data, never reachable from a confined shell (reprise 15).
     ...importedSkillRoots(env),
-    ...extra,
-    ...HOME_SECRET_NAMES.map((name) => path.join(homeDir, name)),
-    path.join(homeDir, '.docker', 'config.json'),
-    path.join(homeDir, '.config', 'gh'),
-    path.join(homeDir, '.config', 'gcloud'),
+    ...sandboxCredentialPaths(homeDir, env),
   ];
 }
 
@@ -490,7 +495,7 @@ function isForbiddenWritableRoot(resolved: string, homeDir: string): boolean {
 }
 
 export function isUnsafeSandboxRoot(root: string, homeDir: string, io: NativeSandboxIo = {}): boolean {
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const canonical = (target: string) => {
     try {
       return realpath(target);
@@ -510,6 +515,8 @@ export function isUnsafeSandboxRoot(root: string, homeDir: string, io: NativeSan
   ];
   const resolved = path.resolve(root);
   const target = canonical(resolved);
+  const profile = (io.env ?? process.env).CODEBUDDY_HOME?.trim();
+  if (profile && target === canonical(path.resolve(profile))) return true;
   for (const candidate of [resolved, target]) {
     if (isForbiddenWritableRoot(candidate, lexHome) || isForbiddenWritableRoot(candidate, realHome)) {
       return true;
@@ -596,7 +603,7 @@ export function agentSocketsToMask(env: NodeJS.ProcessEnv = process.env): string
 
 export function runtimeSocketsToMask(io: NativeSandboxIo = {}): string[] {
   const existsSync = io.existsSync ?? realExistsSync;
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const out = new Set<string>();
   for (const sock of [...KNOWN_RUNTIME_SOCKETS, ...userRuntimeSockets(io.env ?? process.env), ...agentSocketsToMask(io.env ?? process.env)]) {
     if (!existsSync(sock)) continue;
@@ -610,14 +617,7 @@ export function runtimeSocketsToMask(io: NativeSandboxIo = {}): string[] {
 }
 
 function existingPaths(paths: string[], existsSync: (p: string) => boolean): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of paths) {
-    if (!item || seen.has(item)) continue;
-    seen.add(item);
-    if (existsSync(item)) out.push(item);
-  }
-  return out;
+  return [...new Set(paths)].filter(item => item && existsSync(item));
 }
 
 const PROTECTED_ROOT_SUBPATHS = ['.git', '.codebuddy', '.agents', '.ssh', '.gnupg', '.aws'];
@@ -639,7 +639,7 @@ export function resolveLinkedGitReadOnlyRoots(
   }
   const realStat = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return true; } });
   const isDirectory = (target: string) => realStat(target);
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
   if (isUnsafeSandboxRoot(projectRoot, homeDir, io)) {
     return { error: 'Unsafe native sandbox project root; command was not executed.' };
@@ -685,7 +685,7 @@ export function resolveAdditionalWritableRoots(
     return { error: 'Unsafe native sandbox project root; command was not executed.' };
   }
   const isDirectory = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return false; } });
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
   const canonicalProject = canonical(projectRoot);
   const writable: string[] = [];
@@ -720,10 +720,26 @@ export function resolveWorkspaceReadOnlyRoots(
   return [...new Set([...linkedGitRoots, ...additionalRoots])];
 }
 
+export { outermostHides };
+
+/** QA workspaces may share dependencies through a node_modules symlink. */
+export function linkedNodeModulesReadOnlyPaths(workspaceRoot: string): string[] {
+  try {
+    const modules = path.join(workspaceRoot, 'node_modules');
+    if (!lstatSync(modules).isSymbolicLink()) return [];
+    const target = realPathOf(modules);
+    // Never expose an arbitrary linked HOME or parent directory, and never grant write access to shared dependencies.
+    return path.basename(target) === 'node_modules' && realStatSync(target).isDirectory() ? [target] : [];
+  } catch {
+    return [];
+  }
+}
+
 export function buildDefaultPolicy(
   cwd: string,
   io: NativeSandboxIo = {},
   additionalPaths: readonly string[] = [],
+  workDir = cwd,
 ): NativeSandboxPolicy | { error: string } {
   const linkedGitRoots = resolveLinkedGitReadOnlyRoots(cwd, io);
   if (!Array.isArray(linkedGitRoots)) return linkedGitRoots;
@@ -732,18 +748,15 @@ export function buildDefaultPolicy(
   const existsSync = io.existsSync ?? realExistsSync;
   const homeDir = (io.homedir ?? os.homedir)();
   const isDirectory = io.isDirectory ?? ((target: string) => { try { return realStatSync(target).isDirectory(); } catch { return true; } });
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const canonical = (target: string) => { try { return realpath(target); } catch { return target; } };
   const projectRoot = canonical(path.resolve(cwd));
   const tmpDir = path.join(projectRoot, '.codebuddy-native-sandbox-tmp');
-  const sessionDirs = existingPaths(sessionRuntimeDirs(io.env ?? process.env), existsSync).map(canonical);
-  // No nested mounts: bwrap cannot create a mount point inside an already read-only tmpfs.
-  const outermost = [...new Set(sessionDirs)].filter((dir) => !sessionDirs.some((other) => other !== dir && (dir === other || dir.startsWith(`${other}${path.sep}`))));
-  const rawHidePaths = existingPaths(defaultSandboxHidePaths(homeDir, io.env ?? process.env), existsSync).map(canonical);
-  const hidePaths = [...new Set([
-    ...rawHidePaths,
-    ...outermost,
-  ])];
+  const env = io.env ?? process.env;
+  const hides = [...workspaceSandboxMasks([path.parse(projectRoot).root, projectRoot, workDir, ...writableRoots, ...linkedGitRoots,
+    ...linkedNodeModulesReadOnlyPaths(projectRoot)], homeDir, env, existsSync), '/etc', ...sessionRuntimeDirs(env)];
+  // Real paths only: a mount cannot be created through `/var/run`, a link, or over a dangling link.
+  const hidePaths = outermostHides(existingPaths(hides, existsSync).map(canonical));
   const protectedReadOnlyCandidates: string[] = [];
   if (!io.existsSync) {
     for (const root of [projectRoot, ...writableRoots]) {
@@ -782,7 +795,7 @@ export function probeRuntimeSocketsFromSandbox(
   bwrapPath: string,
   policy: NativeSandboxPolicy,
   io: NativeSandboxIo = {},
-): { visible: string[] } | { error: string } {
+): { visible: string[] } | { error: string; mountFailed?: boolean } {
   const existsSync = io.existsSync ?? realExistsSync;
   const candidates = [...KNOWN_RUNTIME_SOCKETS, ...userRuntimeSockets(io.env ?? process.env)].filter((sock) => existsSync(sock));
   if (candidates.length === 0) return { visible: [] };
@@ -796,7 +809,7 @@ export function probeRuntimeSocketsFromSandbox(
   const run = io.spawnSync ?? realSpawnSync;
   const result = run(bwrapPath, argv, { encoding: 'utf8', timeout: 5000 });
   if (result.error || result.status !== 0) {
-    return { error: `the runtime-socket probe could not run (${result.error?.message ?? `exit ${result.status}: ${String(result.stderr ?? "").trim().slice(0, 160)}`}).` };
+    return { error: `the runtime-socket probe could not run (${result.error?.message ?? `exit ${result.status}: ${String(result.stderr ?? "").trim().slice(0, 160)}`}).`, mountFailed: !result.error && isBwrapMountFailure(String(result.stderr ?? '')) };
   }
   const visible = String(result.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   if (visible.length === 0) probeOkCache.add(key);
@@ -820,7 +833,7 @@ export function connectableRuntimeSockets(io: NativeSandboxIo = {}): string[] {
   });
 }
 
-function refusal(reason: string): ConfineSpawnResult {
+function refusal(reason: string): Extract<ConfineSpawnResult, { ok: false }> {
   return {
     ok: false,
     error: `${NATIVE_SANDBOX_ENV} is set, but kernel confinement cannot be applied: ${reason} The command was not executed.`,
@@ -853,7 +866,29 @@ function selectBackend(
   return want;
 }
 
+/**
+ * A masked file can disappear between the inventory and the mounts (another process
+ * cleans up a profile). bwrap then stops before running anything: take the inventory
+ * again instead of refusing, a bounded number of times. Every attempt masks everything
+ * its own inventory finds, and the last failure still refuses the command.
+ */
+export const SANDBOX_SETUP_ATTEMPTS = 3;
+
+/** bwrap stopped while mounting: the command was never started. (\x27: the catalog scanner reads a bare quote as a string.) */
+export function isBwrapMountFailure(stderr: string): boolean {
+  return /^bwrap: Can\x27t (?:mkdir|bind mount|find source path|create file)\b/.test(stderr.trimStart());
+}
+
 export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {}): ConfineSpawnResult {
+  for (let attempt = 1; ; attempt++) {
+    const result = confineSpawnOnce(input, io);
+    if (result.ok) return result;
+    if (!result.mountFailed || attempt >= SANDBOX_SETUP_ATTEMPTS) return { ok: false, error: result.error };
+    logger.debug('native-sandbox: the project changed during the setup, taking the inventory again');
+  }
+}
+
+function confineSpawnOnce(input: ConfineSpawnInput, io: NativeSandboxIo): ConfineSpawnResult & { mountFailed?: boolean } {
   const flagEnv = io.env ?? process.env;
   if (!isNativeSandboxEnabled(flagEnv)) {
     return { ok: true, file: input.file, args: input.args, env: input.env, backend: 'none' };
@@ -863,11 +898,11 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
   const selected = selectBackend(requestedNativeSandboxBackend(flagEnv), caps);
   if (typeof selected !== 'string') return refusal(selected.error);
 
-  const policyOrError = buildDefaultPolicy(input.projectRoot ?? input.cwd, io, additionalNativePaths);
+  const policyOrError = buildDefaultPolicy(input.projectRoot ?? input.cwd, io, additionalNativePaths, input.cwd);
   if ('error' in policyOrError) {
     return { ok: false, error: policyOrError.error };
   }
-  const realpath = io.realpathSync ?? realRealpathSync;
+  const realpath = io.realpathSync ?? realPathOf;
   const resolvedCwd = path.resolve(input.cwd);
   let canonicalCwd = resolvedCwd;
   try {
@@ -880,7 +915,23 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
     readOnlyProject: input.readOnlyProject ?? false,
     network: input.network ?? false,
     chdir: canonicalCwd,
+    ...(input.visibleFiles?.length && { visibleFiles: input.visibleFiles }),
   };
+
+  // This optional launcher does not use OSSandbox's Linux creation broker.
+  // Landlock grants a whole tree and cannot carve a profile out of it.
+  try {
+    const profile = sandboxProfilePath(flagEnv);
+    if (profile && [policy.projectRoot, ...(policy.writableRoots ?? [])].some(root => isPathInside(profile, root))) {
+      const hidden = policy.hidePaths.some(hide => isPathInside(profile, hide));
+      if (selected === 'landlock' || (selected === 'bwrap' && !hidden)) {
+        return refusal('cannot isolate the configured profile within the workspace.');
+      }
+      if (selected === 'seatbelt' && !hidden) policy.hidePaths.push(profile);
+    }
+  } catch { return refusal('cannot resolve the configured profile.'); }
+
+  if (selected === 'landlock' && needsMasks(policy)) return refusal('Landlock cannot mask private paths in a granted tree.');
 
   const mkdirSync = io.mkdirSync ?? realMkdirSync;
   try {
@@ -902,7 +953,7 @@ export function confineSpawn(input: ConfineSpawnInput, io: NativeSandboxIo = {})
     const bwrapPath = caps.bwrapPath;
     if (!bwrapPath) return refusal('bubblewrap path missing after a successful probe.');
     const probe = probeRuntimeSocketsFromSandbox(bwrapPath, policy, io);
-    if ('error' in probe) return refusal(probe.error);
+    if ('error' in probe) return { ...refusal(probe.error), ...(probe.mountFailed && { mountFailed: true }) };
     if (probe.visible.length > 0) {
       return refusal(`a host container runtime socket is reachable from the sandbox (${probe.visible.join(', ')}), which is root on the host.`);
     }

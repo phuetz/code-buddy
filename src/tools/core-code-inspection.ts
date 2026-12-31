@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyLines, previewPrefix } from './tool-preview.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { CoreRootResolution } from '../identity/operational-self-model.js';
@@ -33,10 +34,10 @@ export function inspectCoreCode(core: CoreRootResolution, request: CoreCodeReque
   const stat = fs.statSync(target);
   if (request.operation === 'read') {
     if (!stat.isFile() || !TEXT_FILE.test(target) || stat.size > MAX_FILE_BYTES) throw new Error('Expected an implementation text file of at most 512 KiB.');
-    const lines = fs.readFileSync(target, 'utf8').split('\n');
+    const lines = maskKeyLines(fs.readFileSync(target, 'utf8').split('\n'));
     const start = Math.max(1, request.line ?? 1);
     return { operation: 'read', path: relative, line: start, totalLines: lines.length,
-      content: lines.slice(start - 1, start + 119).map((text, i) => `${start + i}: ${text.slice(0, 500)}`).join('\n'),
+      content: lines.slice(start - 1, start + 119).map((text, i) => `${start + i}: ${previewPrefix(cleanPreviewValue(text), 500)}`).join('\n'),
       truncated: start + 119 < lines.length };
   }
   if (!stat.isDirectory()) throw new Error('Expected an implementation directory.');
@@ -69,10 +70,10 @@ export function inspectCoreCode(core: CoreRootResolution, request: CoreCodeReque
       const size = fs.statSync(file).size;
       if (size > MAX_FILE_BYTES) continue;
       bytes += size;
-      const lines = fs.readFileSync(file, 'utf8').split('\n');
+      const lines = maskKeyLines(fs.readFileSync(file, 'utf8').split('\n'));
       for (let i = 0; i < lines.length && matches.length < 30; i++) {
         if (lines[i]!.toLowerCase().includes(query)) matches.push({
-          path: path.relative(root, file).split(path.sep).join('/'), line: i + 1, text: lines[i]!.slice(0, 500),
+          path: path.relative(root, file).split(path.sep).join('/'), line: i + 1, text: previewPrefix(cleanPreviewValue(lines[i]!), 500),
         });
       }
     }

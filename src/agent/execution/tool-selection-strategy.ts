@@ -58,6 +58,7 @@ export type {
  * Configuration options for tool selection strategy
  */
 export interface ToolSelectionConfig {
+  reliability?: ReadonlyMap<string, number>;
   /** Native Claude header: canonicalize selected schemas without bypassing RAG. */
   stableSession?: { anthropic_tools?: CodeBuddyTool[]; anthropic_tools_model?: string };
   /** Enable RAG-based tool selection (default: true) */
@@ -236,6 +237,38 @@ export function requiredToolsForQuery(query: string): string[] {
  * ```
  */
 export class ToolSelectionStrategy {
+  // Agent-local counts only. Never feed these observations to the adaptive
+  // selector, which also retains the original query in its request history.
+  private feedback?: { requested: number; missed: number; recovered: number; unknown: number; refused: number };
+
+  getSelectionFeedback() {
+    return this.feedback && { ...this.feedback };
+  }
+
+  observeSelection(tools: CodeBuddyTool[]) {
+    const initial = new Set(tools.map(tool => tool.function.name));
+    const requested = new Set<string>();
+    const recovered = new Set<string>();
+    const refused = new Set<string>();
+    const unknown = new Set<string>();
+    return (name: string, outcome: 'refused' | 'unknown' | 'failed' | 'success', discovered: boolean) => {
+      if (outcome === 'refused' || outcome === 'unknown') {
+        const seen = outcome === 'refused' ? refused : unknown;
+        if (!seen.has(name)) this.recordToolRequest(name, outcome);
+        seen.add(name);
+        return;
+      }
+      if (!requested.has(name)) {
+        this.recordToolRequest(name, initial.has(name) ? 'selected' : 'missed');
+        requested.add(name);
+      }
+      if (discovered && !initial.has(name) && outcome === 'success' && !recovered.has(name)) {
+        this.recordToolRequest(name, 'recovered');
+        recovered.add(name);
+      }
+    };
+  }
+
   private config: ToolSelectionConfig;
   private cachedTools: CodeBuddyTool[] | null = null;
   private cachedToolNames: string[] = [];
@@ -318,6 +351,7 @@ export class ToolSelectionStrategy {
           maxTools: effectiveConfig.maxTools,
           useRAG: true,
           alwaysInclude: effectiveConfig.alwaysInclude,
+          ...(options.reliability && { reliability: options.reliability }),
         });
 
         tools = result.selectedTools;
@@ -629,7 +663,13 @@ export class ToolSelectionStrategy {
    *
    * @param toolName - The tool name requested by LLM
    */
-  recordToolRequest(toolName: string): void {
+  recordToolRequest(toolName: string, observation?: 'selected' | 'missed' | 'recovered' | 'unknown' | 'refused'): void {
+    if (observation) {
+      const counts = this.feedback ??= { requested: 0, missed: 0, recovered: 0, unknown: 0, refused: 0 };
+      if (observation === 'selected' || observation === 'missed') counts.requested++;
+      if (observation !== 'selected') counts[observation]++;
+      return;
+    }
     if (!this.config.useRAG || !this.lastQuery) return;
 
     recordToolRequest(toolName, this.cachedToolNames, this.lastQuery);
@@ -770,6 +810,7 @@ export class ToolSelectionStrategy {
    * Reset metrics to initial state
    */
   resetMetrics(): void {
+    this.feedback = undefined;
     getToolSelector().resetMetrics();
   }
 

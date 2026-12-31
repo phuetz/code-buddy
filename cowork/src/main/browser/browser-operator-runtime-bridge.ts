@@ -1,3 +1,4 @@
+import { logWarn } from '../utils/logger';
 import { loadCoreModule } from '../utils/core-loader';
 import type {
   BrowserOperatorOwnedInput,
@@ -54,6 +55,8 @@ interface RuntimeOwner {
   coreOwnerSessionId: string;
 }
 
+type ManagedOwner = RuntimeOwner & { manager: CoreRuntimeManager };
+
 const MAX_OWNER_LENGTH = 160;
 
 /**
@@ -65,11 +68,31 @@ const MAX_OWNER_LENGTH = 160;
  */
 export class BrowserOperatorRuntimeBridge {
   private readonly options: BrowserOperatorRuntimeBridgeOptions;
-  private readonly owners = new Map<string, RuntimeOwner>();
+  private readonly owners = new Map<string, ManagedOwner>();
+  private readonly documents = new Map<number, symbol>();
+  private disposed = false;
   private managerPromise: Promise<CoreRuntimeManager> | null = null;
 
   constructor(options: BrowserOperatorRuntimeBridgeOptions) {
     this.options = options;
+  }
+
+  stopForRenderer(rendererId: number): void {
+    this.documents.delete(rendererId);
+    for (const [id, owner] of this.owners) {
+      if (owner.rendererId !== rendererId) continue;
+      this.owners.delete(id);
+      try {
+        owner.manager.stop(id, owner.coreOwnerSessionId);
+      } catch (error) {
+        logWarn('[BrowserOperator] Failed to stop runtime:', error);
+      }
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const id of this.documents.keys()) this.stopForRenderer(id);
   }
 
   async prepare(rendererId: number, input?: BrowserOperatorPrepareInput): Promise<BrowserOperatorPrepareResult> {
@@ -82,13 +105,19 @@ export class BrowserOperatorRuntimeBridge {
       if (!workspaceRoot) {
         throw new Error('Select an active project with a workspace before preparing Browser Operator.');
       }
+      if (this.disposed) throw new Error('Browser Operator is shutting down.');
+      const document = this.documents.get(rendererId) ?? Symbol();
+      this.documents.set(rendererId, document);
       const manager = await this.manager();
+      if (this.documents.get(rendererId) !== document) {
+        throw new Error('Browser Operator window closed.');
+      }
       const runtime = manager.prepare({
         ownerSessionId: owner.coreOwnerSessionId,
         workspaceRoot,
         draft: input.draft,
       });
-      this.owners.set(runtime.runtimeId, owner);
+      this.owners.set(runtime.runtimeId, { ...owner, manager });
       const executableDraft = manager.getPreparedDraft(runtime.runtimeId, owner.coreOwnerSessionId);
       return {
         ok: true,
@@ -106,7 +135,7 @@ export class BrowserOperatorRuntimeBridge {
       if (!input?.expectedDraftHash?.trim() || !input.approvedBy?.trim()) {
         throw new Error('Draft hash and approving operator are required.');
       }
-      const runtime = (await this.manager()).start({
+      const runtime = owner.manager.start({
         runtimeId,
         ownerSessionId: owner.coreOwnerSessionId,
         expectedDraftHash: input.expectedDraftHash,
@@ -121,7 +150,7 @@ export class BrowserOperatorRuntimeBridge {
   async stop(rendererId: number, input?: BrowserOperatorOwnedInput): Promise<BrowserOperatorStopResult> {
     try {
       const { owner, runtimeId } = this.requireOwned(rendererId, input);
-      const manager = await this.manager();
+      const { manager } = owner;
       const stopped = manager.stop(runtimeId, owner.coreOwnerSessionId);
       const runtime = manager.status(runtimeId, owner.coreOwnerSessionId);
       return {
@@ -137,7 +166,7 @@ export class BrowserOperatorRuntimeBridge {
   async status(rendererId: number, input?: BrowserOperatorOwnedInput): Promise<BrowserOperatorRuntimeResult> {
     try {
       const { owner, runtimeId } = this.requireOwned(rendererId, input);
-      const runtime = (await this.manager()).status(runtimeId, owner.coreOwnerSessionId);
+      const runtime = owner.manager.status(runtimeId, owner.coreOwnerSessionId);
       return { ok: true, runtime: publicView(runtime, owner.publicOwnerSessionId) };
     } catch (error) {
       return failure(error);
@@ -149,6 +178,7 @@ export class BrowserOperatorRuntimeBridge {
       const owner = requireOwner(rendererId, ownerSessionId);
       const runtimes = (await this.manager())
         .list(owner.coreOwnerSessionId)
+        .filter((runtime) => this.owners.has(runtime.runtimeId))
         .map((runtime) => publicView(runtime, owner.publicOwnerSessionId));
       return { ok: true, runtimes };
     } catch (error) {
@@ -163,7 +193,7 @@ export class BrowserOperatorRuntimeBridge {
   private requireOwned(
     rendererId: number,
     input?: BrowserOperatorOwnedInput,
-  ): { owner: RuntimeOwner; runtimeId: string } {
+  ): { owner: ManagedOwner; runtimeId: string } {
     const runtimeId = input?.runtimeId?.trim();
     if (!runtimeId) throw new Error('Browser Operator runtime id is required.');
     const owner = this.owners.get(runtimeId);
@@ -179,7 +209,10 @@ export class BrowserOperatorRuntimeBridge {
   }
 
   private manager(): Promise<CoreRuntimeManager> {
-    this.managerPromise ??= this.createManager();
+    this.managerPromise ??= this.createManager().catch((error) => {
+      this.managerPromise = null;
+      throw error;
+    });
     return this.managerPromise;
   }
 

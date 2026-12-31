@@ -11,8 +11,7 @@
 import { logger } from '../../utils/logger.js';
 import { getObservationVariator } from '../../context/observation-variator.js';
 import {
-  recordToolCall,
-  recordRecoveredError,
+  recordSessionToolResult,
   recordFileTouched,
 } from '../../memory/session-metrics-tracker.js';
 
@@ -50,8 +49,7 @@ export function handlePostTool(ctx: PostToolContext): void {
   const workDir = ctx.workDir ?? process.cwd();
 
   try {
-    recordToolCall(workDir);
-    if (!ctx.success) recordRecoveredError(workDir);
+    recordSessionToolResult(ctx.toolName, ctx.success, undefined, workDir);
   } catch {
     /* metrics are optional */
   }

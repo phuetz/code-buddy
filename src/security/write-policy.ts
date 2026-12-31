@@ -12,7 +12,8 @@
 import { logger } from '../utils/logger.js';
 import { toLegacyName } from '../tools/registry/tool-aliases.js';
 import { RunStore } from '../observability/run-store.js';
-import { bashDenyCandidates } from './declarative-rules.js';
+import { parseBashCommand } from './bash-parser.js';
+import { analyzeShellCommand } from './command-analysis.js';
 
 // ──────────────────────────────────────────────────────────────────
 // Types
@@ -48,7 +49,12 @@ export function isShellWriteCommand(command: string): boolean {
   if (!c) return false;
   // Substitutions execute even inside double quotes. Reuse the shell-aware
   // command analysis before ignoring quoted data in the outer command.
-  if (bashDenyCandidates(c).some(part => part.length < c.length && isShellWriteCommand(part))) return true;
+  const nested = new Set(analyzeShellCommand(c).commands.map(({ raw }) => raw));
+  // cmd treats POSIX substitutions as data. A second reading can only add a write.
+  if (process.platform === 'win32' && (c.includes('$(') || c.includes('`'))) {
+    for (const { raw } of parseBashCommand(c).commands) nested.add(raw);
+  }
+  for (const raw of nested) if (raw.length < c.length && isShellWriteCommand(raw)) return true;
   if (/(?:^|\s)(?:tee|install|cp|mv|rm|touch|mkdir|dd|truncate)\b/.test(c)) return true;
   // Only unquoted, unescaped shell operators redirect files. Symbols in
   // inline programs and descriptor duplication are not workspace writes.

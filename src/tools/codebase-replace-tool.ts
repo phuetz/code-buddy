@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyLines } from './tool-preview.js';
 /**
  * Codebase-wide Find & Replace Tool
  *
@@ -217,6 +218,7 @@ export async function codebaseReplace(
     if (dryRun) {
       // Show preview of changes
       const lines = content.split('\n');
+      const safe = maskKeyLines(lines);
       let previewCount = 0;
       for (let i = 0; i < lines.length && previewCount < 3; i++) {
         const line = lines[i];
@@ -225,8 +227,8 @@ export async function codebaseReplace(
         }
         if (regex.test(line)) {
           regex.lastIndex = 0; // Reset after test
-          const before = line.trim();
-          const after = applyReplacement(line).trim();
+          const before = cleanPreviewValue(safe[i]!).trim();
+          const after = safe[i] === line ? cleanPreviewValue(applyReplacement(line)).trim() : before;
           previewLines.push(`  ${file}:${i + 1}`);
           previewLines.push(`    - ${before}`);
           previewLines.push(`    + ${after}`);

@@ -718,6 +718,7 @@ export class LimaBridge implements SandboxExecutor {
     );
 
     // Handle stdout (JSON-RPC responses)
+    this.limaProcess.stdin?.on?.('error', () => {});
     this.limaProcess.stdout?.on('data', (data: Buffer) => {
       this.buffer += data.toString();
       this.processBuffer();

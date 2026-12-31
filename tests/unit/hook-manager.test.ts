@@ -1,3 +1,7 @@
+// This suite supplies a fake spawn and tests the command before the OS wrapper.
+vi.mock('../../src/utils/windows-job.js', () => ({
+  windowsJobCommand: vi.fn((command: string, args: string[], options: object) => ({ command, args, options })),
+}));
 /**
  * Tests for Hook Manager
  *
@@ -5,11 +9,17 @@
  * pre/post tool execution, session lifecycle, and notification hooks.
  */
 
+import { windowsJobCommand } from '../../src/utils/windows-job.js';
 import type { ChildProcess } from 'child_process';
+
+const windows = process.platform === 'win32';
+const hookExecutable = windows ? process.env.ComSpec ?? 'cmd.exe' : 'sh';
+const hookArguments = (command: string) =>
+  windows ? ['/d', '/v:off', '/s', '/c', `"${command}"`] : ['-c', command];
 
 // Interface for our mock stdin
 interface MockStdin {
-  write: jest.Mock;
+  on: jest.Mock;
   end: jest.Mock;
 }
 
@@ -48,6 +58,9 @@ vi.mock('fs', async () => {
   const extra = await import('fs-extra');
   const impl = {
     existsSync: extra.existsSync,
+    readdirSync: vi.fn(() => []),
+    // The fixture is a directory outside Git, with no imported skills.
+    lstatSync: (value: string) => path.resolve(value) === path.resolve('/test/project') ? { isDirectory: () => true } : undefined,
     realpathSync: (value: string) => path.normalize(path.resolve(value)),
     readFileSync: () => JSON.stringify(mockReadJsonAtomicSync()),
   };
@@ -57,6 +70,7 @@ vi.mock('fs', async () => {
 // Mock child_process
 jest.mock('child_process', () => ({
   spawn: jest.fn(),
+  execFile: jest.fn(),
 }));
 
 // Mock the logger
@@ -70,6 +84,7 @@ jest.mock('../../src/utils/logger.js', () => ({
 }));
 
 import * as fs from 'fs-extra';
+import { readdirSync } from 'node:fs';
 import { spawn } from 'child_process';
 import {
   HookManager,
@@ -126,7 +141,7 @@ function createMockChildProcess(options: {
   };
 
   const stdinMock: MockStdin = {
-    write: jest.fn(),
+    on: jest.fn(),
     end: jest.fn(),
   };
 
@@ -166,6 +181,8 @@ describe('HookManager', () => {
 
     // Reset environment
     process.env = { ...originalEnv, HOME: '/home/testuser' };
+    // Spreading process.env loses Windows' case-insensitive ComSpec lookup.
+    if (windows) process.env.ComSpec = originalEnv.ComSpec;
 
     // Mock cwd
     jest.spyOn(process, 'cwd').mockReturnValue('/test/project');
@@ -535,6 +552,15 @@ describe('HookManager', () => {
       expect(result.success).toBe(true);
     });
 
+    it('blocks before spawn when the skill inventory is unreadable', async () => {
+      manager.addHook({ event: 'PreToolUse', command: 'echo test' });
+      vi.mocked(readdirSync).mockImplementationOnce(() => { throw new Error('unreadable'); });
+      await expect(manager.executeHooks('PreToolUse', {})).resolves.toMatchObject({
+        success: false, blocked: true, error: expect.stringContaining('imported skills'),
+      });
+      expect(mockSpawn).not.toHaveBeenCalled();
+    });
+
     it('should execute hooks with correct environment variables', async () => {
       manager.addHook({ event: 'PreToolUse', command: 'echo test' });
 
@@ -547,8 +573,8 @@ describe('HookManager', () => {
       });
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        'sh',
-        ['-c', 'echo test'],
+        hookExecutable,
+        hookArguments('echo test'),
         expect.objectContaining({
           env: expect.objectContaining({
             GROK_HOOK_EVENT: 'PreToolUse',
@@ -570,10 +596,11 @@ describe('HookManager', () => {
         toolArgs: { path: '/test.ts' },
       });
 
-      expect(stdinMock.write).toHaveBeenCalledWith(
+      expect(stdinMock.end).toHaveBeenCalledWith(
         expect.stringContaining('"toolName":"edit"')
       );
-      expect(stdinMock.end).toHaveBeenCalled();
+      expect(stdinMock.on).toHaveBeenCalledWith('error', expect.any(Function));
+      expect(stdinMock.end).toHaveBeenCalledTimes(1);
     });
 
     it('should handle successful hook execution', async () => {
@@ -724,8 +751,8 @@ describe('HookManager', () => {
       // Only one hook should have executed
       expect(mockSpawn).toHaveBeenCalledTimes(1);
       expect(mockSpawn).toHaveBeenCalledWith(
-        'sh',
-        ['-c', 'echo matched'],
+        hookExecutable,
+        hookArguments('echo matched'),
         expect.anything()
       );
     });
@@ -859,7 +886,7 @@ describe('HookManager', () => {
       await manager.executeHooks('PreToolUse', { toolName: 'bash' });
       const afterTime = new Date();
 
-      const writtenData = JSON.parse(stdinMock.write.mock.calls[0][0] as string);
+      const writtenData = JSON.parse(stdinMock.end.mock.calls[0][0] as string);
 
       expect(new Date(writtenData.timestamp).getTime()).toBeGreaterThanOrEqual(beforeTime.getTime());
       expect(new Date(writtenData.timestamp).getTime()).toBeLessThanOrEqual(afterTime.getTime());
@@ -1160,7 +1187,7 @@ describe('HookManager', () => {
 
       await manager.executeHooks('PreToolUse', context);
 
-      const writtenData = JSON.parse(stdinMock.write.mock.calls[0][0] as string);
+      const writtenData = JSON.parse(stdinMock.end.mock.calls[0][0] as string);
 
       expect(writtenData.toolName).toBe('edit');
       expect(writtenData.toolArgs).toEqual({ path: '/test.ts', content: 'new content' });
@@ -1184,7 +1211,7 @@ describe('HookManager', () => {
         },
       });
 
-      const writtenData = JSON.parse(stdinMock.write.mock.calls[0][0] as string);
+      const writtenData = JSON.parse(stdinMock.end.mock.calls[0][0] as string);
 
       expect(writtenData.toolResult).toEqual({
         success: true,
@@ -1201,8 +1228,8 @@ describe('HookManager', () => {
       await manager.executeHooks('PreToolUse', {});
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        'sh',
-        ['-c', 'process'],
+        hookExecutable,
+        hookArguments('process'),
         expect.objectContaining({
           env: expect.objectContaining({
             GROK_HOOK_TOOL: '',
@@ -1233,14 +1260,27 @@ describe('HookManager', () => {
       const { child: mockChild } = createMockChildProcess({ shouldTimeout: true });
       mockSpawn.mockReturnValue(mockChild as ChildProcess);
 
-      // Start the execution (don't await - we need to advance time)
-      void manager.executeHooks('PreToolUse', { toolName: 'bash' });
-
-      // Advance past the timeout
-      jest.advanceTimersByTime(6000);
-
-      // The kill should have been called
-      expect(mockChild.kill).toHaveBeenCalledWith('SIGTERM');
+      for (const stream of [mockChild.stdin, mockChild.stdout, mockChild.stderr]) {
+        Object.assign(stream!, { destroy: jest.fn() });
+      }
+      Object.assign(mockChild, { pid: 0x7fffffff, exitCode: null, signalCode: null });
+      const signal = jest.spyOn(process, 'kill').mockReturnValue(true);
+      try {
+        const pending = manager.executeHooks('PreToolUse', { toolName: 'bash' });
+        await vi.dynamicImportSettled();
+        expect(mockSpawn).toHaveBeenCalledOnce();
+        jest.advanceTimersByTime(4999);
+        expect(mockChild.kill).not.toHaveBeenCalled();
+        expect(signal).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await Promise.race([pending, Promise.resolve('pending')])).not.toBe('pending');
+        await expect(pending).resolves.toMatchObject({ success: false, error: 'Hook timed out after 5000ms' });
+        if (windows) {
+          expect(windowsJobCommand).toHaveBeenCalledOnce();
+          expect(mockChild.kill).toHaveBeenCalledWith('SIGTERM');
+          expect(mockChild.stdout!.destroy).toHaveBeenCalledOnce();
+        } else expect(signal).toHaveBeenCalledWith(-2147483647, expect.any(String));
+      } finally { signal.mockRestore(); }
     });
   });
 

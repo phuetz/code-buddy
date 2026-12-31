@@ -1,3 +1,6 @@
+import { credentialMounts } from '../security/secret-files.js';
+import { workspaceSandboxMasks } from '../security/skill-executable-gate.js';
+import type { ShellConfiguration } from '../utils/shell-configuration.js';
 /**
  * Docker Sandbox Module
  *
@@ -11,6 +14,7 @@ import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import * as path from 'path';
 import { StringDecoder } from 'node:string_decoder';
+import { realPathOf, relativeInsideRoot } from '../security/protected-project-paths.js';
 import { logger } from '../utils/logger.js';
 import type { SandboxBackendInterface, SandboxExecOptions } from './sandbox-backend.js';
 import { BoundedOutput, truncateOutput } from '../utils/bounded-output.js';
@@ -22,13 +26,16 @@ export type { SandboxExecOptions, SandboxExecResult } from './sandbox-backend.js
 // ============================================================================
 
 export interface SandboxConfig {
+  shell?: ShellConfiguration;
   /** Docker image to use */
   image: string;
   /** Host workspace, always mounted read-only (including future metadata names). */
   workspaceMount?: string;
   /** Preserve the host's absolute workspace path inside Linux containers. */
   preserveWorkspacePath: boolean;
-  /** Workspace subpaths that must be overlaid read-only (for example .git). */
+  /** Scripts approved for this command, shown again inside a hidden folder. */
+  visibleFiles?: string[];
+  /** Compatibility only. The entire workspace bind is read-only. */
   workspaceReadOnly?: string[];
   /** Command timeout in ms */
   timeout: number;
@@ -794,33 +801,12 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
       args.push('--user', `${process.getuid()}:${process.getgid()}`);
     }
 
-    if (config.workspaceMount) {
-      if (config.workspaceMount.includes('..') || config.workspaceMount.includes('\0')) {
-        throw new Error('Invalid workspace mount path');
-      }
-      if (!workspace || !containerWorkspace) {
-        throw new Error('Failed to resolve workspace mount path');
-      }
-      // A list of existing read-only submounts cannot reserve .codebuddy names
-      // created/renamed during the command. Keep the host workspace read-only.
-      // The shell caller can request its existing explicit host approval.
+    const mounts: DockerReadOnlyMount[] = [];
+    if (workspace && containerWorkspace) {
+      if (config.workspaceMount!.includes('..') || workspace.includes('\0')) throw new Error('Invalid workspace mount path');
+      // The entire bind is read-only, including all metadata below it.
       args.push('-v', `${workspace}:${containerWorkspace}:ro`, '-w', containerWorkspace);
-      for (const relativePath of config.workspaceReadOnly ?? []) {
-        const normalizedRelative = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
-        if (
-          !normalizedRelative ||
-          normalizedRelative.includes('..') ||
-          normalizedRelative.includes('\0')
-        ) {
-          continue;
-        }
-        const hostPath = path.resolve(workspace, normalizedRelative);
-        const relative = path.relative(workspace, hostPath);
-        if (relative.startsWith('..') || path.isAbsolute(relative) || !fs.existsSync(hostPath)) {
-          continue;
-        }
-        args.push('-v', `${hostPath}:${containerWorkspace}/${normalizedRelative}:ro`);
-      }
+      if (fs.existsSync(workspace)) mounts.push({ source: realPathOf(workspace), target: containerWorkspace });
     }
 
     for (const mount of config.readOnlyMounts ?? []) {
@@ -835,7 +821,34 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
         continue;
       }
       const target = path.posix.normalize(rawTarget);
-      args.push('--mount', `type=bind,source=${source},target=${target},readonly`);
+      mounts.push({ source: realPathOf(source), target });
+    }
+
+    const destinations = new Set<string>();
+    const hidden = credentialMounts(workspaceSandboxMasks(mounts.map(m => m.source)));
+    for (const mount of mounts) {
+      if (hidden.some(({ file }) => relativeInsideRoot(file, mount.source) !== null)) {
+        if (mount.target === containerWorkspace) throw new Error('A private path cannot be the Docker workspace');
+        continue;
+      }
+      if (mount.target !== containerWorkspace) args.push('--mount', `type=bind,source=${mount.source},target=${mount.target},readonly`);
+      for (const { file, directory } of hidden) {
+        const relative = relativeInsideRoot(mount.source, file);
+        if (relative === null) continue;
+        if (/[:,\\\r\n]/.test(relative)) throw new Error('Invalid Docker profile path or credential mount');
+        const target = path.posix.join(mount.target, relative);
+        if (destinations.has(target)) continue;
+        destinations.add(target);
+        if (directory) args.push('--tmpfs', target + ':ro,nosuid,nodev,noexec');
+        else args.push('--mount', `type=bind,source=/dev/null,target=${target},readonly`);
+      }
+    }
+
+    for (const file of config.visibleFiles ?? []) {
+      const mount = mounts.find(m => relativeInsideRoot(m.source, file) !== null);
+      const target = mount ? path.posix.join(mount.target, relativeInsideRoot(mount.source, file)!) : file;
+      if (/[:,\\\r\n]/.test(target)) throw new Error('Invalid Docker script mount');
+      args.push('--mount', `type=bind,source=${file},target=${target},readonly`);
     }
 
     for (const mountPoint of config.tmpfsMounts ?? []) {
@@ -875,7 +888,8 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
     // End Docker option parsing before the configurable image name. This
     // prevents a value such as `--privileged` from being interpreted as a
     // daemon flag even though spawn() itself does not invoke a shell.
-    args.push('--', config.image, 'sh', '-c', command);
+    const { executable, argsPrefix } = config.shell ?? { executable: 'sh', argsPrefix: ['-c'] };
+    args.push('--', config.image, executable, ...argsPrefix, command);
 
     return args;
   }

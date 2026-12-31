@@ -129,8 +129,11 @@ export function cancelledDelay(request: string, call: CodeBuddyToolCall): boolea
     const args: unknown = JSON.parse(call.function.arguments);
     if (!args || typeof args !== 'object') return false;
     const command = (args as { command?: unknown }).command;
-    return typeof command === 'string' && parseShellCommand(command).commands.some(
+    if (typeof command !== 'string') return false;
+    const hasDelay = (shell?: string) => parseShellCommand(command, { shell }).commands.some(
       parsed => path.basename(parsed.command) === 'sleep',
     );
+    // cmd splits /usr/bin/sleep at the second slash. A second reading can only cancel.
+    return hasDelay() || (process.platform === 'win32' && hasDelay('sh'));
   } catch { return false; }
 }

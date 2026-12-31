@@ -1,3 +1,4 @@
+import { withTurnOriginAsync } from '../../security/turn-origin.js';
 import { runDetached } from '../../providers/session-llm-route.js';
 import { withGitSafety } from '../../utils/git-safety.js';
 /**
@@ -584,7 +585,8 @@ export async function runFleetTick(opts: FleetTickOptions): Promise<FleetTickOut
   const priorityThreshold = opts.priorityThreshold ?? 'high';
   const dryRun = opts.dryRun ?? false;
   const git = opts.gitRun ?? defaultGitRun;
-  const agentRun = opts.agentRun ?? defaultAgentRun;
+  const agentRun: typeof defaultAgentRun = (...args) =>
+    withTurnOriginAsync('scheduled', () => (opts.agentRun ?? defaultAgentRun)(...args));
 
   const codebuddyDir = path.join(repoPath, '.codebuddy');
   const tasksPath = path.join(codebuddyDir, 'colab-tasks.json');

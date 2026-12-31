@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   BrowserOperatorRuntimeEvent,
@@ -88,7 +89,10 @@ function fakeRuntimeModule(calls: {
 
       prepare(input: Record<string, unknown>) {
         calls.prepare.push(input);
-        this.current = runtime({ ownerSessionId: String(input.ownerSessionId) });
+        this.current = runtime({
+          runtimeId: 'runtime-' + calls.prepare.length,
+          ownerSessionId: String(input.ownerSessionId),
+        });
         this.onEvent?.({ type: 'prepared', runtime: this.current });
         return this.current;
       }
@@ -135,6 +139,54 @@ describe('BrowserOperatorRuntimeBridge', () => {
   beforeEach(() => {
     electronMock.handlers.clear();
     electronMock.handle.mockClear();
+  });
+
+  it('retries loading after a transient failure', async () => {
+    const load = vi.fn(async () => fakeRuntimeModule({ prepare: [], starts: [], stops: [] }))
+      .mockRejectedValueOnce(new Error('not ready'));
+    const bridge = new BrowserOperatorRuntimeBridge({ getWorkspaceRoot: () => '/project', loadRuntimeModule: load });
+    const input = { ownerSessionId: 'chat', draft };
+    expect((await bridge.prepare(7, input)).ok).toBe(false);
+    expect((await bridge.prepare(7, input)).ok).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('releases only the departing document and then all remaining owners', async () => {
+    const stops: Array<[string, string]> = [];
+    const bridge = new BrowserOperatorRuntimeBridge({
+      getWorkspaceRoot: () => '/project',
+      loadRuntimeModule: async () => fakeRuntimeModule({ prepare: [], starts: [], stops }),
+    });
+    registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => null, bridge });
+    const prepare = electronMock.handlers.get(BROWSER_OPERATOR_RUNTIME_CHANNELS.prepare)!;
+    const sender = Object.assign(new EventEmitter(), { id: 7 });
+    const other = Object.assign(new EventEmitter(), { id: 8 });
+    const input = { ownerSessionId: 'chat', draft };
+    await prepare({ sender }, input);
+    await prepare({ sender: other }, input);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+    expect(stops).toEqual([]);
+    sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+    expect(stops).toEqual([['runtime-1', 'cowork:7:chat']]);
+    expect((await bridge.status(7, { ownerSessionId: 'chat', runtimeId: 'runtime-1' })).ok).toBe(false);
+    await prepare({ sender }, input);
+    sender.emit('destroyed');
+    bridge.dispose();
+    expect(stops.slice(1)).toEqual([['runtime-3', 'cowork:7:chat'], ['runtime-2', 'cowork:8:chat']]);
+  });
+
+  it('drops a pending preparation when the renderer exits during loading', async () => {
+    const bridge = new BrowserOperatorRuntimeBridge({
+      getWorkspaceRoot: () => '/project',
+      loadRuntimeModule: async () => fakeRuntimeModule({ prepare: [], starts: [], stops: [] }),
+    });
+    registerBrowserOperatorRuntimeIpcHandlers({ getProjectManager: () => null, bridge });
+    const sender = Object.assign(new EventEmitter(), { id: 7 });
+    const pending = electronMock.handlers.get(BROWSER_OPERATOR_RUNTIME_CHANNELS.prepare)!(
+      { sender }, { ownerSessionId: 'chat', draft },
+    );
+    sender.emit('render-process-gone');
+    await expect(pending).resolves.toMatchObject({ ok: false });
   });
 
   it('pins execution to the active project and binds ownership to the renderer', async () => {
@@ -224,7 +276,7 @@ describe('BrowserOperatorRuntimeBridge', () => {
       BROWSER_OPERATOR_RUNTIME_CHANNELS.list,
     ]);
 
-    const sender = { id: 17, isDestroyed: () => false, send: vi.fn() };
+    const sender = Object.assign(new EventEmitter(), { id: 17, isDestroyed: () => false, send: vi.fn() });
     await electronMock.handlers.get(BROWSER_OPERATOR_RUNTIME_CHANNELS.prepare)?.(
       { sender },
       { ownerSessionId: 'chat', draft },

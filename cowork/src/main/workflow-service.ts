@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../src/security/imported-skill-host.js';
 import { modelFetch } from '../../../src/providers/model-egress';
 import { spawn, ChildProcess } from 'child_process';
 import { join } from 'path';
@@ -132,6 +133,7 @@ async function launch(controller: AbortController): Promise<Result> {
     if (before.reachable) throw new Error('Local port is already occupied; use CODEBUDDY_WORKFLOW_URL to connect to an existing WorkflowBuilder');
     log('[WorkflowService] Starting external workflow builder...');
     pushBootLog(`Starting WorkflowBuilder (npm run dev); waiting for ${settings.url}`);
+    assertHostLaunch();
     const child = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'dev'], {
       cwd: settings.directory,
       shell: process.platform === 'win32',

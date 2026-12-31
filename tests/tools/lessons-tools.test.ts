@@ -395,6 +395,68 @@ describe('Lessons Tool Adapters', () => {
       }
     });
 
+    it('marks the actual compiler child as a tool subprocess', async () => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const script = "process.exit(process.env.CODEBUDDY_TOOL_SUBPROCESS === '1' ? 0 : 1)";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
+      vi.stubEnv('CODEBUDDY_TOOL_SUBPROCESS', undefined);
+      try {
+        expect((await tool.execute({ checks: ['typescript'], workDir: tmpDir })).success).toBe(true);
+      } finally { vi.unstubAllEnvs(); }
+    });
+
+    it('keeps the original output bound in bytes for multibyte diagnostics', async () => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const script = "process.stdout.write('€'.repeat(400000));";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
+      const result = await tool.execute({ checks: ['typescript'], workDir: tmpDir });
+      expect(result.success).toBe(false);
+      expect(result.output).toContain('output limit exceeded');
+    });
+
+    it.each(['abort', 'timeout'])('stops the local compiler and its descendant on %s', async mode => {
+      const bin = path.join(tmpDir, 'node_modules', '.bin');
+      await fs.ensureDir(bin);
+      const worker = "const fs = require('node:fs'); fs.writeFileSync('ready', '1'); " +
+        "setTimeout(() => fs.writeFileSync('survived', '1'), 1200)";
+      const script = "require('node:child_process').spawn(process.execPath, ['-e', " +
+        JSON.stringify(worker) + "], {stdio:'inherit'});";
+      if (process.platform === 'win32') {
+        await fs.writeFile(path.join(tmpDir, 'compiler.cjs'), script);
+        await fs.writeFile(path.join(bin, 'tsc.cmd'), `@"${process.execPath}" compiler.cjs\r\n`);
+      } else {
+        await fs.writeFile(path.join(bin, 'tsc'), '#!/usr/bin/env node\n' + script, { mode: 0o755 });
+      }
+      const controller = new AbortController();
+      const schedule = globalThis.setTimeout;
+      const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn, ms, ...args) =>
+        schedule(fn, ms === 60_000 ? 800 : ms, ...args)) as typeof setTimeout);
+      try {
+        const result = tool.execute({ checks: ['typescript', 'lint'] },
+          { cwd: tmpDir, sessionId: 'fixture', abortSignal: controller.signal });
+        await vi.waitFor(() => expect(fs.existsSync(path.join(tmpDir, 'ready'))).toBe(true), { timeout: 8000 });
+        if (mode === 'abort') controller.abort();
+        const completed = await result;
+        expect(completed.success).toBe(false);
+        expect(completed.output).toMatch(mode === 'abort' ? /aborted/i : /timed out/i);
+        if (mode === 'abort') expect(completed.output).not.toContain('**lint**');
+        await new Promise(resolve => schedule(resolve, 1300));
+        expect(fs.existsSync(path.join(tmpDir, 'survived'))).toBe(false);
+      } finally { timer.mockRestore(); }
+    }, 15_000);
+
     describe('with the repository TypeScript compiler installed locally in the project', () => {
       // Real compiler, explicit: the project's node_modules/.bin/tsc launches this
       // repository's typescript package. No npx, no registry, no mock of tsc.

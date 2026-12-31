@@ -163,6 +163,7 @@ export function registerApprovalsCommands(program: Command): void {
     .option('--cwd <dir>', 'Working directory to evaluate in', process.cwd())
     .option('--workspace-root <dir>', 'Initial session root. Defaults to --cwd.')
     .option('--json', 'Print JSON')
+    .addHelpText('after', '\nmake always asks: a Makefile can run any program. A check written in advance with --verify still runs.')
     .action(async (commandParts: string[], opts: { cwd: string; workspaceRoot?: string; json?: boolean }) => {
       const { explainShellCommand, formatShellDryRun } = await import('../../tools/bash/dry-run.js');
       const cwd = resolvePath(opts.cwd);

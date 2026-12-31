@@ -5,6 +5,7 @@
  * Creates an agent instance per job execution, delivers results to channels/webhooks.
  */
 
+import { withTurnOriginAsync } from '../security/turn-origin.js';
 import { secretBoundary, boundaryDiagnostic } from '../security/secret-boundary.js';
 import { isSecretBoundaryEnabled, rememberRuntimeSecret } from '../security/runtime-secrets.js';
 import { assertSafeUrl } from '../security/ssrf-guard.js';
@@ -234,9 +235,10 @@ export class CronAgentBridge extends EventEmitter {
         }
       };
 
+      const task = withTurnOriginAsync('scheduled', runTask);
       const taskOutcome = this.config.enforceJobTimeout
-        ? await this.withJobTimeout(job, abortController, runTask())
-        : await runTask();
+        ? await this.withJobTimeout(job, abortController, task)
+        : await task;
       const output = secretBoundary(taskOutcome.output);
       const watchdogOk = taskOutcome.watchdogOk;
       const scriptStdout = secretBoundary(taskOutcome.scriptStdout);

@@ -1,0 +1,5 @@
+{
+  "common": ["git", "node", "npm", "python", "python3", "dotnet", "rg", "findstr", "cargo", "go", "tsc", "pnpm", "yarn"],
+  "cmd": ["dir", "type", "echo", "cd", "where", "ver"],
+  "powershell": ["cd", "pwd", "set-location", "select-object", "echo", "dir", "ls", "type", "get-command", "get-childitem", "get-content", "get-location", "get-date", "get-filehash", "select-string", "measure-object", "test-path", "resolve-path", "write-output"]
+}

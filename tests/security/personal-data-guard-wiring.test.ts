@@ -3,7 +3,7 @@
  * Le piège `--gitleaks-ignore-path /dev/null` est refusé avant tout téléchargement.
  */
 import { readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnBashScript } from '../setup/platform-fixtures.js';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { validationSteps, runValidation } from '../../scripts/validate.mjs';
@@ -36,7 +36,7 @@ describe('branchement de la garde personnelle', () => {
     expect(wrapper).toContain('archive --format=tar HEAD');
     expect(wrapper).toContain('--source .');
     expect(wrapper).not.toContain('--source "$ROOT"');
-    const refused = spawnSync('bash', ['scripts/ci/gitleaks.sh', '--gitleaks-ignore-path', '/dev/null'], {
+    const refused = spawnBashScript('scripts/ci/gitleaks.sh', ['--gitleaks-ignore-path', '/dev/null'], {
       cwd: root,
       encoding: 'utf8',
     });
@@ -48,7 +48,7 @@ describe('branchement de la garde personnelle', () => {
 it('reprise M-036 — les tests filtrés précèdent les gardes et tout échec reste bloquant', () => {
   const filter = ['tests/security/personal-data-guard-wiring.test.ts'];
   const spawn = vi.fn((_node, args) => ({ status: args.includes('check:personal-data') ? 1 : 0 }));
-  expect(runValidation(filter, { npmPath: 'npm-cli.js', spawn })).toBe(1);
+  expect(runValidation(filter, { npmPath: 'npm-cli.js', spawn, entry: () => 'dist/cli-boot.js' })).toBe(1);
   const calls = spawn.mock.calls.map(call => call[1].slice(1));
   const index = calls.findIndex(args => args[0] === 'test');
   expect(calls[index]).toEqual(['test', '--', ...filter]);
@@ -57,6 +57,6 @@ it('reprise M-036 — les tests filtrés précèdent les gardes et tout échec r
 });
 it('continue les gardes même si les tests échouent et ne transforme pas leur échec en succès', () => {
   const spawn = vi.fn((_node, args) => ({ status: args.includes('test') ? 3 : 0 }));
-  expect(runValidation(['tests/failure.test.ts'], { npmPath: 'npm-cli.js', spawn })).toBe(3);
+  expect(runValidation(['tests/failure.test.ts'], { npmPath: 'npm-cli.js', spawn, entry: () => 'dist/cli-boot.js' })).toBe(3);
   expect(spawn.mock.calls.some(call => call[1].includes('check:personal-data'))).toBe(true);
 });

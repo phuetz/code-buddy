@@ -1,13 +1,16 @@
 /**
  * JavaScript REPL Runtime
  *
- * Persistent sandboxed JS execution environment using Node.js `vm` module.
- * Variables persist across calls. No access to require(), process, fs, etc.
+ * Persistent JS execution environment using the Node.js `vm` module.
+ * Variables persist across calls. `vm` only scopes the globals: it is NOT a
+ * security boundary, so the tool is gated as host code execution
+ * (see src/config/data/host-execution-policy.json).
  *
  * Registered as a tool for the agent to execute JavaScript expressions
  * and inspect results during coding sessions.
  */
 
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 import vm from 'vm';
 import { logger } from '../utils/logger.js';
 import type { ToolResult } from '../types/index.js';
@@ -43,6 +46,8 @@ export class JSRepl {
    * Variables persist across calls.
    */
   execute(code: string): JSReplResult {
+    const refusal = importedHostRefusal();
+    if (refusal) return { result: '', error: refusal.error };
     try {
       const script = new vm.Script(code, {
         filename: 'repl.js',
@@ -186,7 +191,7 @@ export class JSRepl {
 
 export class JSReplTool implements ITool {
   readonly name = 'js_repl';
-  readonly description = 'Execute JavaScript code in a persistent sandboxed REPL. Variables persist across calls. No filesystem or network access.';
+  readonly description = 'Execute JavaScript in a persistent REPL inside the Code Buddy process. Variables persist across calls. This is host code execution, not an isolation boundary: each call needs approval.';
 
   private repl: JSRepl;
 
@@ -255,9 +260,9 @@ export class JSReplTool implements ITool {
       keywords: ['javascript', 'js', 'repl', 'evaluate', 'execute', 'compute', 'calculate'],
       priority: 3,
       description: this.description,
-      requiresConfirmation: false,
-      modifiesFiles: false,
-      makesNetworkRequests: false,
+      requiresConfirmation: true,
+      modifiesFiles: true,
+      makesNetworkRequests: true,
     };
   }
 
@@ -286,7 +291,7 @@ export const JS_REPL_TOOL = {
   type: 'function' as const,
   function: {
     name: 'js_repl',
-    description: 'Execute JavaScript code in a persistent sandboxed REPL. Variables persist across calls. No filesystem or network access.',
+    description: 'Execute JavaScript in a persistent REPL inside the Code Buddy process. Variables persist across calls. This is host code execution, not an isolation boundary: each call needs approval.',
     parameters: {
       type: 'object',
       properties: {

@@ -1,3 +1,4 @@
+import { hasImportedSkills } from '../../security/imported-skill-host.js';
 import { sessionResource } from '../../providers/session-llm-route.js';
 /**
  * Multi-Agent System
@@ -69,6 +70,7 @@ export class MultiAgentSystem extends EventEmitter {
   private tools: CodeBuddyTool[] = [];
   private toolExecutor: ToolExecutor;
   private defaultRegistryInitialized = false;
+  private sessionToolExecutor?: ToolExecutor;
   private activeThreadRunner: ThreadTaskRunner<AgentTask, AgentExecutionResult> | null = null;
   private threadEventDrain: Promise<void> | null = null;
   private readonly delegatedCostByRole = new Map<AgentRole, number>();
@@ -231,6 +233,13 @@ export class MultiAgentSystem extends EventEmitter {
       };
     }
 
+    // The bare registry cannot enforce a session's policy or workspace.
+    // Re-evaluate on every call, including systems created before the import.
+    if (hasImportedSkills()) {
+      return this.sessionToolExecutor
+        ? this.sessionToolExecutor(toolCall, executionExtra)
+        : { success: false, error: 'Imported skills require a session tool handler.' };
+    }
     const registry = await this.getOrInitializeDefaultRegistry();
     const result = await registry.execute(
       toolCall.function.name,
@@ -275,6 +284,11 @@ export class MultiAgentSystem extends EventEmitter {
    */
   setToolExecutor(executor: ToolExecutor): void {
     this.toolExecutor = executor;
+  }
+
+  /** Supply the session policy for the built-in executor without replacing custom executors. */
+  setSessionToolExecutor(executor: ToolExecutor): void {
+    this.sessionToolExecutor = executor;
   }
 
   /**

@@ -5,7 +5,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import bundled from '../config/data/user-data-scope.json' with { type: 'json' };
-import { withGitSafety } from '../utils/git-safety.js';
+import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { isolatedGitEnv } from './git-environment.js';
 import { operatorOnlyEnvValue, USER_DATA_SCAN_LIMIT_ENV } from './operator-env-snapshot.js';
 
 export interface UserDataScope {
@@ -23,9 +24,6 @@ const scopeDefaults = z.object({
 // manager must stay able to rewrite them inside the sandbox.
 const SKIP_DIRECTORIES = new Set(scopeDefaults.skipDirectories);
 export { USER_DATA_SCAN_LIMIT_ENV };
-// Variables that would point `git ls-files` at another repository or index.
-const GIT_REDIRECT_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'];
 const GIT_PATHSPEC_BATCH = 200;
 
 /** Entries examined before a coding turn fails closed; an invalid override keeps the bundled limit. */
@@ -171,10 +169,12 @@ function insideSkippedDirectory(relative: string): boolean {
 
 /** NUL-separated `git ls-files` output, or null when the root is not a usable Git work tree. */
 function gitListFiles(root: string, args: readonly string[]): string[] | null {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
-  for (const name of GIT_REDIRECT_ENV) delete env[name];
+  const env = isolatedGitEnv(root);
+  env.GIT_OPTIONAL_LOCKS = '0';
   try {
-    const output = execFileSync('git', withGitSafety(['--literal-pathspecs', 'ls-files', '-z', ...args], []), {
+    const output = execFileSync('git', withGitSafety([
+      '-c', `core.excludesFile=${gitNullDevice()}`, '--literal-pathspecs', 'ls-files', '-z', ...args,
+    ], []), {
       cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       maxBuffer: 256 * 1024 * 1024, timeout: 30_000, windowsHide: true,
     });
@@ -189,8 +189,10 @@ function gitListFiles(root: string, args: readonly string[]): string[] | null {
  * Enumerate a Git work tree without visiting what Git ignores. Tracked and
  * untracked files are listed individually to retain nested ignore rules. Ignored
  * entries are not examined, except ignored data files, which stay protected:
- * a `.gitignore` often hides exactly the user's private data. Returns false
- * when Git cannot list the root, so the caller walks the whole tree instead.
+ * a `.gitignore` often hides exactly the user's private data. Files excluded
+ * only by core.excludesFile or its XDG default count towards the untracked scan.
+ * Returns false when Git cannot list the root, so the caller walks the whole
+ * tree instead.
  */
 function scanGitWorkTree(root: string, visit: (relative: string) => void): boolean {
   const tracked = gitListFiles(root, ['--cached']);
@@ -218,8 +220,11 @@ function scanGitWorkTree(root: string, visit: (relative: string) => void): boole
     const batch = ignoredDirectories.slice(index, index + GIT_PATHSPEC_BATCH);
     const listed = gitListFiles(root, ['--others', '--ignored', '--exclude-standard', '--', ...batch]);
     if (!listed) return false;
-    for (const relative of listed) {
-      if (!insideSkippedDirectory(relative) && isDataName(path.posix.basename(relative))) visit(relative);
+    for (const entry of listed) {
+      // Git stops at embedded repositories even without --directory.
+      const relative = entry.replace(/\/$/, '');
+      if (relative && !insideSkippedDirectory(relative) &&
+          (entry.endsWith('/') || isDataName(path.posix.basename(relative)))) visit(relative);
     }
   }
   return true;

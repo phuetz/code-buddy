@@ -21,6 +21,9 @@ import { diff_match_patch } from 'diff-match-patch';
 import { getErrorMessage } from '../types/index.js';
 import { TypedEventEmitter, CheckpointEvents } from '../events/index.js';
 import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
+import { buildExcludeMatcher } from '../tools/archive-exclude.js';
+import { preserveDamagedFile } from '../utils/preserve-damaged-file.js';
+import { logger } from '../utils/logger.js';
 import {
   assessFileRestore,
   describeConflictReason,
@@ -116,6 +119,9 @@ const DEFAULT_CONFIG: CheckpointConfig = {
   compressCheckpoints: true,
 };
 
+// Secrets, logs and dependencies are left out wherever they sit, not only at the root.
+const ANY_DEPTH_EXCLUDES = ['node_modules/**', '*.log', '.env*'];
+
 const DANGEROUS_OPERATIONS = [
   'delete',
   'remove',
@@ -145,6 +151,13 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
   private autoCheckpointTimer: NodeJS.Timeout | null = null;
   private dmp: InstanceType<typeof diff_match_patch>;
   private readonly initialization: Promise<void>;
+  /** Separator of the paths given to the exclude patterns (a `\` is a plain character on POSIX). */
+  private pathSeparator: string = path.sep;
+  /** False until the index on disk has been read: nothing is flushed before that. */
+  private indexLoaded = false;
+  private closed = false;
+  /** Set when a damaged index could not be copied aside: it must not be replaced. */
+  private indexWriteBlocked = false;
 
   constructor(workingDirectory: string, config: Partial<CheckpointConfig> = {}) {
     super();
@@ -174,7 +187,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
 
     await this.loadCheckpoints();
 
-    if (this.config.autoCheckpoint) {
+    if (this.config.autoCheckpoint && !this.closed) {
       this.startAutoCheckpoint();
     }
   }
@@ -195,19 +208,30 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     if (await fs.pathExists(indexPath)) {
       try {
         const data = await fs.readJSON(indexPath);
-        this.checkpoints = data.checkpoints || [];
+        const checkpoints: unknown = data.checkpoints;
+        if (!Array.isArray(checkpoints)) throw new Error('checkpoints is not a list');
+        this.checkpoints = checkpoints as Checkpoint[];
         this.currentIndex = data.currentIndex ?? (this.checkpoints.length - 1);
       } catch {
         this.checkpoints = [];
         this.currentIndex = -1;
+        const copy = preserveDamagedFile(indexPath);
+        this.indexWriteBlocked = copy === null;
+        logger.warn(
+          copy
+            ? `Checkpoint index is unreadable; original kept as ${copy}`
+            : `Checkpoint index is unreadable and could not be copied; it is left untouched and this history is not saved: ${indexPath}`,
+        );
       }
     }
+    this.indexLoaded = true;
   }
 
   /**
    * Save checkpoints index
    */
   private async saveIndex(): Promise<void> {
+    if (this.indexWriteBlocked) return;
     const indexPath = path.join(this.checkpointsDir, 'index.json');
     await fs.writeJSON(indexPath, this.indexDocument(), { spaces: 2 });
   }
@@ -218,6 +242,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * over that in-flight write, or was overwritten by it, and names disappeared.
    */
   private saveIndexSync(): void {
+    if (!this.indexLoaded || this.indexWriteBlocked) return;
     const indexPath = path.join(this.checkpointsDir, 'index.json');
     try {
       fs.writeJSONSync(indexPath, this.indexDocument(), { spaces: 2 });
@@ -261,6 +286,9 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     if (!this.config.enabled) {
       throw new Error('Checkpoint system is disabled. Enable it in settings with: codebuddy config set checkpoints.enabled true');
     }
+
+    // A save made before the index is read would replace the whole history.
+    await this.initialization;
 
     const id = crypto.randomBytes(8).toString('hex');
     const timestamp = new Date();
@@ -412,12 +440,11 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Check if a path matches exclude patterns
    */
   private isExcluded(relativePath: string): boolean {
-    for (const pattern of this.config.excludePatterns) {
-      if (this.matchGlob(relativePath, pattern)) {
-        return true;
-      }
-    }
-    return false;
+    // Patterns are written with `/`; Windows relative paths use `\`.
+    const candidate = this.pathSeparator === '\\' ? relativePath.replace(/\\/g, '/') : relativePath;
+    const anyDepth = this.config.excludePatterns.filter((p) => ANY_DEPTH_EXCLUDES.includes(p));
+    if (buildExcludeMatcher(anyDepth, false)(candidate)) return true;
+    return this.config.excludePatterns.some((pattern) => this.matchGlob(candidate, pattern));
   }
 
   /**
@@ -425,6 +452,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    */
   private matchGlob(path: string, pattern: string): boolean {
     const regexPattern = pattern
+      .replace(/(?<!\\)\./g, '\\.')
       .replace(/\*\*/g, '{{GLOBSTAR}}')
       .replace(/\*/g, '[^/]*')
       .replace(/\?/g, '[^/]')
@@ -490,15 +518,13 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Get git info (async version)
    */
   private async getGitInfoAsync(): Promise<{ branch?: string; commit?: string }> {
-    try {
-      const [branch, commit] = await Promise.all([
-        this.execGitCommand(['rev-parse', '--abbrev-ref', 'HEAD']),
-        this.execGitCommand(['rev-parse', '--short', 'HEAD']),
-      ]);
-      return { branch, commit };
-    } catch {
-      return {};
-    }
+    // Even on failure, both Git processes must release their working directory on Windows.
+    const [branch, commit] = await Promise.allSettled([
+      this.execGitCommand(['rev-parse', '--abbrev-ref', 'HEAD']),
+      this.execGitCommand(['rev-parse', '--short', 'HEAD']),
+    ]);
+    if (branch.status === 'rejected' || commit.status === 'rejected') return {};
+    return { branch: branch.value, commit: commit.value };
   }
 
   /**
@@ -537,6 +563,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Undo to previous checkpoint
    */
   async undo(): Promise<UndoResult | null> {
+    await this.initialization;
     const targetIndex = this.findPreviousUndoIndex();
     if (targetIndex < 0) {
       this.emit('undo:noop', { reason: 'No previous checkpoint' });
@@ -555,6 +582,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Redo to next checkpoint
    */
   async redo(): Promise<UndoResult | null> {
+    await this.initialization;
     const targetIndex = this.findNextRedoIndex();
     if (targetIndex < 0) {
       this.emit('redo:noop', { reason: 'No next checkpoint' });
@@ -603,6 +631,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Restore a specific checkpoint
    */
   async restoreCheckpoint(checkpoint: Checkpoint, operation: 'undo' | 'redo' | 'restore'): Promise<UndoResult> {
+    await this.initialization;
     const restoredFiles: string[] = [];
     const conflicts: RestoreConflict[] = [];
     const errors: Array<{ path: string; error: string }> = [];
@@ -735,6 +764,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Get diff between two checkpoints
    */
   async getDiff(fromId: string, toId: string): Promise<FileChange[]> {
+    await this.initialization;
     const fromCheckpoint = this.checkpoints.find(c => c.id === fromId);
     const toCheckpoint = this.checkpoints.find(c => c.id === toId);
 
@@ -928,6 +958,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Tag a checkpoint
    */
   async tagCheckpoint(id: string, tag: string): Promise<void> {
+    await this.initialization;
     const checkpoint = this.checkpoints.find(c => c.id === id);
     if (!checkpoint) {
       throw new Error('Checkpoint not found. Use listCheckpoints() to see available checkpoints.');
@@ -943,6 +974,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Rename a checkpoint
    */
   async renameCheckpoint(id: string, name: string): Promise<void> {
+    await this.initialization;
     const checkpoint = this.checkpoints.find(c => c.id === id);
     if (!checkpoint) {
       throw new Error('Checkpoint not found. Use listCheckpoints() to see available checkpoints.');
@@ -956,6 +988,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Delete a checkpoint
    */
   async deleteCheckpoint(id: string): Promise<void> {
+    await this.initialization;
     const index = this.checkpoints.findIndex(c => c.id === id);
     if (index === -1) {
       throw new Error('Checkpoint not found. Use listCheckpoints() to see available checkpoints.');
@@ -969,7 +1002,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
     this.checkpoints.splice(index, 1);
 
     if (this.currentIndex >= index) {
-      this.currentIndex = Math.max(0, this.currentIndex - 1);
+      this.currentIndex = this.checkpoints.length === 0 ? -1 : Math.max(0, this.currentIndex - 1);
     }
 
     await this.saveIndex();
@@ -1039,6 +1072,7 @@ export class CheckpointManager extends TypedEventEmitter<CheckpointEvents> {
    * Dispose and clean up resources
    */
   dispose(): void {
+    this.closed = true;
     this.stopAutoCheckpoint();
     try {
       this.saveIndexSync();

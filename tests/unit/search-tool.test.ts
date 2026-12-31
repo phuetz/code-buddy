@@ -21,6 +21,9 @@ vi.mock('../../src/tools/search-diagnostics.js', async (importOriginal) => ({
   diagnoseEmptySearch: vi.fn().mockResolvedValue('Directory exists: fixture'),
 }));
 
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeTmpDir, removeTestDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'events';
 import { vi } from 'vitest';
 import { SearchTool } from '../../src/tools/search.js';
@@ -144,6 +147,11 @@ describe('SearchTool', () => {
   });
 
   describe('search - text search type', () => {
+    let root: string | undefined;
+    afterEach(() => {
+      removeTestDir(root);
+      root = undefined;
+    });
     it('should execute ripgrep with correct arguments for text search', async () => {
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
@@ -388,6 +396,10 @@ describe('SearchTool', () => {
     });
 
     it('should parse ripgrep JSON output correctly', async () => {
+      root = makeTmpDir('search-json-');
+      searchTool.setCurrentDirectory(root);
+      mkdirSync(join(root, 'src'));
+      writeFileSync(join(root, 'src', 'index.ts'), '\n'.repeat(9) + 'const query = "test";');
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 
@@ -403,10 +415,14 @@ describe('SearchTool', () => {
       const result = await searchPromise;
 
       expect(result.success).toBe(true);
-      expect(result.output).toContain('src/index.ts');
+      expect(result.output).toContain(join('src', 'index.ts') + ':10: const query = "test";');
     });
 
     it('should handle multiple matches', async () => {
+      root = makeTmpDir('search-many-');
+      searchTool.setCurrentDirectory(root);
+      writeFileSync(join(root, 'file1.ts'), '\n'.repeat(4) + 'const query = 1;' + '\n'.repeat(10) + 'var query = 3;');
+      writeFileSync(join(root, 'file2.ts'), '\n'.repeat(9) + 'let query = 2;');
       const mockProcess = createMockProcess();
       mockSpawn.mockReturnValue(mockProcess);
 

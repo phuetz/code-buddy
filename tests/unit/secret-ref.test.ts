@@ -19,6 +19,7 @@ import { vi } from 'vitest';
 
 jest.mock('child_process', () => ({
   execSync: jest.fn(),
+  execFileSync: jest.fn(),
 }));
 
 // Use a plain jest.Mock typed to return string to avoid the Buffer overload
@@ -40,7 +41,7 @@ jest.mock('../../src/utils/logger.js', () => ({
 }));
 
 import { resolveSecretRef, resolveSecretRefs } from '../../src/config/secret-ref.js';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
 import { logger } from '../../src/utils/logger.js';
 
 // ---------------------------------------------------------------------------
@@ -82,6 +83,18 @@ describe('SecretRef', () => {
   // -------------------------------------------------------------------------
   // Strings with no references — pass through unchanged
   // -------------------------------------------------------------------------
+
+  it('does not even probe the external op CLI while imports are present', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ref-guard-'));
+    try {
+      process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS = root;
+      await fs.mkdir(path.join(root, 'imported-document'));
+      expect(await resolveSecretRef('op://fixture/item/field')).toBe('');
+      expect(execFileSync).not.toHaveBeenCalled();
+    } finally {
+      await removeTempFile(path.join(root, 'fixture'));
+    }
+  });
 
   describe('plain strings without references', () => {
     it('returns the original string when no ${...} pattern is present', async () => {

@@ -1122,6 +1122,14 @@ async function processPromptHeadless(
           tags: ['headless', modelToUse || 'unknown'],
         });
         agent.setRunId(runId);
+        if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') {
+          const journal = runStore;
+          const activeId = runId;
+          getShutdownManager().registerHandler({
+            name: 'headless-run', priority: 110,
+            handler: () => journal.finalizeRun(activeId, 'cancelled'),
+          });
+        }
       }
     }
 
@@ -1470,7 +1478,12 @@ async function processPromptHeadless(
             });
           }
         }
-        runStore.endRun(runId, runStatus);
+        if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') {
+          getShutdownManager().unregisterHandler('headless-run');
+          await runStore.finalizeRun(runId, runStatus);
+        } else {
+          runStore.endRun(runId, runStatus);
+        }
         runStore.dispose();
       } catch (e) { logger.debug('Headless run cleanup skipped', { error: String(e) }); }
     }
@@ -2635,6 +2648,47 @@ program
         if (notice) process.stderr.write(`\n${notice}\n`);
       };
       process.once('exit', proposeSkillOnExit);
+      const finalizeLearning = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true';
+      const startInteractiveRun = async () => {
+        try {
+          const { RunStore } = await import('./observability/run-store.js');
+          const runStore = RunStore.getInstance();
+          const { auditLogger } = await import('./security/audit-logger.js');
+          const auditDir = process.env.CODEBUDDY_AUDIT_DIR || getCodeBuddyProfilePath();
+          auditLogger.init({ logDir: auditDir });
+          const runId = runStore.startRun('interactive session', {
+            channel: 'terminal',
+            tags: ['interactive', model || 'unknown'],
+          });
+          agent.setRunId(runId);
+          const cleanupRun = (): void | Promise<void> => {
+            try {
+              if (agent) {
+                const ext = agent.getSessionCostExtended?.();
+                if (ext) {
+                  runStore.updateMetrics(runId, {
+                    promptTokens: ext.inputTokens,
+                    completionTokens: ext.outputTokens,
+                    totalTokens: ext.inputTokens + ext.outputTokens,
+                    totalCost: ext.total,
+                  });
+                }
+              }
+              if (finalizeLearning) return runStore.finalizeRun(runId, 'closed');
+              runStore.endRun(runId, 'completed');
+            } catch (_err) { /* ignore */ }
+          };
+          if (finalizeLearning) {
+            getShutdownManager().registerHandler({ name: 'interactive-run', priority: 110, handler: cleanupRun });
+          } else {
+            process.on('exit', cleanupRun);
+          }
+        } catch (err) {
+          logger.debug('RunStore init skipped', { error: String(err) });
+        }
+      };
+      // Register before Ink can unmount, including an immediate Ctrl+C.
+      if (finalizeLearning && !agent.getSessionStore().isEphemeral()) await startInteractiveRun();
       const terminal = render(React.createElement(ChatInterface, { agent, initialMessage, initialHistory }), inkOptions);
 
       // Initialize plugin system in background (non-blocking)
@@ -2688,37 +2742,7 @@ program
           logger.warn('Failed to initialize interaction logger', { error: String(err) });
         }
 
-        try {
-          const { RunStore } = await import('./observability/run-store.js');
-          const runStore = RunStore.getInstance();
-          const { auditLogger } = await import('./security/audit-logger.js');
-          const auditDir = process.env.CODEBUDDY_AUDIT_DIR || getCodeBuddyProfilePath();
-          auditLogger.init({ logDir: auditDir });
-          const runId = runStore.startRun('interactive session', {
-            channel: 'terminal',
-            tags: ['interactive', model || 'unknown'],
-          });
-          agent.setRunId(runId);
-          const cleanupRun = () => {
-            try {
-              if (agent) {
-                const ext = agent.getSessionCostExtended?.();
-                if (ext) {
-                  runStore.updateMetrics(runId, {
-                    promptTokens: ext.inputTokens,
-                    completionTokens: ext.outputTokens,
-                    totalTokens: ext.inputTokens + ext.outputTokens,
-                    totalCost: ext.total,
-                  });
-                }
-              }
-              runStore.endRun(runId, 'completed');
-            } catch (_err) { /* ignore */ }
-          };
-          process.on('exit', cleanupRun);
-        } catch (err) {
-          logger.debug('RunStore init skipped', { error: String(err) });
-        }
+        if (!finalizeLearning) await startInteractiveRun();
       });
 
       // Check for updates in background after UI renders

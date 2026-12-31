@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Custom Status Line
  *
@@ -102,6 +103,7 @@ export class StatusLineManager {
     }
 
     try {
+      assertHostLaunch();
       const output = execSync(this.config.script, {
         timeout: 5000,
         encoding: 'utf-8',

@@ -12,11 +12,12 @@
  * Uses @vscode/ripgrep for bundled binary (no system dependency)
  */
 
+import { searchPatterns, searchPreview } from './search-diagnostics.js';
 import { spawn, ChildProcess } from 'child_process';
 import { EventEmitter } from 'events';
 import { getRipgrepPath } from '../utils/ripgrep-path.js';
 import { logger } from '../utils/logger.js';
-import { classifySecretPath, isSecretFileReadAllowedByOperator, SECRET_SEARCH_EXCLUDE_GLOBS } from '../security/secret-files.js';
+import { isSecretFileReadAllowedByOperator, SECRET_SEARCH_EXCLUDE_GLOBS } from '../security/secret-files.js';
 import * as path from 'node:path';
 
 // ============================================================================
@@ -245,6 +246,8 @@ export class EnhancedSearch extends EventEmitter {
    */
   streamSearch(query: string, options: StreamingSearchOptions = {}): ChildProcess {
     const args = this.buildRipgrepArgs(query, options);
+    const preview = searchPreview(this.workdir);
+    let limited = false;
     const startTime = Date.now();
     let matchCount = 0;
     let filesSearched = 0;
@@ -258,34 +261,39 @@ export class EnhancedSearch extends EventEmitter {
 
     this.activeProcesses.add(rg);
 
-    rg.stdout.on('data', (data: Buffer) => {
+    const consume = (line: string) => {
+      if (limited || !line.trim()) return;
+      try {
+        const parsed = JSON.parse(line);
+        if (parsed.type === 'end') preview.end(parsed.data.path.text);
+        if (parsed.type === 'match') {
+          const match = this.parseMatchData(parsed.data, options.contextLines);
+          if (!preview.accept(match)) return;
+          results.push(match);
+          matchCount++;
+          options.onMatch?.(match);
+          this.emit('match', match);
+          // A private hit must never consume the caller's quota.
+          if (options.maxResults && matchCount >= options.maxResults) {
+            limited = true;
+            rg.kill();
+          }
+        } else if (parsed.type === 'begin') {
+          filesSearched++;
+          options.onProgress?.(filesSearched, matchCount);
+          this.emit('progress', { filesSearched, matchCount });
+        }
+      } catch {
+        // Skip invalid JSON.
+      }
+    };
+    rg.stdout.setEncoding?.('utf8');
+    rg.stdout.on('data', data => {
+      if (limited) return;
       buffer += data.toString();
       const lines = buffer.split('\n');
       buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (!line.trim()) continue;
-
-        try {
-          const parsed = JSON.parse(line);
-
-          if (parsed.type === 'match') {
-            const match = this.parseMatchData(parsed.data, options.contextLines);
-            if (this.isSecretMatch(match)) continue;
-            results.push(match);
-            matchCount++;
-
-            options.onMatch?.(match);
-            this.emit('match', match);
-          } else if (parsed.type === 'begin') {
-            filesSearched++;
-            options.onProgress?.(filesSearched, matchCount);
-            this.emit('progress', { filesSearched, matchCount });
-          }
-        } catch {
-          // Skip invalid JSON
-        }
-      }
+      for (const line of lines) consume(line);
     });
 
     rg.stderr.on('data', (data: Buffer) => {
@@ -298,21 +306,7 @@ export class EnhancedSearch extends EventEmitter {
     rg.on('close', (code) => {
       this.activeProcesses.delete(rg);
 
-      // Process remaining buffer
-      if (buffer.trim()) {
-        try {
-          const parsed = JSON.parse(buffer);
-          if (parsed.type === 'match') {
-            const match = this.parseMatchData(parsed.data, options.contextLines);
-            if (!this.isSecretMatch(match)) {
-              results.push(match);
-              matchCount++;
-            }
-          }
-        } catch {
-          // Ignore
-        }
-      }
+      consume(buffer);
 
       const stats: SearchStats = {
         filesSearched,
@@ -321,7 +315,7 @@ export class EnhancedSearch extends EventEmitter {
         cached: false,
       };
 
-      if (code === 0 || code === 1 || code === 2) {
+      if (limited || code === 0 || code === 1 || code === 2) {
         // code 0 = matches found, 1 = no matches, 2 = pattern error (still return results)
         // Cache results
         const cacheKey = this.createCacheKey(query, options);
@@ -689,11 +683,6 @@ export class EnhancedSearch extends EventEmitter {
       args.push('--fixed-strings');
     }
 
-    // Max results
-    if (options.maxResults) {
-      args.push('--max-count', options.maxResults.toString());
-    }
-
     // Context lines
     if (options.contextLines && options.contextLines > 0) {
       args.push('--context', options.contextLines.toString());
@@ -741,20 +730,14 @@ export class EnhancedSearch extends EventEmitter {
     // Credential files never feed a search result (security/secret-files.ts).
     if (!isSecretFileReadAllowedByOperator()) {
       for (const glob of SECRET_SEARCH_EXCLUDE_GLOBS) {
-        args.push('--glob', glob);
+        args.push('--iglob', glob);
       }
     }
 
     // Add query
-    args.push(query);
+    args.push(...searchPatterns(query));
 
     return args;
-  }
-
-  /** Second barrier: drop matches inside credential files (incl. via symlink). */
-  private isSecretMatch(match: SearchMatch): boolean {
-    if (isSecretFileReadAllowedByOperator()) return false;
-    return classifySecretPath(match.file, this.workdir).secret;
   }
 
   private parseMatchData(data: unknown, contextLines?: number): SearchMatch {
@@ -762,14 +745,14 @@ export class EnhancedSearch extends EventEmitter {
       path?: { text: string };
       line_number?: number;
       submatches?: Array<{ start: number; match?: { text: string } }>;
-      lines?: { text: string };
+      lines?: { text?: string; bytes?: string };
       context?: unknown;
     };
     const match: SearchMatch = {
       file: matchData.path?.text || '',
       line: matchData.line_number || 0,
       column: matchData.submatches?.[0]?.start || 0,
-      text: matchData.lines?.text?.trim() || '',
+      text: matchData.lines?.text ?? Buffer.from(matchData.lines?.bytes ?? '', 'base64').toString('utf8'),
       match: matchData.submatches?.[0]?.match?.text || '',
     };
 

@@ -79,6 +79,17 @@ join event in the timeline, messages from other homeservers in that batch cannot
 be told apart from history, so they are skipped. Later messages are processed
 normally.
 
+## If a reply is missing after a restart
+
+The shared conversation journal marks a message as consumed before generating
+and sending the reply. This also applies when the channel retries a message
+recovered from a pending copy. If Code Buddy stops between those steps, the
+channel can deliver the same message again and receive no reply. Code Buddy
+skips that message ID to avoid running the request twice.
+
+Check whether the requested action already took effect. If you still need a
+reply, **send your request as a new message** so it gets a new message ID.
+
 ## Starting a Channel
 
 ```bash

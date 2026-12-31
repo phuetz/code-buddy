@@ -28,3 +28,13 @@ it.each([
 ])('still detects redirection inside quoted command substitutions: %s', command => {
   expect(isShellWriteCommand(command)).toBe(true);
 });
+
+it('detects nested shell writes with the Windows parser', () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
+  try {
+    expect.soft(isShellWriteCommand('echo "$(echo x>file)"')).toBe(true);
+    expect.soft(isShellWriteCommand('echo "`printf x>file`"')).toBe(true);
+    expect(isShellWriteCommand('echo "literal > text"')).toBe(false);
+  } finally { Object.defineProperty(process, 'platform', descriptor); }
+});

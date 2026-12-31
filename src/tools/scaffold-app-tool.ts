@@ -1,3 +1,4 @@
+import { ToolPreview, cleanPreviewValue } from './tool-preview.js';
 import { constants as fsConstants } from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -142,10 +143,12 @@ export class ScaffoldAppTool {
       }
 
       filesCreated.sort();
-      const data: ScaffoldAppData = { template, targetDir: resolvedTarget, filesCreated };
+      const data: ScaffoldAppData = { template, targetDir: cleanPreviewValue(resolvedTarget), filesCreated: filesCreated.map(cleanPreviewValue) };
+      const preview = new ToolPreview();
+      for (const file of filesCreated) preview.add(file);
       return {
         success: true,
-        output: `Created ${filesCreated.length} files in ${resolvedTarget}`,
+        output: preview.render(`Created ${filesCreated.length} files in ${resolvedTarget}`, 'Use list_directory on the target.'),
         data,
       };
     } catch (error) {

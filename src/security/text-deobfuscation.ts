@@ -82,8 +82,8 @@ export function deobfuscateText(text: string): string {
     .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
     // Rejoin hyphenated words across lines: e.g. "jail-\nbreak" -> "jailbreak"
     .replace(/(?<=\w)-[\r\n]+\s*(?=\w)/g, '')
-    // Remove HTML comments
-    .replace(/<!--[\s\S]*?-->/g, ' ')
+    // Open HTML comments: their words are read like the rest
+    .replace(/<!--|-->/g, ' ')
     // Remove HTML tags
     .replace(/<[^>]+>/g, ' ')
     // Normalize unicode canonical composition
@@ -112,8 +112,8 @@ function deobfuscateSafeText(text: string): string {
     .replace(/[\u200B-\u200D\uFEFF\u00AD\u2060]/g, '')
     // Rejoin hyphenated words across lines: e.g. "jail-\nbreak" -> "jailbreak"
     .replace(/(?<=\w)-[\r\n]+\s*(?=\w)/g, '')
-    // Remove HTML comments (preserve newline if multi-line so lines don't merge)
-    .replace(/<!--[\s\S]*?-->/g, (match) => (match.includes('\n') ? '\n' : ' '))
+    // Open HTML comments: their words are read like the rest, lines unchanged
+    .replace(/<!--|-->/g, ' ')
     // Remove HTML tags
     .replace(/<[^>]+>/g, ' ')
     // Normalize unicode canonical composition

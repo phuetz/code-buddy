@@ -18,6 +18,7 @@ import { getRestorableCompressor, resetRestorableCompressor } from '../../../src
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/security/permission-modes.js';
 import { ConfirmationService } from '../../../src/utils/confirmation-service.js';
 import { resetToolFilter } from '../../../src/utils/tool-filter.js';
+import { approveUnknownForms } from '../../helpers/unknown-form-approval.js';
 
 const run = promisify(execFile);
 const bin = resolveLmResizerBin();
@@ -118,6 +119,8 @@ describe.skipIf(!hasBin || process.platform === 'win32')('real loop: streaming b
     resetPermissionModeManager();
     getPermissionModeManager().setMode('bypassPermissions');
     (ConfirmationService as unknown as { instance?: ConfirmationService }).instance = undefined;
+    // The scripts are project files, a form that asks for a local decision.
+    approveUnknownForms();
     resetRestorableCompressor();
     resetLmResizerCircuitBreakers();
     // The client refuses implicit IO under NODE_ENV=test; this test wants the real transport.

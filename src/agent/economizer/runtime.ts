@@ -9,12 +9,14 @@ import { LessonsTracker, lessonFormatProblem } from '../lessons-tracker.js';
 import { scanForSecrets } from '../../fleet/privacy-lint.js';
 import { scrubSecrets } from '../../security/secret-scrubber.js';
 import { loadEconomizerConfig, economizerEnabled, type EconomizerConfig } from './config.js';
+import { retirementMask } from '../lesson-retirement-state.js';
 import { readState, updateState, repositoryStateDirectory, type EconomizerState } from './store.js';
 
 export type Judge = (digest: string) => Promise<{ stuck: boolean; confidence: number; redirect: string } | null>;
 export function newEconomizerSession(): string { return randomUUID(); }
 
 export class EconomizerTurn {
+  review?: Awaited<ReturnType<typeof import('../lesson-retirement.js').openLessonRetirement>>;
   readonly config: EconomizerConfig;
   readonly directory: string;
   private readonly before: EconomizerState;
@@ -36,7 +38,7 @@ export class EconomizerTurn {
     cost: process.env.CODEBUDDY_ECONOMIZER_COST === 'true',
   };
 
-  constructor(cwd: string, private readonly session: string, private readonly onAuxiliaryCost?: (usd: number) => void) {
+  constructor(private readonly cwd: string, private readonly session: string, private readonly onAuxiliaryCost?: (usd: number) => void) {
     this.config = loadEconomizerConfig();
     this.directory = repositoryStateDirectory(cwd);
     this.before = readState(this.directory, this.config);
@@ -76,7 +78,9 @@ export class EconomizerTurn {
       const tracker = this.tracker();
       const active = new Set(this.before.facts.filter(f => !f.retired && f.confirmations.length >= this.config.confirmations).map(f => f.lessonId));
       // Evidence is authoritative even if a previous process died between the two atomic files.
-      const lines = tracker.search('').filter(item => active.has(item.id) && this.safe(item.content)).map(item => `- ${item.content}`);
+      const include = this.review || process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true'
+        ? retirementMask(this.cwd, 'economizer') : undefined;
+      const lines = tracker.list().filter(item => active.has(item.id) && this.safe(item.content) && (!include || include(item))).map(item => `- ${item.content}`);
       if (!lines.length) return null;
       this.delta.factsInjected += lines.length;
       this.notices.push(`Économiseur : ${lines.length} micro-savoirs confirmés du dépôt ajoutés.`);
@@ -202,6 +206,13 @@ export class EconomizerTurn {
       const failedWorked = this.commands.some(c => matches(c.command, rule.failed) && c.success);
       let fact = state.facts.find(f => f.failed === rule.failed && f.working === rule.working);
       if (fact && (workingFailed || failedWorked)) {
+        if (this.review) {
+          const item = fact.lessonId && tracker.get(fact.lessonId);
+          if (item && !fact.retired && workingFailed && failedWorked) {
+            this.review.contradiction(item, 'economizer', this.session);
+          }
+          continue;
+        }
         if (!fact.retired) logger.info('Économiseur : micro-savoir retiré après contradiction.');
         fact.retired = true;
         if (fact.lessonId) tracker.remove(fact.lessonId);

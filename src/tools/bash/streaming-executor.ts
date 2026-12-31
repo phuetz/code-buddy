@@ -1,3 +1,4 @@
+import { spawnTimed, stopTimedOutChild } from '../../utils/child-timeout.js';
 import { trackedSecretShellRefusal } from '../../security/tracked-secret-shell.js';
 import { checkpointDestructiveTargets } from './destructive-checkpoints.js';
 import { captureShellOutput, ShellOutputCapture, SHELL_INLINE_BYTES } from './output-capture.js';
@@ -8,18 +9,15 @@ import { captureShellOutput, ShellOutputCapture, SHELL_INLINE_BYTES } from './ou
  * as they arrive from the spawned process.
  */
 
-import { spawn } from 'child_process';
 import { StringDecoder } from 'node:string_decoder';
 import { BoundedOutput } from '../../utils/bounded-output.js';
 import { ToolResult } from '../../types/index.js';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
-import { validateCommand as validateCommandSafety } from '../../utils/input-validator.js';
-import { validateCommand } from './command-validator.js';
 import { getFilteredEnv } from './command-validator.js';
 import { getShellEnvPolicy } from '../../security/shell-env-policy.js';
-import { buildBashEnvPrelude, CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
-import { getShellConfiguration, shellWorkingDirectoryCommand } from '../../utils/shell-configuration.js';
-import { rewriteCommandWithRtk } from './rtk-rewrite.js';
+import { CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
+import { getShellConfiguration } from '../../utils/shell-configuration.js';
+import { checkCommand, checkedRewrite, reviewMotives, reviewUnknown } from './command-review.js';
 import {
   confirmSensitiveSandbox,
   evaluateShellExecution,
@@ -28,7 +26,7 @@ import {
   isSandboxBoundaryFailure,
 } from './execution-policy.js';
 import { confineSpawn } from '../../security/native-sandbox.js';
-import { describeSandboxAttempt, formatBoundaryTrailer, refusedUnconfinedEscalationResult, type SandboxAttemptSummary } from './unconfined-escalation.js';
+import { describeSandboxAttempt, formatBoundaryTrailer, refusalBeforeQuestion, refusedUnconfinedEscalationResult, sandboxPreparationRefusal } from './unconfined-escalation.js';
 import { formatFailedProcessOutput } from './failure-diagnostic.js';
 import { confirmImportedSkillScripts } from './imported-skill-guard.js';
 
@@ -58,47 +56,31 @@ export async function* executeStreaming(
   const cwd = deps.getCurrentDirectory();
   const refusal = await trackedSecretShellRefusal(cwd);
   if (refusal) return { success: false, error: refusal };
-  // Validate command (static checks)
-  const validation = validateCommand(command, undefined, { cwd });
-  if (!validation.valid) {
+  const sandbox = deps.getSandboxManager();
+  const validation = checkCommand(command, cwd, sandbox);
+  command = validation.command;
+  if (!validation.valid && !validation.unknown) {
     return { success: false, error: `Command blocked: ${validation.reason}` };
   }
-
-  // Sandbox manager validation (instance-level)
-  const sandboxValidation = deps.getSandboxManager().validateCommand(command);
-  if (!sandboxValidation.valid) {
-    return { success: false, error: `Command blocked: ${sandboxValidation.reason}` };
-  }
-
-  const commandSafetyValidation = validateCommandSafety(command);
-  if (!commandSafetyValidation.valid) {
-    return { success: false, error: `Command blocked: ${commandSafetyValidation.error}` };
-  }
-
-  const rewrite = await rewriteCommandWithRtk(command);
-  let executionCommand = command;
-  if (rewrite.rewritten) {
-    const rewrittenValidation = validateCommand(rewrite.command, undefined, { cwd });
-    const rewrittenSandboxValidation = deps.getSandboxManager().validateCommand(rewrite.command);
-    const rewrittenSafetyValidation = validateCommandSafety(rewrite.command);
-    if (
-      rewrittenValidation.valid &&
-      rewrittenSandboxValidation.valid &&
-      rewrittenSafetyValidation.valid
-    ) {
-      executionCommand = rewrite.command;
-    }
-  }
+  const { command: executionCommand, parsed } = validation.unknown ? validation : await checkedRewrite(validation, cwd, sandbox);
 
   // Freeze the transformed command before policy/approval. Buffered and
   // streaming execution now authorize exactly what they dispatch.
-  const policy = await evaluateShellExecution(executionCommand, cwd);
+  const policy = await evaluateShellExecution(executionCommand, cwd, parsed);
   if (signal?.aborted) {
     return { success: false, error: 'Command aborted by user' };
   }
   if (policy.action === 'deny') {
     return { success: false, error: `Command blocked by execution policy: ${policy.reason}` };
   }
+
+  const final = await refusalBeforeQuestion(policy, validation.unknown, executionCommand, cwd);
+  if (final?.gate === 'sandbox-availability') return sandboxPreparationRefusal(executionCommand, final.reason);
+  if (final) return { success: false, error: final.reason };
+  const unapproved = validation.unknown || policy.reviewOnly
+    ? await reviewUnknown(executionCommand, cwd, reviewMotives(validation.reason, policy.sensitiveCommand),
+      validation.reason ?? policy.reason, deps.refuseUnconfinedEscalation) : undefined;
+  if (unapproved) return { success: false, error: unapproved };
 
   // Scripts shipped by an imported skill are inert and never auto-approved.
   const importedScripts = await confirmImportedSkillScripts(executionCommand, cwd);
@@ -111,12 +93,11 @@ export async function* executeStreaming(
     return changed ? { success: false, error: changed } : null;
   };
 
-  let requiresDirectApproval = policy.action === 'ask';
+  let requiresDirectApproval = policy.action === 'ask' && !policy.reviewOnly;
   let escalationReason = policy.reason;
   let sandboxUnavailable = false;
-  let sandboxAttempt: SandboxAttemptSummary | undefined;
 
-  if (policy.action === 'sandbox') {
+  if (policy.action === 'sandbox' || policy.reviewOnly) {
     const sandboxRefusal = await trackedSecretShellRefusal(cwd);
     if (sandboxRefusal) return { success: false, error: sandboxRefusal };
     if (policy.sensitiveCommand) {
@@ -132,7 +113,7 @@ export async function* executeStreaming(
     if (changedBeforeSandbox) return changedBeforeSandbox;
     if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
     checkpointDestructiveTargets(executionCommand, cwd);
-    const sandboxed = await executeInWorkspaceSandbox(executionCommand, cwd, timeout, signal);
+    const sandboxed = await executeInWorkspaceSandbox(executionCommand, cwd, timeout, signal, importedScripts?.files);
     if (signal?.aborted) {
       return { success: false, error: 'Command aborted by user' };
     }
@@ -143,7 +124,7 @@ export async function* executeStreaming(
         if (captured) yield captured;
         return { success: false, error: `Command timed out after ${timeout}ms\n[sandbox:${backend}]`, output: captured };
       }
-      if (exitCode === 0 || !isSandboxBoundaryFailure(sandboxed.result)) {
+      if (exitCode === 0 || !isSandboxBoundaryFailure(sandboxed.result, executionCommand, cwd)) {
         if (captured) yield captured;
         return exitCode === 0
           ? { success: true, output: (captured || 'Command executed successfully (no output)').trim() }
@@ -152,14 +133,14 @@ export async function* executeStreaming(
               error: formatFailedProcessOutput(stdout, stderr, exitCode, `sandbox:${backend}`, process.env, captured, executionCommand, cwd),
             };
       }
-      requiresDirectApproval = true;
-      escalationReason = `Sandbox boundary denied the command: ${stderr || stdout}`;
-      sandboxAttempt = sandboxed.result;
-    } else {
-      requiresDirectApproval = true;
-      escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
-      sandboxUnavailable = sandboxed.unavailableBackend === true;
+      return { success: false, error: describeSandboxAttempt(sandboxed.result, executionCommand, undefined, cwd) };
     }
+    if (sandboxed.available || sandboxed.unavailableBackend !== true) {
+      return sandboxPreparationRefusal(executionCommand, sandboxed.reason);
+    }
+    requiresDirectApproval = true;
+    escalationReason = sandboxed.reason || 'Workspace sandbox unavailable';
+    sandboxUnavailable = true;
   }
 
   // Ask only when the command needs authority outside the workspace sandbox.
@@ -172,7 +153,7 @@ export async function* executeStreaming(
       escalationReason,
       deps.refuseUnconfinedEscalation === true,
     );
-    if (refused) return { ...refused, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, cwd) + refused.error };
+    if (refused) return { ...refused, error: describeSandboxAttempt(undefined, executionCommand, escalationReason, cwd) + refused.error };
 
     const confirmationResult = await confirmationService.requestConfirmation(
       {
@@ -193,7 +174,7 @@ export async function* executeStreaming(
       'bash'
     );
     if (!confirmationResult.confirmed) {
-      return { success: false, error: describeSandboxAttempt(sandboxAttempt, executionCommand, escalationReason, cwd) + (confirmationResult.feedback || 'Cancelled by user') };
+      return { success: false, error: describeSandboxAttempt(undefined, executionCommand, escalationReason, cwd) + (confirmationResult.feedback || 'Cancelled by user') };
     }
   }
 
@@ -218,14 +199,12 @@ export async function* executeStreaming(
   };
 
   const shellConfiguration = getShellConfiguration();
-  const shellCommand = shellConfiguration.shell === 'bash'
-    ? `${buildBashEnvPrelude()}\n${executionCommand}`
-    : shellWorkingDirectoryCommand(executionCommand, shellConfiguration);
   const confined = confineSpawn({
     file: shellConfiguration.executable,
-    args: [...shellConfiguration.argsPrefix, shellCommand],
+    args: [...shellConfiguration.argsPrefix, executionCommand],
     cwd,
     env: controlledEnv,
+    visibleFiles: importedScripts?.files,
   });
   if (!confined.ok) {
     return { success: false, error: confined.error };
@@ -233,8 +212,8 @@ export async function* executeStreaming(
   // Last exit before the process exists: an approval may outlast the turn.
   if (signal?.aborted) return { success: false, error: 'Command aborted by user' };
   // Do not replace the pre-state captured before a sandbox attempt.
-  if (policy.action !== 'sandbox') checkpointDestructiveTargets(executionCommand, cwd);
-  const proc = spawn(confined.file, confined.args, {
+  if (policy.action !== 'sandbox' && !policy.reviewOnly) checkpointDestructiveTargets(executionCommand, cwd);
+  const proc = spawnTimed(confined.file, confined.args, {
     shell: false,
     cwd,
     env: confined.env,
@@ -255,25 +234,13 @@ export async function* executeStreaming(
   let done = false;
   let failure: string | undefined;
   let wake: (() => void) | undefined;
-  let killTimer: NodeJS.Timeout | undefined;
   const notify = (): void => { wake?.(); wake = undefined; };
-  const kill = (signal: NodeJS.Signals): void => {
-    try {
-      if (!isWindows && proc.pid) process.kill(-proc.pid, signal);
-      else proc.kill(signal);
-    } catch { /* The process or its group already exited. */ }
-  };
+  let stopping: Promise<void> | undefined;
   const stop = (reason: string): void => {
-    if (done || failure) return;
+    if (done) return;
+    done = true;
     failure = reason;
-    kill('SIGTERM');
-    // Sending a signal is not proof of exit. Escalate even if the parent
-    // closes its pipes while a descendant still holds the process group.
-    killTimer = setTimeout(() => {
-      kill('SIGKILL');
-      done = true;
-      notify();
-    }, 250);
+    stopping = stopTimedOutChild(proc);
     notify();
   };
   const timer = setTimeout(() => stop(`Command timed out after ${timeout}ms`), timeout);
@@ -284,7 +251,7 @@ export async function* executeStreaming(
     notify();
   };
   const onClose = (): void => {
-    if (!failure) done = true;
+    done = true;
     notify();
   };
   const onData = (data: Buffer, target: BoundedOutput, decoder: StringDecoder): void => {
@@ -311,10 +278,10 @@ export async function* executeStreaming(
   } finally {
     capture.close();
     clearTimeout(timer);
-    clearTimeout(killTimer);
     signal?.removeEventListener('abort', onAbort);
     // Also handles a consumer calling return() before the child exits.
-    if (!done || failure) kill('SIGKILL');
+    if (!done) stopping = stopTimedOutChild(proc);
+    await stopping;
     proc.stdout?.removeListener('data', onStdout);
     proc.stderr?.removeListener('data', onStderr);
     proc.removeListener('close', onClose);

@@ -1091,6 +1091,7 @@ export async function* parseSseStream(
   let buffer = '';
   let terminalEventSeen = false;
   let chunkIndex = 0;
+  let responseId: string | undefined;
   // Monotonic index per function_call so the downstream message-reducer keeps
   // parallel tool calls in separate slots. Hardcoding 0 made every parallel
   // call merge into one — names/call_ids/arguments concatenated — producing a
@@ -1107,7 +1108,7 @@ export async function* parseSseStream(
     usage?: ChunkUsage,
     truncated?: boolean,
   ): ResponsesChatCompletionChunk => ({
-    id: `chatcmpl-codex-${chunkIndex++}`,
+    id: responseId ?? `chatcmpl-codex-${chunkIndex++}`,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
     model: servedModel,
@@ -1196,6 +1197,7 @@ export async function* parseSseStream(
             summary?: unknown;
           };
           response?: {
+            id?: string;
             model?: unknown;
             error?: { code?: string; message?: string };
             incomplete_details?: { reason?: string };
@@ -1214,6 +1216,7 @@ export async function* parseSseStream(
         }
 
         const type = parsed.type;
+        if (typeof parsed.response?.id === 'string' && parsed.response.id.trim()) responseId = parsed.response.id.trim();
         const reportedModel = parsed.response?.model;
         if (typeof reportedModel === 'string' && reportedModel.trim()) {
           const reported = reportedModel.trim();
@@ -1353,7 +1356,7 @@ export async function* parseSseStream(
           continue;
         }
 
-        if (type === 'response.completed') {
+        if (type === 'response.completed' || type === 'response.incomplete') {
           terminalEventSeen = true;
           const responseUsage = parsed.response?.usage;
           let chunkUsage: ChunkUsage | undefined;
@@ -1368,17 +1371,13 @@ export async function* parseSseStream(
               ...(cachedTokens !== undefined ? { cached_tokens: cachedTokens } : {}),
             };
           }
-          yield makeChunk({}, 'stop', chunkUsage);
-          return;
-        }
-
-        if (type === 'response.incomplete') {
-          terminalEventSeen = true;
-          const reason = parsed.response?.incomplete_details?.reason ?? 'unknown';
-          logger.warn(
-            `[chatgpt-responses] Response incomplete (${reason}); marking output as truncated`,
-          );
-          yield makeChunk({}, 'length', undefined, true);
+          if (type === 'response.incomplete') {
+            const reason = parsed.response?.incomplete_details?.reason ?? 'unknown';
+            logger.warn(`[chatgpt-responses] Response incomplete (${reason}); marking output as truncated`);
+            yield makeChunk({}, 'length', chunkUsage, true);
+          } else {
+            yield makeChunk({}, 'stop', chunkUsage);
+          }
           return;
         }
 

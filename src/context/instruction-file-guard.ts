@@ -16,7 +16,7 @@ import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
 import { isPathInside, isSamePath } from '../security/path-comparison.js';
-import { isProjectConfigTrusted } from '../security/project-trust.js';
+import { isProjectConfigTrusted } from '../security/project-trust-policy.js';
 import { classifySecretPath } from '../security/secret-files.js';
 
 function realForm(target: string): string {

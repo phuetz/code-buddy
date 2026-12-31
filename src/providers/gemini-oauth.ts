@@ -53,6 +53,8 @@ export async function clearGeminiCredentials(): Promise<void> {
 }
 
 export async function getGeminiOauthTokens(forceLogin = false): Promise<Credentials> {
+  // Reading a stored token can refresh it over the network.
+  checkAutomaticNetwork('Gemini login');
   const client = new OAuth2Client({
     clientId: OAUTH_CLIENT_ID,
     clientSecret: OAUTH_CLIENT_SECRET,
@@ -84,7 +86,6 @@ export async function getGeminiOauthTokens(forceLogin = false): Promise<Credenti
   const redirectUri = `http://127.0.0.1:${port}/oauth2callback`;
   const state = crypto.randomBytes(32).toString('hex');
   
-  checkAutomaticNetwork('browser login');
   const authUrl = client.generateAuthUrl({
     redirect_uri: redirectUri,
     access_type: 'offline',

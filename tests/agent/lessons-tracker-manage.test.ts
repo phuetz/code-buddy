@@ -19,7 +19,7 @@ vi.mock('os', async () => {
   return { ...actual, homedir: vi.fn(() => _fakeHome) };
 });
 
-import { LessonsTracker } from '../../src/agent/lessons-tracker.js';
+import { getLessonsTracker, LessonsTracker } from '../../src/agent/lessons-tracker.js';
 
 const GLOBAL_MD = [
   '# Lessons Learned',
@@ -37,6 +37,7 @@ describe('LessonsTracker management (show/rm/edit)', () => {
 
   beforeEach(async () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lessons-manage-'));
+    vi.stubEnv('CODEBUDDY_HOME', undefined);
     _fakeHome = path.join(tmpDir, 'fake-home');
     projectDir = path.join(tmpDir, 'project');
     await fs.ensureDir(projectDir);
@@ -45,7 +46,30 @@ describe('LessonsTracker management (show/rm/edit)', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await fs.remove(tmpDir);
+  });
+
+  it('isolates cached trackers and global edits while keeping the legacy default', async () => {
+    await fs.outputFile(globalFile, GLOBAL_MD);
+    vi.stubEnv('GROK_HOME', path.join(tmpDir, 'legacy'));
+    const original = getLessonsTracker(projectDir);
+    expect(original.get('gid1')?.locations[0]?.path).toBe(globalFile);
+    const profile = path.join(tmpDir, 'profile');
+    const customFile = path.join(profile, 'lessons.md');
+    vi.stubEnv('CODEBUDDY_HOME', profile);
+    const custom = getLessonsTracker(projectDir);
+    expect(custom).not.toBe(original);
+    expect(custom.list()).toEqual([]);
+    await fs.outputFile(customFile, GLOBAL_MD);
+    expect(custom.get('gid1')?.locations[0]?.path).toBe(customFile);
+    await custom.update('gid1', { content: 'Changed only here' });
+    expect(await fs.readFile(customFile, 'utf8')).toContain('Changed only here');
+    await custom.removeWithReport('gid1');
+    expect(await fs.readFile(customFile, 'utf8')).not.toContain('gid1');
+    expect(await fs.readFile(globalFile, 'utf8')).toBe(GLOBAL_MD);
+    vi.stubEnv('CODEBUDDY_HOME', ' ');
+    expect(getLessonsTracker(projectDir)).toBe(original);
   });
 
   it('get(id) returns the lesson with its file location(s)', async () => {

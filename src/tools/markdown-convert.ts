@@ -128,7 +128,8 @@ export class MarkdownConvertTool {
 
     const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const args = buildMarkitdownArgs(source, opts.outputPath);
+    // A file named "-h" must not become an option.
+    const args = buildMarkitdownArgs(isRemote(source) ? source : path.resolve(source), opts.outputPath && path.resolve(opts.outputPath));
 
     if (!isRemote(source)) {
       const verdict = checkSecretFileAccess(path.resolve(source), 'read');

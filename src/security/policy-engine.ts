@@ -225,7 +225,8 @@ export class PolicyEngine {
     // The guarded Git prefix (GIT_SAFETY_ARGS) empties the credential helper:
     // `-c credential.helper=` with no value disables credentials, it reads none.
     const commandForSecrets = cmdStr
-      .replace(/\S+\.(?:test|spec)\.[a-z0-9]+/g, ' ')
+      // One whole file name only: never across a shell separator, never a .env file.
+      .replace(/(?<![^\s;&|<>()="'])(?:[\w./@+-]*\/)?(?!\.env)[\w.@+-]+\.(?:test|spec)\.[a-z0-9]+(?![\w./@+-])/g, ' ')
       .replace(/(^|\s)-c\s+credential\.helper=(?=\s|$)/g, ' ');
     // `cargo build --release` is a build profile, not a deployment.
     const commandForDeploy = cmdStr.replace(/(^|\s)--release\b/g, ' ');

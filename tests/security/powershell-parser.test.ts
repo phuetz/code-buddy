@@ -21,6 +21,34 @@ function successfulRunner(
 }
 
 describe('parsePowerShellCommand', () => {
+  // Windows PowerShell 5.1 reports module loading as progress on redirected stderr.
+  it('silences progress before any other statement and still refuses real errors', () => {
+    const payload = {
+      success: true, commands: [{ name: 'ls', text: 'ls', args: [] }], hasRedirection: false,
+    };
+    let script = '';
+    parsePowerShellCommand('ls', {
+      executable: 'powershell',
+      runner: successfulRunner(payload, (_executable, args) => {
+        script = Buffer.from(args.at(-1) ?? '', 'base64').toString('utf16le');
+      }),
+    });
+    expect(script.trimStart().split(/\r?\n/)[0]).toBe("$ProgressPreference = 'SilentlyContinue'");
+    const refused = parsePowerShellCommand('ls', {
+      executable: 'powershell',
+      runner: () => ({ status: 0, signal: null, stdout: JSON.stringify(payload), stderr: 'failure' }),
+    });
+    expect(refused).toMatchObject({ commands: [], warnings: ['PowerShell parser wrote to stderr'] });
+  });
+
+  it.runIf(process.platform === 'win32')('parses with the PowerShell shipped with Windows', () => {
+    for (const command of ['ls', 'git status', 'echo fixture']) {
+      const result = parsePowerShellCommand(command, { executable: 'powershell', timeoutMs: 20_000 });
+      expect(result.warnings, command).toEqual([]);
+      expect(result.commands[0]?.raw).toBe(command);
+    }
+  }, 60_000);
+
   it('maps the native PowerShell AST result to the shared ParseResult contract', () => {
     const result = parsePowerShellCommand('Get-Content .\\README.md | Select-String Code', {
       executable: 'pwsh',
@@ -78,18 +106,20 @@ describe('parsePowerShellCommand', () => {
       ),
     });
 
-    expect(result.warnings).toEqual([]);
+    expect(result.warnings).toEqual(['PowerShell parser returned an incomplete AST result']);
+    expect(result.commands[0]?.command).toBe('get-content');
     expect(encodedScript).toContain('[System.Management.Automation.Language.Parser]::ParseInput');
     expect(encodedScript).not.toContain(command);
   });
 
-  it('bounds the native parser to one second and never invokes a shell', () => {
+  it('bounds the native parser to four seconds and never invokes a shell', () => {
     const result = parsePowerShellCommand('Get-ChildItem', {
       executable: 'pwsh',
       runner: (executable, args, options) => {
         expect(executable).toBe('pwsh');
-        expect(args).toContain('-EncodedCommand');
-        expect(options.timeout).toBe(1_000);
+        expect(args.slice(0, -1)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
+        expect(options.env.NoDefaultCurrentDirectoryInExePath).toBe('1');
+        expect(options.timeout).toBe(4_000);
         expect(options.shell).toBe(false);
         return {
           status: 0,
@@ -208,4 +238,87 @@ describe('parsePowerShellCommand', () => {
     expect(result.commands).toEqual([]);
     expect(result.warnings.join(' ')).toMatch(/threw/i);
   });
+});
+
+it('requires a complete command even for literals and preserves native arguments', ctx => {
+  const parse = (input: string) => parsePowerShellCommand(input, { executable: 'pwsh' });
+  const literal = parse('"Get-Date"');
+  if (literal.warnings.some(w => w.includes('unavailable (ENOENT)'))) return ctx.skip('pwsh unavailable');
+  expect(literal.warnings.join(' ')).toMatch(/incomplete AST/);
+  expect(parse('& $cmd "arg"').warnings.join(' ')).toMatch(/incomplete AST/);
+  const output = parse('Write-Output "two words" > out');
+  const diagnostic = output.warnings.join(' | ');
+  expect(output.hasRedirection, diagnostic).toBe(true);
+  expect(output.commands[0]?.args, diagnostic).toEqual(['two words']);
+  expect(parse('& $cmd "arg" > out').warnings.join(' ')).toMatch(/incomplete AST/);
+}, 20000);
+
+it('retries failures, isolates cached arguments and evicts old successes', async () => {
+  const success = successfulRunner({
+    success: true, commands: [{ name: 'Write-Output', text: 'Write-Output ok', args: ['ok'] }], hasRedirection: false,
+  });
+  const spawn = vi.fn(success)
+    .mockReturnValueOnce({ error: Object.assign(new Error(), { code: 'ETIMEDOUT' }),
+      signal: null, status: null, stdout: '', stderr: '' })
+    .mockReturnValueOnce({ signal: null, status: 0, stdout: '{}', stderr: '' });
+  vi.resetModules();
+  vi.doMock('node:child_process', () => ({ spawnSync: spawn }));
+  try {
+    const { parsePowerShellCommand: parse } = await import('../../src/security/powershell-parser.js');
+    const text = 'Write-Output ok';
+    expect(parse(text).warnings[0]).toMatch(/timed out/);
+    expect(parse(text).warnings[0]).toMatch(/incomplete/);
+    parse(text).commands[0]!.args.push('changed');
+    parse(text).commands[0]!.args.push('changed again');
+    expect(parse(text).commands[0]?.args).toEqual(['ok']);
+    expect(spawn).toHaveBeenCalledTimes(3);
+    parse(text, { executable: 'powershell' });
+    expect(spawn).toHaveBeenCalledTimes(4);
+    for (let i = 0; i < 127; i++) parse(text + ' '.repeat(i + 1));
+    parse(text);
+    expect(spawn).toHaveBeenCalledTimes(132);
+  } finally { vi.doUnmock('node:child_process'); vi.resetModules(); }
+});
+
+it('bounds cached input plus output independently of the search path and temp directory', async () => {
+  const payload = {
+    success: true, commands: [{ name: 'Write-Output', text: 'Write-Output ok', args: ['ok'] }], hasRedirection: false,
+  };
+  const success = successfulRunner(payload);
+  const spawn = vi.fn(success);
+  vi.resetModules();
+  vi.doMock('node:child_process', () => ({ spawnSync: spawn }));
+  try {
+    const { parsePowerShellCommand: parse } = await import('../../src/security/powershell-parser.js');
+    vi.stubEnv('PATH', 'x'.repeat(17000));
+    const size = JSON.stringify(payload).length;
+    const input = 'Write-Output ok'.padEnd(16384 - size);
+    parse(input);
+    vi.stubEnv('TEMP', 'different');
+    parse(input);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    parse(input + ' ');
+    parse(input + ' ');
+    expect(spawn).toHaveBeenCalledTimes(3);
+    vi.stubEnv('PATHEXT', '.fixture');
+    parse(input);
+    expect(spawn).toHaveBeenCalledTimes(4);
+    parse(input, { executable: '/fixture/pwsh' });
+    vi.stubEnv('PATH', 'other');
+    parse(input, { executable: '/fixture/pwsh' });
+    expect(spawn).toHaveBeenCalledTimes(5);
+    parse(input);
+    expect(spawn).toHaveBeenCalledTimes(6);
+  } finally { vi.unstubAllEnvs(); vi.doUnmock('node:child_process'); vi.resetModules(); }
+});
+
+it('marks a PowerShell redirection as ineligible for automatic approval', async () => {
+  const { parseShellCommand } = await import('../../src/security/bash-parser.js');
+  const text = 'git status > report';
+  const parsed = parseShellCommand(text, { shell: 'pwsh', powershell: { runner: successfulRunner({
+    success: true, commands: [{ name: 'git', text, args: ['status'] }], hasRedirection: true,
+  }) } });
+  expect(parsed.hasRedirection).toBe(true);
+  expect(parsed.unsafeForAllow).toBe(true);
+  expect(parsed.writes).toBe(true);
 });

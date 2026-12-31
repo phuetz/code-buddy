@@ -3,6 +3,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runWithRefusedUnconfinedEscalation } from '../../src/tools/bash/unconfined-escalation.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { ToolHandler } from '../../src/agent/tool-handler.js';
 import { explainShellCommand } from '../../src/tools/bash/dry-run.js';
@@ -16,7 +17,7 @@ afterEach(() => { ConfirmationService.getInstance().resetSession(); resetPermiss
 
 describe('session directory cannot move the sandbox root outside the initial workspace', () => {
   it('blocks direct BashTool, ToolHandler and dry-run outside, including symlinks', async () => {
-    const root = makeTmpDir('cb-cd-boundary-', process.platform === 'linux' ? '/dev/shm' : os.tmpdir()); dirs.push(root);
+    const root = makeTmpDir('cb-cd-boundary-', os.tmpdir()); dirs.push(root);
     const workspace = path.join(root, 'app'); const outside = path.join(root, 'outside');
     fs.mkdirSync(workspace); fs.mkdirSync(outside); fs.mkdirSync(path.join(workspace, 'nested'));
     fs.symlinkSync(outside, path.join(workspace, 'link'));
@@ -39,13 +40,62 @@ describe('session directory cannot move the sandbox root outside the initial wor
       expect(options.forcePrompt).toBe(true);
       return { confirmed: true };
     });
+    const direct = new BashTool();
+    try {
+      expect((await direct.execute('cd ../outside', 5000, workspace)).success).toBe(false);
+      expect(prompts).toBe(0);
+    } finally { direct.dispose(); }
     const accepted = await (handler as unknown as ChangeDirectory).changeSessionDirectory('cd ../outside', workspace);
-    expect(accepted?.success, 'explicit approval permits the new workspace').toBe(true);
-    expect(prompts).toBe(1);
+    expect(accepted?.success, 'a remote bridge cannot approve moving the workspace').toBe(false);
+    expect(prompts).toBe(0);
+    const prompt = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: true });
+    try {
+      handler.refuseUnconfinedShellEscalation();
+      expect(await (handler as unknown as ChangeDirectory).changeSessionDirectory('cd ../outside', workspace))
+        .toMatchObject({ success: false, error: expect.stringMatching(/confined workspace/) });
+      expect(prompt).not.toHaveBeenCalled();
+      expect(handler.getWorkingDirectory()).toBe(workspace);
+    } finally { prompt.mockRestore(); ConfirmationService.getInstance().setInteractiveBridge(null); }
+  });
+
+  it('applies confinement from the call, the active scope and the delegated workspace', async () => {
+    const root = makeTmpDir('cb-cd-call-'); dirs.push(root);
+    const workspace = path.join(root, 'project');
+    fs.mkdirSync(workspace);
+    const handler = new ToolHandler({
+      checkpointManager: {} as never, hooksManager: { executeHooks: vi.fn(async () => []) } as never,
+      marketplace: {} as never, repairCoordinator: { isRepairEnabled: () => false } as never,
+    });
+    handler.setWorkingDirectory(workspace);
+    const call = (command: string) => ({ id: 'fixture', type: 'function' as const, function: { name: 'bash', arguments: JSON.stringify({ command }) } });
+    const extra = { refuseUnconfinedShellEscalation: true };
+    const refusal = { success: false, error: expect.stringMatching(/confined workspace/) };
+    const prompt = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation').mockResolvedValue({ confirmed: false });
+    try {
+      expect(await handler.executeTool(call('cd ..'), extra)).toMatchObject(refusal);
+      expect((await handler.executeToolStreaming(call('cd ..'), extra).next()).value).toMatchObject(refusal);
+      const change = () => (handler as unknown as ChangeDirectory).changeSessionDirectory('cd ..', workspace);
+      expect(await runWithRefusedUnconfinedEscalation(change)).toMatchObject(refusal);
+      Object.assign(handler, { subagentWorktreeRoot: workspace });
+      expect(await change()).toMatchObject(refusal);
+      expect(prompt).not.toHaveBeenCalled();
+      expect(handler.getWorkingDirectory()).toBe(workspace);
+      const stream = vi.spyOn(BashTool.prototype, 'executeStreaming').mockImplementation(async function* () {
+        yield 'fixture';
+        return { success: true };
+      });
+      try {
+        Object.assign(handler, { subagentWorktreeRoot: undefined });
+        const run = handler.executeToolStreaming(call('echo fixture'), extra);
+        await run.next();
+        await run.next();
+        expect(stream.mock.calls[0]?.[4]).toEqual({ refuseUnconfinedEscalation: true });
+      } finally { stream.mockRestore(); }
+    } finally { prompt.mockRestore(); }
   });
 
   it('dry-run of cd uses the initial session root rather than the current directory', async () => {
-    const root = makeTmpDir('cb-cd-dry-', process.platform === 'linux' ? '/dev/shm' : os.tmpdir()); dirs.push(root);
+    const root = makeTmpDir('cb-cd-dry-', os.tmpdir()); dirs.push(root);
     const workspace = path.join(root, 'app');
     const nested = path.join(workspace, 'nested');
     fs.mkdirSync(nested, { recursive: true });

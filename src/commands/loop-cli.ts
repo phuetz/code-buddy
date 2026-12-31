@@ -343,7 +343,14 @@ export function createLoopCommand(): Command {
           }
         }
         writeLoopLine(`Log: buddy run show ${runId}`);
-        runStore.endRun(runId, ok ? 'completed' : 'failed');
+        const proof = process.env.CODEBUDDY_LESSON_OUTCOMES === 'true' && ok ? result.outcomeId : undefined;
+        if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') {
+          await runStore.finalizeRun(runId, ok ? 'completed' : 'failed', undefined, proof);
+        } else if (proof) {
+          runStore.endRun(runId, 'completed', undefined, proof);
+        } else {
+          runStore.endRun(runId, ok ? 'completed' : 'failed');
+        }
         // En Memento, chaque génération a déjà libéré son agent.
         if (!memento) await agent.dispose?.();
         process.exitCode = ok ? 0 : 1;
@@ -354,7 +361,9 @@ export function createLoopCommand(): Command {
         if (runId) {
           try {
             const { getActiveRunStore } = await import('../observability/run-store.js');
-            getActiveRunStore()?.endRun(runId, 'failed');
+            const journal = getActiveRunStore();
+            if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') await journal?.finalizeRun(runId, 'failed');
+            else journal?.endRun(runId, 'failed');
           } catch {
             /* journal best-effort */
           }

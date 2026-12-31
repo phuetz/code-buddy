@@ -99,6 +99,13 @@ export function installPermissionModeActionHook(
     // their own guards.
     const mode = options.permissionMode
       ?? (isSecurityModeAlias(options.securityMode) ? SECURITY_MODE_ALIASES[options.securityMode] : undefined);
+    if (options.dangerouslySkipPermissions || options.autoApprove || options.yolo ||
+        mode === 'bypassPermissions' || mode === 'dontAsk') {
+      const { isPermissionBypassDisabled } = await import('../config/managed-settings.js');
+      if (isPermissionBypassDisabled()) {
+        actionCommand.error('Permission bypass refused by managed policy (disableBypassPermissions).');
+      }
+    }
     if (!isCliPermissionMode(mode) || mode === appliedMode) return;
     await applyMode(mode);
     appliedMode = mode;

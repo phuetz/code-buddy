@@ -82,7 +82,7 @@ function taskFor(repo: string, overrides: Partial<Record<string, unknown>> = {})
     repo,
     task: 'Run a bounded Agentic Coding Cell preflight.',
     allowedPaths: ['docs/...'],
-    verification: ['node -e "console.log(123)"'],
+    verification: ['node --version'],
     riskLevel: 'low',
     ...overrides,
   };
@@ -338,12 +338,12 @@ describe('runAgenticCodingCell', () => {
     expect(report.status).toBe('verified');
     expect(report.verification).toEqual([
       expect.objectContaining({
-        command: 'node -e "console.log(123)"',
+        command: 'node --version',
         exitCode: 0,
         status: 'passed',
       }),
     ]);
-    expect(report.verification[0]?.stdout).toContain('123');
+    expect(report.verification[0]?.stdout).toContain(process.version);
     expect(report.plan).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: 'verification', status: 'completed' }),
       expect.objectContaining({ id: 'handoff', status: 'completed' }),

@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import path from 'node:path';
@@ -16,6 +17,8 @@ export interface OfficeMacroToolInput {
 
 export class OfficeMacroTool {
   public async execute(input: OfficeMacroToolInput): Promise<ToolResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return refusal;
     if (process.platform !== 'win32') {
       return {
         success: false,

@@ -1,5 +1,5 @@
 import { modelFetch } from '../providers/model-egress.js';
-import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from '../providers/model-discovery.js';
+import { isModelIdentifier, MAX_CATALOGUE_MODELS, readCatalogueBody } from '../providers/catalogue-reader.js';
 /**
  * Public catalogue of models (https://models.dev, MIT licence, Copyright (c) 2025
  * models.dev): limits, abilities and prices, used when a provider says nothing.

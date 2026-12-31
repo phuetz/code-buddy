@@ -1,3 +1,4 @@
+import { trustProjectFixtures } from '../helpers/project-trust.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,12 +14,18 @@ class FakeAgent {
     _key: string, _url?: string, _model?: string, _rounds?: number,
     _rag?: boolean, _promptId?: string, private cwd = '',
   ) {}
+  private runId?: string;
+  setRunId(id?: string) { this.runId = id; }
   setWorkingDirectory(cwd: string) { this.cwd = cwd; }
   setSystemPromptAppend() {}
   addToHistory() {}
   dispose() {}
   async *processUserMessageStream() {
     await new Promise<void>((resolve) => setImmediate(resolve));
+    if (this.runId) {
+      const { RunStore } = await import('../../src/observability/run-store.js');
+      RunStore.getInstance().emit(this.runId, { type: 'tool_result', data: { toolName: 'search', success: false } });
+    }
     const vfs = UnifiedVfsRouter.Instance;
     const own = vfs.resolvePath(path.join(this.cwd, 'proof.txt'), this.cwd, 'write');
     const relative = vfs.resolvePath('proof.txt', this.cwd, 'write');
@@ -80,5 +87,22 @@ describe('embedded session workspace isolation', () => {
     } finally {
       adapter.dispose();
     }
+  });
+
+  describe('opt-in run journal', () => {
+    trustProjectFixtures();
+    it('finishes in the session project before returning to Cowork', async () => {
+      vi.stubEnv('CODEBUDDY_LEARNING_FINALIZE', 'true');
+      vi.stubEnv('CODEBUDDY_LEARNING_AGENT', 'true');
+      const adapter = new CodeBuddyEngineAdapter({});
+      try {
+        await adapter.runSession('fixture', [{ role: 'user', content: 'check' }], () => {}, { workingDirectory: roots[0] });
+        const library = path.join(roots[0]!, '.codebuddy/learning/pattern-library.json');
+        expect(JSON.parse(await readFile(library, 'utf8')).patterns).toEqual([]);
+      } finally {
+        adapter.dispose();
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

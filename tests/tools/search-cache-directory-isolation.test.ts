@@ -224,15 +224,16 @@ describe('SearchTool : bornes et exhaustivité annoncées', () => {
 
   it('une première ligne au-delà du plafond ne devient jamais une preuve d’absence, même en cache', async () => {
     fs.writeFileSync(path.join(root, 'huge.txt'), 'needle ' + 'x'.repeat(6_000_000) + '\nneedle next\n');
+    await expect(tool.searchText('needle')).rejects.toThrow(/capture limit/i);
     for (let attempt = 0; attempt < 2; attempt++) {
       const out = await tool.search('needle', { searchType: 'text' });
-      expect(out.success).toBe(true);
+      expect.soft(out.success).toBe(false);
       expect(out.output).toContain('exceeded the capture limit');
       expect(out.output).toContain('lower bound');
       expect(out.output).toContain('Narrow the search');
       expect(out.output).not.toContain('No results found');
       expect(out.output).not.toContain('last valid offset=-1');
-      if (attempt > 0) expect(out.output).toContain('[Cached result]');
+      if (attempt > 0) expect(out.output).not.toContain('[Cached result]');
     }
   });
 

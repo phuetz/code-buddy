@@ -419,16 +419,15 @@ export async function startCallbackServer(
  */
 export async function openBrowser(url: string): Promise<void> {
   checkRequestAddress(url);
-  const { exec } = await import('child_process');
+  const { execFile } = await import('child_process');
 
-  const command = process.platform === 'win32'
-    ? `start "" "${url}"`
-    : process.platform === 'darwin'
-      ? `open "${url}"`
-      : `xdg-open "${url}"`;
+  // No shell: the address comes from the remote server's discovery document.
+  const [command, args]: [string, string[]] = process.platform === 'win32'
+    ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+    : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
 
   return new Promise((resolve, reject) => {
-    exec(command, (err) => {
+    execFile(command, args, (err) => {
       if (err) {
         logger.warn('Failed to open browser — please open this URL manually:', { url });
         reject(err);

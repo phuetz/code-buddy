@@ -3,6 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { resolveMessageEndPayload, toUserFacingErrorText } from '../src/main/claude/agent-runner-message-end';
 
 describe('resolveMessageEndPayload', () => {
+  it.each([undefined, '', '  '])('rejects partial content on error with detail %j', (errorMessage) => {
+    const result = resolveMessageEndPayload({
+      message: { role: 'assistant', stopReason: 'error', errorMessage, content: [{ type: 'text', text: 'partial' }] },
+      streamedText: 'partial',
+    });
+    expect(result).toEqual({
+      errorText: 'Model request failed', effectiveContent: [], nextStreamedText: '', shouldEmitMessage: false,
+    });
+  });
+
   it('falls back to accumulated streamed text when message_end content is empty', () => {
     const result = resolveMessageEndPayload({
       message: {

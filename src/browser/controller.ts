@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Browser Controller
  *
@@ -8,6 +9,7 @@
 import { EventEmitter } from 'events';
 import { spawn, ChildProcess } from 'child_process';
 import { logger } from '../utils/logger.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 import type {
   BrowserLaunchOptions,
   NavigationOptions,
@@ -488,6 +490,11 @@ export class BrowserController extends EventEmitter {
   private cdp: CDPConnection | null = null;
   private pagesMap: Map<string, PageController> = new Map();
   private wsEndpoint: string = '';
+  private closing?: Promise<void>;
+
+  private ensureOpen(): void {
+    if (this.closing) throw new Error('Browser closed during startup');
+  }
 
   constructor(options: Partial<BrowserLaunchOptions> = {}) {
     super();
@@ -498,6 +505,7 @@ export class BrowserController extends EventEmitter {
    * Launch browser
    */
   async launch(): Promise<void> {
+    this.ensureOpen();
     const execPath = this.options.executablePath ?? this.findChromePath();
 
     if (!execPath) {
@@ -514,16 +522,21 @@ export class BrowserController extends EventEmitter {
       args.push('--user-data-dir=' + this.options.userDataDir);
     }
 
+    assertHostLaunch();
     this.process = spawn(execPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
-    // Parse WebSocket URL from stderr
-    this.wsEndpoint = await this.getWSEndpoint();
+    // Startup listeners are temporary. Keep the child's error channel
+    // handled even between an endpoint timeout and process termination.
+    const child = this.process;
+    const onError = (error: Error) => logger.debug('Browser process error', { error: error.message });
+    child.on('error', onError);
+    child.once('close', () => child.off('error', onError));
 
-    // Connect via CDP
-    this.cdp = new CDPConnection();
-    await this.cdp.connect(this.wsEndpoint);
+    const endpoint = await this.getWSEndpoint();
+    await this.connect(endpoint);
+    this.ensureOpen();
   }
 
   /**
@@ -550,32 +563,35 @@ export class BrowserController extends EventEmitter {
    * Get WebSocket endpoint from browser output
    */
   private async getWSEndpoint(): Promise<string> {
+    // A failed launch can close the controller before the exit event arrives.
+    const child = this.process!;
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        reject(new Error('Timeout waiting for browser to start'));
-      }, this.options.timeout ?? 30000);
-
+      const cleanup = () => {
+        clearTimeout(timeout);
+        child.stderr!.off('data', onData);
+        child.off('error', onError);
+        child.off('exit', onExit);
+        this.off('closing', onClosing);
+      };
+      const onError = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      const onClosing = () => onError(new Error('Browser closed during startup'));
+      const onExit = (code: number | null) => onError(new Error(`Browser exited with code ${code}`));
       const onData = (data: Buffer) => {
         const match = data.toString().match(/ws:\/\/[^\s]+/);
         if (match) {
-          clearTimeout(timeout);
-          this.process!.stderr!.removeListener('data', onData);
+          cleanup();
           resolve(match[0]);
         }
       };
-      this.process!.stderr!.on('data', onData);
-
-      this.process!.once('error', (err) => {
-        clearTimeout(timeout);
-        this.process!.stderr!.removeListener('data', onData);
-        reject(err);
-      });
-
-      this.process!.once('exit', (code) => {
-        clearTimeout(timeout);
-        this.process!.stderr!.removeListener('data', onData);
-        reject(new Error(`Browser exited with code ${code}`));
-      });
+      const timeout = setTimeout(() => onError(new Error('Timeout waiting for browser to start')),
+        this.options.timeout ?? 30000);
+      child.stderr!.on('data', onData);
+      child.once('error', onError);
+      child.once('exit', onExit);
+      this.once('closing', onClosing);
     });
   }
 
@@ -583,9 +599,18 @@ export class BrowserController extends EventEmitter {
    * Connect to existing browser
    */
   async connect(wsEndpoint: string): Promise<void> {
+    this.ensureOpen();
     this.wsEndpoint = wsEndpoint;
     this.cdp = new CDPConnection();
-    await this.cdp.connect(wsEndpoint);
+    let cancel: () => void;
+    const closed = new Promise<never>((_, reject) => {
+      cancel = () => reject(new Error('Browser closed during startup'));
+      this.once('closing', cancel);
+    });
+    try {
+      await Promise.race([this.cdp.connect(wsEndpoint), closed]);
+      this.ensureOpen();
+    } finally { this.off('closing', cancel!); }
   }
 
   /**
@@ -639,7 +664,15 @@ export class BrowserController extends EventEmitter {
   /**
    * Close browser
    */
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (!this.closing) {
+      this.closing = Promise.resolve().then(() => this.shutdown()).finally(() => this.emit('close'));
+      this.emit('closing', this.closing);
+    }
+    return this.closing;
+  }
+
+  private async shutdown(): Promise<void> {
     // Close all pages
     for (const page of this.pagesMap.values()) {
       await page.close().catch((err) => {
@@ -648,19 +681,18 @@ export class BrowserController extends EventEmitter {
     }
     this.pagesMap.clear();
 
-    // Disconnect CDP
-    if (this.cdp) {
-      this.cdp.disconnect();
+    const child = this.process;
+    this.process = null;
+    try {
+      this.cdp?.disconnect();
+    } catch (err) {
+      logger.debug('CDP disconnect error (ignored)', { error: err instanceof Error ? err.message : String(err) });
+    } finally {
       this.cdp = null;
+      // Await termination even if CDP disconnects badly. The shared helper
+      // escalates if the child ignores SIGTERM, without targeting our group.
+      if (child) await stopTimedOutChild(child, false, 'SIGTERM', 250);
     }
-
-    // Kill process
-    if (this.process) {
-      this.process.kill();
-      this.process = null;
-    }
-
-    this.emit('close');
   }
 
   /**
@@ -675,25 +707,48 @@ export class BrowserController extends EventEmitter {
 // Singleton
 // ============================================================================
 
-let browserInstance: BrowserController | null = null;
-
-/**
- * Get or launch browser
- */
-export async function getBrowser(options?: Partial<BrowserLaunchOptions>): Promise<BrowserController> {
-  if (!browserInstance) {
-    browserInstance = new BrowserController(options);
-    await browserInstance.launch();
-  }
-  return browserInstance;
+interface SharedBrowser {
+  instance: BrowserController;
+  ready: Promise<BrowserController>;
+  closing?: Promise<void>;
 }
 
-/**
- * Close browser
- */
-export async function closeBrowser(): Promise<void> {
-  if (browserInstance) {
-    await browserInstance.close();
-    browserInstance = null;
+let shared: SharedBrowser | undefined;
+
+async function closeShared(current: SharedBrowser): Promise<void> {
+  current.closing ??= current.instance.close();
+  try { await current.closing; }
+  finally { if (shared === current) shared = undefined; }
+}
+
+// A secondary cleanup failure belongs to the old controller. The explicit
+// close caller still receives it, but a waiter keeps its own launch result.
+function logCloseError(err: unknown): void {
+  logger.debug('Browser close error', { error: err instanceof Error ? err.message : String(err) });
+}
+
+/** Get or launch browser, waiting for the previous profile to be released. */
+export async function getBrowser(options?: Partial<BrowserLaunchOptions>): Promise<BrowserController> {
+  while (shared?.closing) await closeShared(shared).catch(logCloseError);
+  if (!shared) {
+    assertHostLaunch();
+    const browserInstance = new BrowserController(options);
+    const ready = browserInstance.launch().then(() => {
+      if (shared !== current || current.closing) throw new Error('Browser closed during startup');
+      return browserInstance;
+    }).catch(async error => {
+      await closeShared(current).catch(logCloseError);
+      throw error;
+    });
+    const current: SharedBrowser = { instance: browserInstance, ready };
+    browserInstance.once('closing', (closing: Promise<void>) => { current.closing = closing; });
+    browserInstance.once('close', () => { if (shared === current) shared = undefined; });
+    shared = current;
   }
+  return shared.ready;
+}
+
+/** Close even a browser that has not finished launching yet. */
+export async function closeBrowser(): Promise<void> {
+  if (shared) await closeShared(shared);
 }

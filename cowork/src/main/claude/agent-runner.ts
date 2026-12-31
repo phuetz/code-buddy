@@ -1,3 +1,4 @@
+import { assertHostLaunch, importedHostRefusal } from '../../../../src/security/imported-skill-host.js';
 import { withModelTransport } from '../../../../src/providers/sdk-transport';
 /**
  * @module main/claude/agent-runner
@@ -178,11 +179,12 @@ function resolveBundledToolsBinDir(): string | null {
  */
 let pathEnriched = false;
 
-async function enrichProcessPathForBuild(): Promise<void> {
+export async function enrichProcessPathForBuild(): Promise<void> {
   if (pathEnriched) return;
-  pathEnriched = true;
+  if (importedHostRefusal()) return;
 
   if (!app.isPackaged) {
+    pathEnriched = true;
     log('[ClaudeAgentRunner] Dev mode — skipping PATH enrichment');
     return;
   }
@@ -196,6 +198,7 @@ async function enrichProcessPathForBuild(): Promise<void> {
   if (platform === 'darwin' || platform === 'linux') {
     try {
       const shell = getDefaultShell();
+      if (importedHostRefusal()) return;
       const output = (
         execFileSync(shell, ['-l', '-c', 'echo $PATH'], {
           encoding: 'utf-8',
@@ -213,6 +216,7 @@ async function enrichProcessPathForBuild(): Promise<void> {
     }
   } else if (platform === 'win32') {
     try {
+      if (importedHostRefusal()) return;
       const output = (
         execFileSync(
           'powershell.exe',
@@ -265,6 +269,7 @@ async function enrichProcessPathForBuild(): Promise<void> {
   }
 
   process.env.PATH = merged.join(delimiter);
+  pathEnriched = true;
   log(
     `[ClaudeAgentRunner] Enriched process.env.PATH for build mode: ${bundledDirs.length} bundled + ${shellPaths.length} shell + ${currentPaths.length} process → ${merged.length} total`
   );
@@ -721,7 +726,7 @@ ${hints.join('\n')}
 
       try {
         fs.symlinkSync(sourcePath, targetPath, 'dir');
-      } catch (err) {
+      } catch {
         try {
           this.copyDirectorySync(sourcePath, targetPath);
         } catch (copyErr) {
@@ -756,7 +761,7 @@ ${hints.join('\n')}
           }
         }
         fs.symlinkSync(sourcePath, targetPath, 'dir');
-      } catch (err) {
+      } catch {
         try {
           this.copyDirectorySync(sourcePath, targetPath);
         } catch (copyErr) {
@@ -842,6 +847,7 @@ ${hints.join('\n')}
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           ctx: any
         ) => {
+          assertHostLaunch();
           const command = params.command;
 
           if (ClaudeAgentRunner.isSudoCommand(command)) {
@@ -872,6 +878,7 @@ ${hints.join('\n')}
                 process.platform === 'win32' ? ['/c', rewrittenCommand] : ['-c', rewrittenCommand];
               const timeoutMs = (params.timeout ?? 120) * 1000;
               const output = await new Promise<string>((resolve, reject) => {
+                assertHostLaunch();
                 const child = spawn(shell, shellArgs, {
                   stdio: ['pipe', 'pipe', 'pipe'],
                   cwd: effectiveCwd,
@@ -896,6 +903,7 @@ ${hints.join('\n')}
                   clearTimeout(timer);
                   resolve(stdout + stderr);
                 });
+                child.stdin?.on?.('error', reject);
                 child.stdin.write(password + '\n');
                 child.stdin.end();
               });
@@ -937,6 +945,7 @@ ${hints.join('\n')}
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           ctx: any
         ) => {
+          assertHostLaunch();
           const effectiveParams =
             params.timeout != null ? params : { ...params, timeout: DEFAULT_BASH_TIMEOUT_SECONDS };
           return originalExecute(toolCallId, effectiveParams, signal, onUpdate, ctx);

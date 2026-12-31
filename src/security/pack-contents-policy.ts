@@ -41,6 +41,7 @@ export const DEFAULT_ALLOWED_PREFIXES: readonly string[] = [
   'LICENSE',
   'package.json',
   'check-node-version.cjs',
+  'fix-pty-helper.cjs',
   'NOTICE',
   'THIRD_PARTY_NOTICES.md',
   'CHANGELOG.md',
@@ -49,6 +50,8 @@ export const DEFAULT_ALLOWED_PREFIXES: readonly string[] = [
   // `buddy catalog status` reads this public inventory from the installed package.
   'docs/catalog/inventory.json',
   'docs/catalog/README.md',
+  // `self_describe` and `buddy improve` read this feature inventory at run time.
+  'docs/feature-map.json',
   'docs/environment-variables.md',
   'docs/voice-reachy.md',
 ];

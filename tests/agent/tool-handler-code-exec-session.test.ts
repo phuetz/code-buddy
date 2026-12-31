@@ -156,6 +156,15 @@ describe('ToolHandler code_exec logical-session isolation', () => {
     removeTmpDir(fixtureRoot);
   });
 
+  it('never counts a private recovery scope as a conversation', () => {
+    expect(handler.getRecoverySessionId()).toBeTruthy();
+    expect(handler.getConversationSessionId()).toBeUndefined();
+    handler.setRecoverySessionId('fixture');
+    expect(handler.getConversationSessionId()).toBe('fixture');
+    handler.setRecoverySessionId(undefined);
+    expect(handler.getConversationSessionId()).toBeUndefined();
+  });
+
   it('propagates executionExtra to tools called from code_exec', async () => {
     const result = await handler.executeTool(
       toolCall(
@@ -217,7 +226,8 @@ describe('ToolHandler code_exec logical-session isolation', () => {
 
     handler.restoreWorkingDirectory(realSessionB);
     handler.setRecoverySessionId('logical-session-b');
-    const pwdCommand = process.platform === 'win32' ? '(Get-Location).Path' : 'pwd';
+    // sessionCommand translates pwd to the literal Get-Location pipeline on PowerShell.
+    const pwdCommand = 'pwd';
     const pwdB = await handler.executeTool(bashCall('pwd-b', pwdCommand));
     if (!pwdB.success) console.error('[macos-diag] pwd in restored cwd', realSessionB, ':', pwdB.error);
     // Carry the tool error in the assertion itself: reporters that drop console output

@@ -322,3 +322,60 @@ describe('Cowork cross-channel continuity adapter', () => {
     expect(loader).not.toHaveBeenCalled();
   });
 });
+
+it('opens once concurrently and keeps an earlier bridge for late answers and shutdown', async () => {
+  let turns = 24;
+  const bridges: Bridge[] = [];
+  class Bridge {
+    constructor() { bridges.push(this); }
+    isActive = () => true;
+    snapshot = () => [];
+    recordCoworkTurn = vi.fn(async () => true);
+    prepareToClose = vi.fn(() => 1);
+    flushJournal = vi.fn(async () => undefined);
+    flush = vi.fn(async () => undefined);
+  }
+  const continuity = new CoworkCrossChannelContinuity((async (name: string) =>
+    name === 'conversation/cross-channel-bridge.js' ? {
+      CrossChannelConversationBridge: Bridge,
+      resolveCrossChannelBridgeConfig: () => ({
+        enabled: true, conversationId: 'test', coworkEnabled: true,
+        coworkHistoryTurns: turns, historyPath: 'test.jsonl',
+      }),
+    } : null) as never);
+  const prepare = (id: string) => continuity.prepare(session(['companion']), [], id, id);
+  const [first] = await Promise.all([prepare('A'), prepare('B')]);
+  expect.soft(bridges).toHaveLength(1);
+  turns++;
+  await prepare('C');
+  expect.soft(bridges).toHaveLength(2);
+  first.recordAssistant('late', 'late');
+  expect(bridges[0]!.recordCoworkTurn).toHaveBeenCalledTimes(3);
+  for (const bridge of bridges) bridge.flush.mockClear();
+  expect(continuity.prepareToClose()).toBe(2);
+  await continuity.flushJournal();
+  await continuity.flush();
+  for (const bridge of bridges) {
+    expect(bridge.prepareToClose).toHaveBeenCalledOnce();
+    expect(bridge.flushJournal).toHaveBeenCalledOnce();
+    expect(bridge.flush).toHaveBeenCalledOnce();
+  }
+});
+
+it('waits for a bridge still opening when the journal drain starts', async () => {
+  let open!: () => void;
+  const gate = new Promise<void>(resolve => { open = resolve; });
+  const flushJournal = vi.fn(async () => undefined);
+  const continuity = new CoworkCrossChannelContinuity((async (name: string) => {
+    await gate;
+    return name === 'conversation/cross-channel-bridge.js' ? {
+      CrossChannelConversationBridge: class { flushJournal = flushJournal; },
+      resolveCrossChannelBridgeConfig: () => ({ enabled: true, historyPath: 'test.jsonl' }),
+    } : null;
+  }) as never);
+  const opening = continuity.resume();
+  const draining = continuity.flushJournal();
+  open();
+  await Promise.all([opening, draining]);
+  expect(flushJournal).toHaveBeenCalledTimes(2);
+});

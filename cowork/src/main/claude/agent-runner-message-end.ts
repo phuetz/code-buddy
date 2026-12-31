@@ -78,10 +78,10 @@ export function resolveMessageEndPayload(
   const { message, streamedText } = options;
   const nextStreamedText = '';
 
-  if (message?.stopReason === 'error' && message.errorMessage) {
+  if (message?.stopReason === 'error') {
     return {
       effectiveContent: [],
-      errorText: toUserFacingErrorText(message.errorMessage),
+      errorText: toUserFacingErrorText(message.errorMessage?.trim() || 'Model request failed'),
       nextStreamedText,
       shouldEmitMessage: false,
     };

@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
 import '../../../../src/security/local-network';
 import { visionAccess } from './vision-access.js';
 import { modelFetch } from '../../../../src/providers/model-egress';
@@ -459,6 +460,7 @@ async function startGUIApplication(
   writeMCPLog(`[GUI] Starting ${appType} application: ${command}`);
 
   // Start the process
+  assertHostLaunch();
   const childProcess = exec(command, {
     cwd: WORKSPACE_DIR,
   });
@@ -2174,6 +2176,7 @@ async function executeClaudeCode(
     const claudeCodePath = process.env.CLAUDE_CODE_PATH || 'claude-code';
 
     // Execute claude-code with the prompt
+    assertHostLaunch();
     const { stdout, stderr } = await execFileAsync(
       'bash',
       ['-c', `${claudeCodePath} "${prompt.replace(/"/g, '\\"')}"`],
@@ -2304,6 +2307,7 @@ async function executeCommand(
 ): Promise<{ stdout: string; stderr: string }> {
   try {
     // Use execFileAsync with bash -c instead of exec to avoid direct shell interpolation
+    assertHostLaunch();
     return await execFileAsync('bash', ['-c', command], {
       cwd: workingDir,
       maxBuffer: 10 * 1024 * 1024,

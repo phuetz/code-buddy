@@ -800,7 +800,10 @@ export class SessionStore {
 
     try {
       await fsPromises.access(filePath);
-      await fsPromises.unlink(filePath);
+      await withSessionLock(filePath, async () => {
+        await fsPromises.unlink(filePath);
+        await this.forgetSessionInDatabase(sessionId);
+      });
 
       if (this.currentSessionId === sessionId) {
         this.currentSessionId = null;
@@ -809,6 +812,19 @@ export class SessionStore {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  /** Remove the indexed copy, so search cannot bring a deleted session back. */
+  private async forgetSessionInDatabase(sessionId: string): Promise<void> {
+    if (!this.config.useSQLite) return;
+    try {
+      (await this.ensureDatabaseRepository())?.deleteSession(sessionId);
+    } catch (error) {
+      logger.warn('[session-store] Deleted session could not be removed from the search database', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -830,6 +846,7 @@ export class SessionStore {
         const fresh = this.loadSessionFromDiskSync(candidate.id);
         if (!fresh || fresh.lastAccessedAt.getTime() >= cutoff) return false;
         await fsPromises.unlink(filePath);
+        await this.forgetSessionInDatabase(candidate.id);
         return true;
       }).catch(() => false);
       if (deleted) pruned.push(candidate.id);

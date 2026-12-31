@@ -2,30 +2,13 @@ import supportedModels from '../config/data/supported-models.json' with { type: 
 /**
  * Adaptive auto-compact threshold helper.
  *
- * Derived from the comparative audit Claude Code source vs Code Buddy
- * SmartCompactionEngine (le dépôt privé de passation, propositions/AUDIT-COMPACTION-CLAUDE-CODE-2026-05-04.md).
- * Recommended #1 in the audit — adaptive buffer per model, scope M.
- *
- * Problem
- * -------
- * Code Buddy's current `shouldAutoCompact` uses a single percent
- * (`CODEBUDDY_AUTOCOMPACT_PCT`, default ~85%) of `maxContextTokens` —
- * fixed across models. Claude Code source uses a buffer-tokens approach:
- * `effective = contextWindow − bufferTokens` where bufferTokens varies
- * per model (~13K for Claude 3.5 Sonnet, smaller for Haiku, etc.) plus
- * a dynamic output reservation. Result: large models (200K context)
- * leave ~15K of unused slack; small models (100K) miss margin.
- *
- * Solution
- * --------
- * A pure function that computes the threshold given `maxContextTokens`
- * + an optional model name. Looks up a buffer in a default per-model
- * table (overridable via `bufferTokensByModel` config or
- * `CODEBUDDY_AUTOCOMPACT_BUFFER_TOKENS` env). Optionally applies a
- * percent multiplier on top.
- *
- * Standalone module: easily testable, easily wired into
- * `ContextManagerV2.shouldAutoCompact()` when ready (backward compat).
+ * A single percentage of `maxContextTokens` (`CODEBUDDY_AUTOCOMPACT_PCT`) does
+ * not fit every model: it wastes room on large windows and leaves too little
+ * margin on small ones. This pure function reserves a number of tokens per
+ * model family instead: `threshold = maxContextTokens - bufferTokens`, the
+ * buffer coming from the bundled table, the `bufferTokensByModel` option or
+ * `CODEBUDDY_AUTOCOMPACT_BUFFER_TOKENS`, then an optional percentage.
+ * Idea from a comparison with other agents.
  */
 
 /**

@@ -297,6 +297,18 @@ async function scanLessons(deps: CuratorDeps, cwd: string, now: Date): Promise<{
           autoAppliable: false, // approuver une leçon = la SEULE écriture, humaine
           howToApply: 'buddy lessons (approuver ou rejeter la candidate)',
         }));
+  if (process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true') {
+    const { openLessonRetirement } = await import('../agent/lesson-retirement.js');
+    const review = await openLessonRetirement(cwd);
+    for (const item of review?.list() ?? []) {
+      if (item.status !== 'pending') continue;
+      patches.push({
+        kind: 'REVIEW_LESSON', target: item.id, autoAppliable: false,
+        reason: `Retrait à examiner après ${item.evidence.length} contradictions indépendantes (${item.source})`,
+        howToApply: 'buddy lessons retirement list',
+      });
+    }
+  }
   return {
     section: {
       name: 'Leçons',

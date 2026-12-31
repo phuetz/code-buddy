@@ -1,6 +1,7 @@
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 
 /**
  * Canonical form of a path, for both sides of an assertion.
@@ -17,6 +18,29 @@ export function canonicalPath(target: string): string {
     return realpathSync(target);
   }
 }
+
+/** Directory junctions do not need Windows' separate file symlink privilege. */
+export const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+
+export function canCreateSymlink(type: 'file' | 'dir' = 'file'): boolean {
+  if (process.platform !== 'win32') return true;
+  const dir = mkdtempSync(join(tmpdir(), 'file-link-'));
+  try {
+    const target = join(dir, 'target');
+    if (type === 'dir') mkdirSync(target);
+    else writeFileSync(target, '');
+    symlinkSync(target, join(dir, 'alias'), type);
+    return true;
+  } catch (error) {
+    const cause = error as NodeJS.ErrnoException;
+    if (cause.syscall === 'symlink' && cause.code === 'EPERM') return false;
+    throw error;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export const pythonExecutable = process.platform === 'win32' ? 'python' : 'python3';
 
 export function bashExecutable(): string {
   if (process.platform === 'win32') {

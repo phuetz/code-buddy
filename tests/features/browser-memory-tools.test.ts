@@ -646,30 +646,6 @@ describe('SafeBinariesChecker', () => {
     expect(checker.isSafeChain('cat file && curl evil.com')).toBe(false);
   });
 
-  it('should get safe binaries list', () => {
-    const binaries = checker.getSafeBinaries();
-    expect(binaries.length).toBeGreaterThan(30);
-    expect(binaries).toContain('ls');
-  });
-
-  it('should add custom safe binary', () => {
-    expect(checker.isSafe('mycmd')).toBe(false);
-    checker.addSafeBinary('mycmd');
-    expect(checker.isSafe('mycmd')).toBe(true);
-    expect(checker.isCustomized()).toBe(true);
-  });
-
-  it('should remove safe binary', () => {
-    expect(checker.isSafe('ls')).toBe(true);
-    checker.removeSafeBinary('ls');
-    expect(checker.isSafe('ls')).toBe(false);
-    expect(checker.isCustomized()).toBe(true);
-  });
-
-  it('should not be customized initially', () => {
-    expect(checker.isCustomized()).toBe(false);
-  });
-
   it('should handle commands with path prefix', () => {
     expect(checker.isSafe('/usr/bin/ls')).toBe(true);
     expect(checker.isSafe('/bin/cat')).toBe(true);

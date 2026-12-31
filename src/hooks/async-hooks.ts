@@ -122,12 +122,18 @@ export class AsyncHookManager {
         return;
       }
 
-      job.status = 'completed';
       job.result = result;
+      if (result.timedOut) {
+        // The runner's own deadline may win the race: same outcome for the caller.
+        job.status = 'timeout';
+        job.error = 'Hook execution timed out';
+      } else {
+        job.status = 'completed';
+      }
       this.completedSinceLastCheck.push(jobId);
       this.cancelTokens.delete(jobId);
 
-      logger.debug(`Async hook ${jobId} completed`, { source: 'AsyncHookManager' });
+      logger.debug(`Async hook ${jobId} ${job.status}`, { source: 'AsyncHookManager' });
     } catch (error) {
       const job = this.jobs.get(jobId);
       if (!job) return;

@@ -151,12 +151,14 @@ describe('BashTool', () => {
   describe('Timeout Handling', () => {
     // sleep is not available on Windows
     (isWindows ? test.skip : test)('should timeout long-running commands', async () => {
-      // Use a command that reliably runs for a long time
-      const result = await bashTool.execute('sleep 5', 500);
+      const started = performance.now();
+      const result = await bashTool.execute('sleep 60', 500);
+      const elapsed = performance.now() - started;
       expect(result.success).toBe(false);
-      // May timeout or fail with error
-      expect(result.error).toBeDefined();
-    }, 5000);
+      expect(result.error).toMatch(/timed?\s*out/i);
+      // Bien avant la fin naturelle de la commande, même sur une machine chargée.
+      expect(elapsed).toBeLessThan(18_000);
+    }, 20_000);
 
     test('should complete fast commands within timeout', async () => {
       const result = await bashTool.execute(noOutputSuccessCommand, 5000);

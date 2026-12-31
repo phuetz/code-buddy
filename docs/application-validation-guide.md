@@ -42,7 +42,7 @@ Full validation remains:
 npm run validate
 ```
 
-That runs lint, typecheck and the full Vitest suite. Prefer targeted tests while
+That runs lint, typecheck, a fresh build, the package checks, the full Vitest suite and the final guards. Prefer targeted tests while
 developing because the full suite is large.
 
 ## CLI And Session Flow

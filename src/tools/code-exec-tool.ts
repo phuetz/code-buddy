@@ -780,7 +780,7 @@ export class CodeExecTool extends BaseTool {
 
     runtime.abortSignal ??= context?.abortSignal;
 
-    const importedGuard = await confirmImportedSkillCode(code, runtime.cwd ?? process.cwd(), 'javascript');
+    const importedGuard = await confirmImportedSkillCode(code, runtime.cwd ?? process.cwd(), 'javascript', [], true);
     if (importedGuard && !importedGuard.confirmed) {
       return this.error(importedGuard.error ?? 'Imported skill script not approved');
     }

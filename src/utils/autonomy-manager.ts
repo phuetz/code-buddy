@@ -1,3 +1,4 @@
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { readProjectFile } from '../security/project-file.js';
 import { existsSync } from "fs";
 import fse from "fs-extra";
@@ -207,16 +208,22 @@ export class AutonomyManager {
     }
   }
 
+  private blocked(level: AutonomyLevel): boolean {
+    return (level === 'full' || level === 'yolo') && isPermissionBypassDisabled();
+  }
+
   getLevel(): AutonomyLevel {
-    return this.config.level;
+    return this.blocked(this.config.level) ? 'confirm' : this.config.level;
   }
 
   setLevel(level: AutonomyLevel): void {
+    if (this.blocked(level)) return;
     this.config.level = level;
     this.saveConfig();
   }
 
   setOperationOverride(operation: string, level: AutonomyLevel): void {
+    if (this.blocked(level)) return;
     this.config.sessionOverrides.set(operation, level);
   }
 
@@ -237,7 +244,7 @@ export class AutonomyManager {
   shouldConfirm(operation: string, toolName?: string): boolean {
     // Check for operation-specific override first
     const override = this.config.sessionOverrides.get(operation);
-    if (override) {
+    if (override && !this.blocked(override)) {
       return this.levelRequiresConfirmation(override, operation);
     }
 
@@ -248,11 +255,11 @@ export class AutonomyManager {
 
     // Check if this is a safe operation (never confirm in auto/full)
     if (this.isSafeOperation(operation, toolName)) {
-      return this.config.level === "suggest" || this.config.level === "confirm";
+      return this.getLevel() === "suggest" || this.getLevel() === "confirm";
     }
 
     // Default behavior based on level
-    return this.levelRequiresConfirmation(this.config.level, operation);
+    return this.levelRequiresConfirmation(this.getLevel(), operation);
   }
 
   private levelRequiresConfirmation(level: AutonomyLevel, operation: string): boolean {
@@ -330,6 +337,7 @@ export class AutonomyManager {
    *   next run in the directory is not silently autonomous.
    */
   enableYOLO(safeMode: boolean = false, options: { persist?: boolean } = {}): void {
+    if (isPermissionBypassDisabled()) return;
     if (options.persist === false) {
       this.ephemeralYoloBaseline ??= {
         level: this.config.level,
@@ -358,14 +366,15 @@ export class AutonomyManager {
   }
 
   isYOLOEnabled(): boolean {
-    return this.config.level === "yolo" && this.config.yolo.enabled;
+    return this.getLevel() === "yolo" && this.config.yolo.enabled;
   }
 
   getYOLOConfig(): YOLOConfig {
-    return { ...this.config.yolo };
+    return { ...this.config.yolo, enabled: this.config.yolo.enabled && !isPermissionBypassDisabled() };
   }
 
   updateYOLOConfig(updates: Partial<YOLOConfig>): void {
+    if (updates.enabled && isPermissionBypassDisabled()) return;
     this.config.yolo = { ...this.config.yolo, ...updates };
     this.saveConfig();
   }
@@ -620,7 +629,7 @@ export class AutonomyManager {
    * Returns a formatted YOLO session summary with stats
    */
   getSessionSummary(sessionCost?: number): string {
-    const yolo = this.config.yolo;
+    const yolo = this.getYOLOConfig();
     const durationMs = this.sessionStartTime ? Date.now() - this.sessionStartTime : 0;
     const minutes = Math.floor(durationMs / 60000);
     const seconds = Math.floor((durationMs % 60000) / 1000);
@@ -734,7 +743,7 @@ Type 'confirm' to enable:`;
   }
 
   formatYOLOStatus(): string {
-    const yolo = this.config.yolo;
+    const yolo = this.getYOLOConfig();
     const remaining = this.getRemainingYOLOExecutions();
 
     let output = `\n⚡ YOLO Mode Status\n${"═".repeat(50)}\n\n`;
@@ -790,8 +799,8 @@ Type 'confirm' to enable:`;
       yolo: "YOLO mode - auto-execute with guardrails",
     };
 
-    let output = `Autonomy Level: ${this.config.level.toUpperCase()}\n`;
-    output += `  ${levelDescriptions[this.config.level]}\n\n`;
+    let output = `Autonomy Level: ${this.getLevel().toUpperCase()}\n`;
+    output += `  ${levelDescriptions[this.getLevel()]}\n\n`;
 
     output += `Dangerous Operations (always confirm):\n`;
     for (const op of this.config.dangerousOperations.slice(0, 5)) {

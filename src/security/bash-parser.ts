@@ -1,64 +1,31 @@
 /**
- * Bash Command Parser (Vibe-inspired)
- *
- * Parses bash commands to extract individual commands from complex
- * expressions (pipelines, chains, subshells, command substitutions).
- *
- * Uses tree-sitter-bash if available, otherwise falls back to a
- * robust regex/state-machine parser that handles common patterns.
- *
- * This is critical for security: `rm -rf / && echo safe` should
- * detect the `rm -rf /` component, not just see "echo safe".
+ * Accepted shell grammar. Anything else marks the whole input uncertain.
+ * POSIX list = simple ((';' | LF | '&' | '&&' | '||' | '|') simple)*
+ * simple  = [NAME=value ...] literal-program word* with optional redirects
+ * redirect = [digits] ('<' | '>' | '>>' | '>&' | '<&') word
+ * word    = adjacent literal fragments, single/double quotes and escapes
+ * Bare letters, digits, _ . / : + , @ % = # - ^, internal ~ and cd ~/path.
+ * POSIX # starts a comment at a word boundary. Backslash joins LF or quotes,
+ * inside double quotes only dollar, backtick, quote, backslash or LF.
+ * Data may contain $name, ${name}, $digit and recursively checked $(list).
+ * No expansion in program names, launcher options or executable text.
+ * env -i/--ignore-environment, -u/--unset NAME, -C/--chdir DIR.
+ * sudo -n/-E/-H, -u/--user USER, -g/--group GROUP. exec/nohup: no flags.
+ * command/time -p. command -v/-V queries names. -- ends launcher options.
+ * sh/bash/dash/ash/ksh/mksh/zsh: -[lixeu]*c text [parameters] or script file.
+ * script: -[qefa]*c text or --command[=]text [log]. Flags may be separate.
+ * Windows: literalWindowsList checks the full source against the parsed argv.
+ * Unsupported segments are still scanned for recognized refusals.
+ * Limits: 32 nested substitutions, 10 wrapper levels, 128 wrappers in total.
  */
-
-import { logger } from '../utils/logger.js';
+import { POWERSHELL_ARGS_PREFIX } from '../utils/shell-startup.js';
+import { knownCommand, launchers, movesDirectory, systemProgram } from './command-forms.js';
+import { joinCommandLines, literalWindowsList, programName } from './normalized-command-paths.js';
 import { isDangerousCommand } from './dangerous-patterns.js';
 import {
   parsePowerShellCommand,
   type PowerShellParserOptions,
 } from './powershell-parser.js';
-
-// Cache tree-sitter modules loaded via async import on first parse.
-// parseBashCommand is sync, so we pre-load and cache these optional deps.
-let _treeSitterParser: unknown = null;
-let _treeSitterBash: unknown = null;
-let _treeSitterLoaded = false;
-let _treeSitterPreload: Promise<void> | null = null;
-let _treeSitterWarned = false;
-
-/**
- * Start loading the OPTIONAL tree-sitter grammars, at most once.
- *
- * Deliberately NOT started while this module is being evaluated: merely
- * importing the security layer must never pull a native `.node` addon into a
- * process that parses no shell command (`buddy dev plan` parses none). Such an
- * import is a floating promise detached from the running command, and on
- * Windows a delay-loaded DLL that cannot be resolved raises an SEH exception
- * (`0xC06D007F`) no `try/catch` can intercept: the whole process dies, and the
- * exit code replaces that of a command which had otherwise succeeded.
- */
-export function preloadBashGrammars(): void {
-  if (_treeSitterPreload) return;
-  _treeSitterPreload = (async () => {
-    try {
-      const parserMod = await import('tree-sitter');
-      const bashMod = await import('tree-sitter-bash');
-      _treeSitterParser = parserMod.default ?? parserMod;
-      _treeSitterBash = bashMod.default ?? bashMod;
-      _treeSitterLoaded = true;
-    } catch (error) {
-      // tree-sitter not installed or unloadable — the fallback parser is used.
-      _treeSitterLoaded = false;
-      if (!_treeSitterWarned) {
-        _treeSitterWarned = true;
-        logger.warn(
-          'tree-sitter unavailable; bash parsing falls back to the state-machine parser',
-          { error: error instanceof Error ? error.message : String(error) },
-        );
-      }
-    }
-  })();
-}
 
 export interface ParsedCommand {
   /** The base command name (e.g., 'rm', 'git', 'npm') */
@@ -71,16 +38,33 @@ export interface ParsedCommand {
   connector: string | null;
   /** Whether this is inside a subshell or command substitution */
   isSubshell: boolean;
+  redirects?: string[];
+  assignments?: string[];
+  scope?: ShellScope;
+  directories?: string[];
+  launcher?: boolean;
+  operands?: string[];
+  verbIndex?: number;
+  pathOptions?: Map<number, [string, string]>;
+  wrapper?: boolean;
 }
+
+export interface ShellScope { parent?: ShellScope; directories?: string[] }
 
 export interface ParseResult {
   commands: ParsedCommand[];
-  /** Whether tree-sitter was used (false = fallback parser) */
+  /** Compatibility field, always false */
   usedTreeSitter: boolean;
   /** Any parsing warnings */
   warnings: string[];
   /** Whether the selected shell parser found output/input redirection. */
   hasRedirection?: boolean;
+  clearsEnvironment?: boolean;
+  writes?: boolean;
+  complex?: boolean;
+  unsafeForAllow?: boolean;
+  /** The text gives its programs another home directory. */
+  movesHome?: boolean;
 }
 
 export type ShellKind = 'posix' | 'powershell' | 'cmd' | 'unknown';
@@ -91,433 +75,336 @@ export interface ShellParseOptions {
   powershell?: PowerShellParserOptions;
 }
 
-interface ShellWrapper {
-  command: string;
-  executable: string;
-  shell: ShellKind;
-}
-
-function stripMatchingOuterQuotes(value: string): string {
-  const trimmed = value.trim();
-  if (trimmed.length < 2) return trimmed;
-  const first = trimmed[0];
-  const last = trimmed.at(-1);
-  if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
-    return trimmed.slice(1, -1);
-  }
-  return trimmed;
-}
-
-function shellKind(executable: string | undefined): ShellKind {
+export function shellKind(executable: string | undefined): ShellKind {
   if (!executable) return 'unknown';
-  const unquoted = executable.trim().replace(/^(['"])(.*)\1$/, '$2');
-  const parts = unquoted.split(/[\\/]/).filter(Boolean);
-  const base = (parts.at(-1) ?? unquoted).replace(/\.exe$/i, '').toLowerCase();
-
+  const base = programName(executable);
   if (base === 'powershell' || base === 'pwsh') return 'powershell';
   if (base === 'cmd') return 'cmd';
-  if (base === 'bash' || base === 'sh' || base === 'zsh') return 'posix';
+  if (/^(?:bash|sh|zsh|dash|ash|ksh|mksh)$/.test(base)) return 'posix';
   return 'unknown';
 }
 
-function unwrapShellOnce(input: string): ShellWrapper | null {
-  const match = input.trim().match(/^(?:"([^"]+)"|'([^']+)'|(\S+))(?:\s+([\s\S]+))$/);
-  if (!match) return null;
-
-  const executable = match[1] ?? match[2] ?? match[3];
-  const rest = match[4];
-  if (executable === undefined || rest === undefined) return null;
-
-  const kind = shellKind(executable);
-  let payload: string | undefined;
-
-  if (kind === 'posix') {
-    payload = rest.match(/^-[a-z]*c\s+([\s\S]+)$/i)?.[1];
-  } else if (kind === 'cmd') {
-    payload = rest.match(/^(?:(?:\/[dqs])\s+)*\/c\s+([\s\S]+)$/i)?.[1];
-  } else if (kind === 'powershell') {
-    const commandFlag = /(?:^|\s)-(?:command|c)(?=\s|$)\s*/i.exec(rest);
-    if (commandFlag) {
-      payload = rest.slice(commandFlag.index + commandFlag[0].length);
+type Segment = ParsedCommand & { dynamic?: Set<number>; split?: Set<number> };
+const assignment = /^[A-Za-z_]\w*\+?=/;
+function noteAssignment(word: string, result: ParseResult) {
+  if (/^(?:CODEBUDDY_)?HOME(?:\+?=|$)/.test(word)) result.movesHome = true;
+  if (/^CDPATH\+?=/.test(word)) result.warnings.push('Unknown directory');
+}
+function scan(input: string, shell: 'cmd' | 'posix' | 'simple', result: ParseResult, root: ShellScope = {}): Segment[] {
+  const cmd = shell === 'cmd', simple = shell === 'simple';
+  const uncertain = () => { if (!result.warnings.length) result.warnings.push('Unsupported shell syntax'); };
+  let i = 0;
+  function list(end: string, depth: number, scope: ShellScope): Segment[] {
+    if (depth > 32) throw new Error('Shell nesting limit exceeded');
+    const commands: Segment[] = [];
+    let redirects: string[] = [], assignments: string[] = [];
+    let inner: Segment[] = [], argv: string[] = [], dynamic = new Set<number>(), split = new Set<number>();
+    let pending = false, start = i, from = i, word = '', quote = '', target = false, expanded = false;
+    function finishWord() {
+      if (from >= i) return;
+      const raw = input.slice(from, i);
+      if (target) redirects.push(word);
+      else if (simple || cmd || argv.length || !assignment.test(raw)) {
+        if (expanded) {
+          dynamic.add(argv.length);
+          if (!/^\w+="[^"]*"$/.test(raw)) split.add(argv.length);
+        }
+        argv.push(word);
+      } else {
+        noteAssignment(word, result);
+        assignments.push(word.slice(word.indexOf('=') + 1));
+      }
+      target = expanded = false;
+      word = '';
     }
+    function finish(connector: string | null) {
+      finishWord();
+      const raw = input.slice(start, i).trim();
+      if (target || (!raw && (pending || (connector && input[i] !== '\n')))) uncertain();
+      pending = connector === '&&' || connector === '||' || connector === '|';
+      if (argv.length) commands.push({
+        command: argv[0]!, args: argv.slice(1), raw,
+        scope, redirects, assignments, connector, isSubshell: depth > 0, ...(dynamic.size && { dynamic, split }),
+      });
+      else if (redirects.length || assignments.length) { uncertain(); }
+      assignments = [];
+      redirects = [];
+      commands.push(...inner);
+      inner = [];
+      argv = [];
+      dynamic = new Set();
+      split = new Set();
+      target = false;
+    }
+    for (; i < input.length; i++) {
+      const ch = input.charAt(i), next = input.charAt(i + 1);
+      if (!quote && ch === end && argv[0] !== 'case') break;
+      if (ch === (cmd ? '^' : '\\') && quote !== "'" && !(cmd && quote)) {
+        if (cmd || !next) uncertain();
+        if (next === '\n') { if (from === i) from += 2; i++; continue; }
+        if (next && (cmd || (quote ? /[$`"\\]/.test(next) : !simple || /[ \t'"\\]/.test(next)))) {
+          word += next;
+          i++;
+          continue;
+        }
+      }
+      if (!simple && !cmd && quote !== "'") {
+        if (ch === '`' || (next === '(' && (ch === '$' || (!quote && /[<>]/.test(ch))))) {
+          if (ch !== '$' || input[i + 2] === '(') uncertain();
+          result.complex = result.unsafeForAllow = true;
+          const begin = i;
+          i += ch === '`' ? 1 : 2;
+          inner.push(...list(ch === '`' ? '`' : ')', depth + 1, { parent: scope }));
+          expanded = true;
+          word += input.slice(begin, i + 1);
+          continue;
+        }
+        if (ch === '$') {
+          const variable = input.slice(i).match(/^\$(?:[a-zA-Z_]\w*|\d|\{[a-zA-Z_]\w*\})/)?.[0];
+          if (variable) { expanded = true; word += variable; i += variable.length - 1; continue; }
+          uncertain();
+          if (!quote && (next === "'" || next === '"')) continue;
+        }
+      }
+      if (quote || ch === '"' || (!cmd && ch === "'")) {
+        if (!quote || quote === ch) quote = quote ? '' : ch;
+        else word += ch;
+        continue;
+      }
+      if (!simple) {
+        if (!cmd && ch === '#' && from === i) {
+          finish(null);
+          while (i < input.length && input[i] !== '\n') i++;
+          start = from = i + 1;
+          continue;
+        }
+        if (ch === '<' || ch === '>' || (ch === '&' && next === '>')) {
+          if (cmd) uncertain();
+          result.hasRedirection = true;
+          if (ch !== '<' && !/^(?:[>|]?\s*\/dev\/null|&\s*(?:\d+|-))(?=$|[\s;&|)])/.test(input.slice(i + 1))) result.writes = result.unsafeForAllow = true;
+          if (!target && (cmd ? /^\d$/ : /^\d+$/).test(input.slice(from, i))) { from = i; word = ''; }
+          finishWord();
+          if (target || ch === '&' || (ch === '<' && next === '<')) uncertain();
+          if (next === '&' || (ch === '>' && next === '>') || ch === '&') i++;
+          target = true;
+          from = i + 1;
+          continue;
+        }
+        if (ch === '(') {
+          uncertain();
+          finish(';');
+          i++;
+          commands.push(...list(')', depth + 1, { parent: scope }));
+          start = from = i + 1;
+          continue;
+        }
+        if (cmd && ch === '/' && !target && !argv.length && word) { uncertain(); finishWord(); from = i; }
+        if (cmd && (ch === ',' || (ch === '=' && !/^--[\w-]+$/.test(word)))) { uncertain(); finishWord(); from = i + 1; continue; }
+        if (/[;&|\n)]/.test(ch)) {
+          const pair = (ch === '&' || ch === '|') && next === ch;
+          if (ch === ')' || (cmd && /[;\n]/.test(ch)) || (ch === ';' && next === ';') || (ch === '|' && next === '&')) uncertain();
+          finish(pair ? ch + ch : ch === '|' ? '|' : ';');
+          if (pair) i++;
+          start = from = i + 1;
+          continue;
+        }
+        if (!cmd && (ch === '^' || (ch === '~' && ((word && !/[:=]$/.test(word)) ||
+            (from === i && (argv.length === 1 && argv[0] === 'cd' || argv[0] === 'git' && argv.at(-1) === '-C') && (!next || next === '/' || /[ \t;&|\n]/.test(next))))))) { word += ch; continue; }
+        if (!/^[\p{L}\p{N}_./:+,@%=# \t-]$/u.test(ch) && !(cmd && /['\\~]/.test(ch))) uncertain();
+      }
+      if (simple ? /\s/.test(ch) : /[ \t]/.test(ch)) { finishWord(); from = i + 1; }
+      else word += ch;
+    }
+    if (quote) { result.warnings.unshift('Unclosed quote'); expanded = true; }
+    finish(null);
+    if (end && i >= input.length) uncertain();
+    return commands;
   }
-
-  if (payload === undefined || !payload.trim()) return null;
-  return {
-    command: stripMatchingOuterQuotes(payload),
-    executable: executable.replace(/^(['"])(.*)\1$/, '$2'),
-    shell: kind,
-  };
+  return list('', 0, root);
 }
 
-function unwrapShellCommand(
-  input: string,
-  explicitShell?: string,
-): { command: string; executable?: string; shell: ShellKind } {
-  let command = input.trim();
-  let executable = explicitShell;
-  let selectedShell = shellKind(explicitShell);
-
-  for (let depth = 0; depth < 10; depth++) {
-    const wrapper = unwrapShellOnce(command);
-    if (!wrapper) break;
-    command = wrapper.command;
-    executable = wrapper.executable;
-    selectedShell = wrapper.shell;
-  }
-
-  return { command, executable, shell: selectedShell };
+export function tokenizeSimple(input: string): string[] {
+  const first = scan(input, 'simple', { commands: [], warnings: [], usedTreeSitter: false })[0];
+  return first ? [first.command, ...first.args] : [];
 }
 
-/**
- * Remove recognized shell wrappers recursively so an inner command cannot hide
- * behind bash/sh/zsh -c, cmd /c, powershell -Command or pwsh -Command.
- */
+function resolveLauncher(segment: Segment, result: ParseResult) {
+  const { args, dynamic } = segment;
+  const directories: string[] = [];
+  let command = segment.command, i = 0;
+  function unknown() { result.warnings.push('Unsupported launcher or command'); return segment; }
+  while (true) {
+    const name = programName(command);
+    if (command.startsWith('@') || command === '!' || command === '{') return unknown();
+    if (dynamic?.has(i) || !name ||
+        !/^[\p{L}\p{N}_./\\:+,@% -]+$/u.test(command) || command.trim() !== command) return unknown();
+    if (!systemProgram(command)) break;
+    const flags = launchers.get(name);
+    if (!flags) break;
+    if (name === 'sudo') result.movesHome = true;
+    if (name === 'command' && /^-[vV]$/.test(args[i] ?? '') && !dynamic?.has(i + 1)) break;
+    while (args[i]?.startsWith('-')) {
+      if (dynamic?.has(i + 1)) return unknown();
+      const flag = args[i++]!;
+      if (name === 'env' && /^(?:-|-[^-]*i[^-]*|--ignore-environment)$/.test(flag)) result.clearsEnvironment = true;
+      if (flag === '--') break;
+      if (name === 'env' && /^(?:--chdir=|-C).+/.test(flag)) {
+        directories.push(flag.replace(/^(?:--chdir=|-C)/, ''));
+        continue;
+      }
+      if (flags[1].includes(flag)) {
+        if (i >= args.length || dynamic?.has(i + 1)) return unknown();
+        if (flag === '-C' || flag === '--chdir') directories.push(args[i]!);
+        else noteAssignment(args[i]!, result);
+        i++;
+      } else if (!flags[0].includes(flag)) return unknown();
+    }
+    if (name === 'env' || name === 'sudo') {
+      while (assignment.test(args[i] ?? '')) {
+        if (segment.split?.has(i + 1)) return unknown();
+        noteAssignment(args[i++]!, result);
+      }
+    }
+    if (i >= args.length) return segment;
+    command = args[i++]!;
+  }
+  return i ? { ...segment, directories, redirects: [], assignments: [], command, args: args.slice(i),
+    dynamic: new Set(Array.from(dynamic ?? [], n => n - i).filter(n => n >= 0)) } : segment;
+}
+
+/** The next directory depends on a value that the text does not give. */
+function movesUnread(name: string, { args, pathOptions }: Segment): boolean {
+  const unread = (value: string) => /[$`]/.test(value.replace(/^(?:\$HOME|\$\{HOME\})(?=\/|$)/, ''));
+  return (/^(cd|pushd|set-location)$/.test(name) && args.some(arg => /^[-+]\d*$/.test(arg) || unread(arg))) ||
+    [...pathOptions?.values() ?? []].some(([key, value]) => movesDirectory(name, key) && unread(value));
+}
+
+function wrapperOf({ command, args, dynamic }: Segment) {
+  const script = programName(command) === 'script';
+  const shell = script ? 'posix' : shellKind(command);
+  if (shell === 'unknown') return;
+  const cmd = shell === 'cmd', ps = shell === 'powershell';
+  const options = cmd ? /^\/[dqs]$/i : ps ? /^-(?:noprofile|nologo|noninteractive|sta)$/i
+    : script ? /^-[qefa]+$/ : /^-[lixeu]+$/;
+  let i = 0;
+  while (options.test(args[i] ?? '')) i++;
+  if (shell === 'posix' && !script && !i && args[0] && !/^[-+]/.test(args[0]) && !dynamic?.has(1)) return;
+  const flag = cmd ? /^(?:\/[dqs])*\/[ck]/i : ps ? /^[-/](?:command|co|c)$/i
+    : script ? /^(?:-[qefa]*c|--command(?:=|$))/ : /^-[lixeu]*c$/;
+  const match = args[i]?.match(flag);
+  const rest = args.slice(i + 1);
+  const attached = match && args[i]!.slice(match[0].length);
+  if (attached) rest.unshift(attached);
+  if (!match || !rest.length || args[i] === '--command=' || (shell === 'posix' && /^[-+]/.test(rest[0]!)) ||
+      [...(dynamic ?? [])].some(n => cmd || ps || n <= i + 2) ||
+      (script && (rest.length > 2 || rest[1]?.startsWith('-'))) ||
+      (cmd && rest.length > 1 && (attached || rest.some(arg => /[&|<>"]/.test(arg))))) {
+    return { shell, warning: ps ? 'PowerShell parser refused uncertain wrapper' : 'Unsupported shell wrapper' };
+  }
+  const program = ps ? rest.join(' ') : cmd && rest.length > 1
+    ? rest.map(arg => /\s/.test(arg) ? '"' + arg + '"' : arg).join(' ') : rest[0]!;
+  return { shell, program, executable: programName(command) === 'pwsh' ? 'pwsh' : 'powershell' };
+}
+
 export function stripShellWrapper(input: string): string {
   if (typeof input !== 'string') return '';
-  return unwrapShellCommand(input).command;
+  let shell: ShellKind = 'posix';
+  for (let depth = 0; depth < 10 && shell !== 'powershell'; depth++) {
+    const result: ParseResult = { commands: [], warnings: [], usedTreeSitter: false };
+    let segments: Segment[];
+    try { segments = scan(input, shell, result); } catch { break; }
+    if (result.hasRedirection || result.warnings.length || segments.length !== 1 || segments[0]?.connector) break;
+    const wrapper = wrapperOf(resolveLauncher(segments[0]!, result));
+    if (result.warnings.length || wrapper?.program === undefined) break;
+    input = wrapper.program;
+    shell = wrapper.shell;
+  }
+  return input;
 }
 
-// ============================================================================
-// State-machine fallback parser
-// ============================================================================
-
-type QuoteState = 'none' | 'single' | 'double' | 'backtick';
-
-/**
- * Parse bash commands using a state-machine approach.
- * Handles quotes, escapes, pipelines, chains, subshells.
- */
-function fallbackParse(input: string, depth: number = 0): ParseResult {
-  if (depth > 10) { return { commands: [{ command: input, args: [], raw: input, connector: null, isSubshell: false }], usedTreeSitter: false, warnings: ['Parse depth limit exceeded'] }; }
-  const commands: ParsedCommand[] = [];
-  const warnings: string[] = [];
-
-  // First, handle `bash -c "..."` and `sh -c "..."` wrapper
-  const bashCMatch = input.match(/^(bash|sh|zsh)\s+(-[a-z]*c)\s+(['"])([\s\S]*?)\3\s*$/);
-  if (bashCMatch) {
-    const shellName = bashCMatch[1];
-    const shellFlag = bashCMatch[2];
-    const innerCmd = bashCMatch[4];
-    // Groups 1, 2 and 4 are mandatory in the regex, so they are present
-    // whenever the overall match succeeds; guard anyway to satisfy the type
-    // checker and skip the wrapper handling if anything is unexpectedly absent.
-    if (shellName !== undefined && shellFlag !== undefined && innerCmd !== undefined) {
-      const innerResult = fallbackParse(innerCmd, depth + 1);
-      // Also add the outer shell command
-      return {
-        commands: [
-          { command: shellName, args: [shellFlag, innerCmd], raw: input, connector: null, isSubshell: false },
-          ...innerResult.commands.map(c => ({ ...c, isSubshell: true })),
-        ],
-        usedTreeSitter: false,
-        warnings: innerResult.warnings,
-      };
-    }
-  }
-
-  // Tokenize: split on unquoted separators (&&, ||, |, ;)
-  const segments: { text: string; connector: string | null }[] = [];
-  let current = '';
-  let quoteState: QuoteState = 'none';
-  let escaped = false;
-  let parenDepth = 0;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    const next = input[i + 1];
-
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-
-    if (ch === '\\') {
-      escaped = true;
-      current += ch;
-      continue;
-    }
-
-    // Quote handling
-    if (quoteState === 'none') {
-      if (ch === "'") { quoteState = 'single'; current += ch; continue; }
-      if (ch === '"') { quoteState = 'double'; current += ch; continue; }
-      if (ch === '`') { quoteState = 'backtick'; current += ch; continue; }
-    } else if (quoteState === 'single' && ch === "'") {
-      quoteState = 'none'; current += ch; continue;
-    } else if (quoteState === 'double' && ch === '"') {
-      quoteState = 'none'; current += ch; continue;
-    } else if (quoteState === 'backtick' && ch === '`') {
-      quoteState = 'none'; current += ch; continue;
-    }
-
-    if (quoteState !== 'none') {
-      current += ch;
-      continue;
-    }
-
-    // Subshell/group tracking
-    if (ch === '(' || ch === '{') { parenDepth++; current += ch; continue; }
-    if (ch === ')' || ch === '}') { parenDepth--; current += ch; continue; }
-
-    if (parenDepth > 0) {
-      current += ch;
-      continue;
-    }
-
-    // Separators (only at top level, outside quotes)
-    if (ch === '&' && next === '&') {
-      segments.push({ text: current.trim(), connector: '&&' });
-      current = '';
-      i++; // skip next &
-      continue;
-    }
-    if (ch === '|' && next === '|') {
-      segments.push({ text: current.trim(), connector: '||' });
-      current = '';
-      i++; // skip next |
-      continue;
-    }
-    if (ch === '|') {
-      segments.push({ text: current.trim(), connector: '|' });
-      current = '';
-      continue;
-    }
-    if (ch === ';') {
-      segments.push({ text: current.trim(), connector: ';' });
-      current = '';
-      continue;
-    }
-
-    current += ch;
-  }
-
-  if (current.trim()) {
-    segments.push({ text: current.trim(), connector: null });
-  }
-
-  // Parse each segment into a command
-  for (const seg of segments) {
-    if (!seg.text) continue;
-
-    // Handle command substitution $(...) recursively
-    // Extract all $(...) command substitutions (non-greedy to handle multiple)
-    const subCmdRegex = /\$\((.+?)\)/g;
-    let subCmdMatch;
-    while ((subCmdMatch = subCmdRegex.exec(seg.text)) !== null) {
-      const innerCmd = subCmdMatch[1];
-      if (innerCmd === undefined) continue;
-      const innerResult = fallbackParse(innerCmd, depth + 1);
-      commands.push(...innerResult.commands.map(c => ({ ...c, isSubshell: true })));
-    }
-
-    // Handle subshell (...)
-    const subshellMatch = seg.text.match(/^\((.+)\)$/);
-    if (subshellMatch && subshellMatch[1] !== undefined) {
-      const innerResult = fallbackParse(subshellMatch[1], depth + 1);
-      commands.push(...innerResult.commands.map(c => ({ ...c, isSubshell: true })));
-      continue;
-    }
-
-    // Strip env var assignments at the start: VAR=value cmd args
-    let cmdText = seg.text;
-    while (/^\w+=\S*\s/.test(cmdText)) {
-      cmdText = cmdText.replace(/^\w+=\S*\s+/, '');
-    }
-
-    // Strip redirections from the end for command detection
-    const cleanText = cmdText
-      .replace(/\s*[0-9]*>[>&]*\s*\S+/g, '')
-      .replace(/\s*<\s*\S+/g, '')
-      .trim();
-
-    if (!cleanText) continue;
-
-    // Split into command and args
-    const parts = tokenizeSimple(cleanText);
-    const [commandName, ...commandArgs] = parts;
-    if (commandName === undefined) continue;
-
-    commands.push({
-      command: commandName,
-      args: commandArgs,
-      raw: seg.text,
-      connector: seg.connector,
-      isSubshell: false,
-    });
-  }
-
-  if (quoteState !== 'none') {
-    warnings.push(`Unclosed ${quoteState} quote`);
-  }
-
-  return { commands, usedTreeSitter: false, warnings };
-}
-
-/**
- * Simple tokenizer that respects quotes.
- */
-function tokenizeSimple(input: string): string[] {
-  const tokens: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-
-    if (ch === ' ' && !inSingle && !inDouble) {
-      if (current) {
-        tokens.push(current);
-        current = '';
-      }
-      continue;
-    }
-
-    current += ch;
-  }
-
-  if (current) tokens.push(current);
-  return tokens;
-}
-
-// ============================================================================
-// Public API
-// ============================================================================
-
-/**
- * Parse a bash command string into individual commands.
- * Uses tree-sitter if available, falls back to state-machine parser.
- */
 export function parseBashCommand(input: string): ParseResult {
-  if (!input || !input.trim()) {
-    return { commands: [], usedTreeSitter: false, warnings: [] };
+  return parseList(input, 'posix', undefined, false);
+}
+
+function parseList(input: string, shell: ShellKind, powershell?: PowerShellParserOptions,
+  unwrap = true, depth = 0, budget = { left: 128 }, scope: ShellScope = {}): ParseResult {
+  const result: ParseResult = { commands: [], warnings: [], usedTreeSitter: false };
+  if (shell === 'posix') result.writes = false;
+  if (shell === 'unknown') return { ...result, warnings: ['Unsupported shell'] };
+  if (shell === 'posix') input = joinCommandLines(input, 'sh');
+  if (input.includes('\\\n') || /(?:^|[\s;&|])--%(?:\s|$)/.test(input)) result.warnings.push('Ambiguous shell text');
+  let segments: Segment[];
+  try {
+    if (shell === 'powershell') {
+      const parsed = parsePowerShellCommand(input, powershell);
+      result.warnings.push(...parsed.warnings);
+      result.commands = parsed.commands;
+      result.hasRedirection = parsed.hasRedirection;
+      if (parsed.hasRedirection) result.writes = result.unsafeForAllow = true;
+      segments = result.commands.map(c => ({ ...c, scope }));
+      result.commands = [];
+    } else segments = scan(input, shell, result, scope);
+  } catch {
+    return { ...result, commands: [], warnings: ['Shell parser failed'] };
   }
-
-  // Try tree-sitter first (optional dependency, loaded from the first parse on)
-  preloadBashGrammars();
-  if (_treeSitterLoaded && _treeSitterParser && _treeSitterBash) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const Parser = _treeSitterParser as any;
-      const Bash = _treeSitterBash;
-
-      const parser = new Parser();
-      parser.setLanguage(Bash);
-      const tree = parser.parse(input);
-
-      const commands = extractCommandsFromTree(tree.rootNode, input);
-      logger.debug('Parsed bash with tree-sitter', { commandCount: commands.length });
-
-      return { commands, usedTreeSitter: true, warnings: [] };
-    } catch {
-      // tree-sitter parse failed — use fallback
+  if (/[\r\n]/.test(input)) result.complex = true;
+  if (segments.at(-1)?.connector || result.complex) result.unsafeForAllow = true;
+  const single = unwrap && shell !== 'powershell' && segments.length === 1 && !segments[0]?.connector && !segments[0]?.isSubshell;
+  if (shell === 'cmd' && !literalWindowsList(input, true, segments)) result.warnings.push('Unsupported Windows syntax');
+  for (const segment of segments) {
+    const resolved = resolveLauncher(segment, result);
+    if (resolved !== segment) result.commands.push({ ...segment, launcher: true });
+    if (!systemProgram(resolved.command)) result.warnings.push('Unsupported program path');
+    const name = programName(resolved.command);
+    const wrapper = wrapperOf(resolved);
+    if (!wrapper) {
+      resolved.operands = [];
+      resolved.pathOptions = new Map();
+      if (!knownCommand(name, resolved.args, resolved.operands, resolved.pathOptions, resolved)) result.warnings.push('Unknown command form');
+      if (movesUnread(name, resolved)) result.warnings.push('Unknown directory');
     }
-  }
-
-  return fallbackParse(input);
-}
-
-/**
- * Parse with the grammar of the resolved or wrapped shell. PowerShell never
- * falls back to the POSIX parser: if its native parser is unavailable or
- * uncertain, the returned warnings require the caller to refuse execution.
- */
-export function parseShellCommand(
-  input: string,
-  options: ShellParseOptions = {},
-): ParseResult {
-  const resolved = unwrapShellCommand(input, options.shell);
-  if (resolved.shell === 'powershell') {
-    return parsePowerShellCommand(resolved.command, {
-      ...options.powershell,
-      executable: options.powershell?.executable ?? resolved.executable,
-    });
-  }
-
-  return parseBashCommand(resolved.command);
-}
-
-/**
- * Extract commands from a tree-sitter AST node.
- */
-function extractCommandsFromTree(
-  node: { type: string; text: string; children: unknown[]; childCount: number; child(i: number): { type: string; text: string; children: unknown[]; childCount: number; child(i: number): unknown } },
-  _source: string,
-  isSubshell = false,
-): ParsedCommand[] {
-  const commands: ParsedCommand[] = [];
-
-  function walk(n: typeof node, subshell: boolean): void {
-    switch (n.type) {
-      case 'command': {
-        const parts: string[] = [];
-        for (let i = 0; i < n.childCount; i++) {
-          const child = n.child(i) as typeof node;
-          if (child.type === 'command_name' || child.type === 'word' || child.type === 'string') {
-            parts.push(child.text);
-          }
-        }
-        const [commandName, ...commandArgs] = parts;
-        if (commandName !== undefined) {
-          commands.push({
-            command: commandName,
-            args: commandArgs,
-            raw: n.text,
-            connector: null,
-            isSubshell: subshell,
-          });
-        }
-        break;
-      }
-      case 'pipeline':
-      case 'list':
-      case 'compound_statement':
-        for (let i = 0; i < n.childCount; i++) {
-          walk(n.child(i) as typeof node, subshell);
-        }
-        break;
-      case 'subshell':
-      case 'command_substitution':
-        for (let i = 0; i < n.childCount; i++) {
-          walk(n.child(i) as typeof node, true);
-        }
-        break;
-      default:
-        for (let i = 0; i < n.childCount; i++) {
-          walk(n.child(i) as typeof node, subshell);
-        }
+    if (!single || !wrapper) result.commands.push(wrapper ? { ...resolved, wrapper: true } : resolved);
+    if (!wrapper) continue;
+    if (wrapper.warning !== undefined) { result.warnings.push(wrapper.warning); continue; }
+    if (depth >= 10 || --budget.left < 0) {
+      result.warnings.push('Shell wrapper limit exceeded');
+      continue;
     }
+    const native = wrapper.shell === 'powershell' && !powershell?.executable
+      ? { ...powershell, executable: wrapper.executable } : powershell;
+    const program = wrapper.program;
+    if (wrapper.shell === 'powershell' &&
+        !POWERSHELL_ARGS_PREFIX.every((flag, i) => flag.toLowerCase() === resolved.args[i]?.toLowerCase())) {
+      result.warnings.push('PowerShell startup options differ');
+    }
+    if (wrapper.shell !== 'posix' &&
+        (/["']/.test(segment.raw) || /["']/.test(program) || /^[a-z]:(?![/\\])/i.test(resolved.command))) {
+      result.warnings.push('Ambiguous Windows shell text');
+    }
+    const child = parseList(program, wrapper.shell, native, single, depth + 1, budget, { parent: segment.scope, directories: resolved.directories });
+    if (child.writes) result.writes = true;
+    if (child.movesHome) result.movesHome = true;
+    if (child.unsafeForAllow) result.unsafeForAllow = true;
+    if (child.complex) result.complex = true;
+    if (child.clearsEnvironment) result.clearsEnvironment = true;
+    if (child.hasRedirection) result.hasRedirection = true;
+    result.warnings.push(...child.warnings);
+    for (const c of child.commands) result.commands.push(single ? c : { ...c, isSubshell: true });
   }
-
-  walk(node, isSubshell);
-  return commands;
+  return result;
 }
 
-/**
- * Extract just the command names from a bash string (convenience).
- */
-export function extractCommandNames(input: string): string[] {
-  const result = parseBashCommand(input);
-  return result.commands.map(c => c.command);
-}
-
-/**
- * Check if a bash command string contains any of the given commands.
- */
-export function containsCommand(input: string, commands: string[]): boolean {
-  const names = extractCommandNames(input);
-  return names.some(name => commands.includes(name));
+/** The selected grammar owns the whole input. Callers must refuse warnings. */
+export function parseShellCommand(input: string, options: ShellParseOptions = {}, unwrap = true): ParseResult {
+  const shell = shellKind(options.shell ?? (process.platform === 'win32' ? 'cmd' : 'sh'));
+  const powershell = shell === 'powershell'
+    ? { executable: options.shell, ...options.powershell } : options.powershell;
+  const result = parseList(input, shell, powershell, unwrap);
+  if (result.movesHome && result.commands.some(({ command, args, redirects = [], assignments = [] }) =>
+    (command === 'cd' && !args.length) || [command, ...args, ...redirects, ...assignments].some(word => /~|\$\{?(?:CODEBUDDY_)?HOME\b/.test(word)))) {
+    result.warnings.push('Unknown home directory');
+  }
+  return result;
 }
 
 /**
@@ -529,5 +416,5 @@ export function containsDangerousCommand(input: string): { dangerous: boolean; c
     .map(c => c.command)
     .filter(name => isDangerousCommand(name));
 
-  return { dangerous: found.length > 0, commands: [...new Set(found)] };
+  return { dangerous: result.warnings.length > 0 || found.length > 0, commands: [...new Set(found)] };
 }

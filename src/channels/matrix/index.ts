@@ -173,8 +173,13 @@ function timelineEvent(event: IncomingMatrixEvent): MatrixRoomEvent | undefined 
 function eventAgeMs(event: IncomingMatrixEvent): number | undefined {
   let age: number | undefined;
   if ('getType' in event) {
-    if (event.getAge?.() === undefined) return undefined;
-    age = event.getLocalAge?.() ?? event.getAge?.();
+    const arrivalAge = event.getAge?.();
+    if (arrivalAge === undefined) return undefined;
+    // The SDK measures the time held with Date.now(): a tick between two calls
+    // reads as a full millisecond even when microseconds elapsed. Leave that
+    // tick out, or a message that just arrived would look older than the bot.
+    const held = (event.getLocalAge?.() ?? arrivalAge) - arrivalAge;
+    age = arrivalAge + Math.max(0, held - 1);
   } else {
     age = event.unsigned?.age;
   }

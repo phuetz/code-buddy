@@ -62,7 +62,7 @@ declare module 'adm-zip' {
     extractEntryTo(entryName: string, targetPath: string, maintainEntryPath?: boolean, overwrite?: boolean): boolean;
     addFile(entryName: string, content: Buffer, comment?: string, attr?: number): void;
     addLocalFile(localPath: string, zipPath?: string, zipName?: string): void;
-    addLocalFolder(localPath: string, zipPath?: string): void;
+    addLocalFolder(localPath: string, zipPath?: string, filter?: (entryPath: string) => boolean): void;
     writeZip(targetFileName?: string): void;
     toBuffer(): Buffer;
   }

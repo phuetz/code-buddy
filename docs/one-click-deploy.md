@@ -15,6 +15,8 @@ This is distinct from `buddy server` production hosting ([deployment.md](deploym
 
 Default mode is simulation: `dryRun` is `true` unless `--apply` is explicitly passed. If both `--apply` and `--dry-run` are passed, **simulation wins** (`dryRun` remains active).
 
+Live deployments are refused while imported skills are present or their inventory cannot be read. This applies to static sites and to `skipBuild` too. Code Buddy checks again before upload because the project can supply the CLI that receives the token. Simulation remains available.
+
 ## Configuration (`.codebuddy/deploy.json`)
 
 ```json

@@ -1,3 +1,4 @@
+import { maskKeyLines } from '../tools/tool-preview.js';
 /**
  * Docs Context Provider
  *
@@ -79,7 +80,7 @@ class DocsContextProvider {
       try {
         const filePath = path.join(docsDir, file);
         if (!projectInstructionFileAllowed(filePath, projectRoot)) continue;
-        const content = fs.readFileSync(filePath, 'utf-8');
+        const content = maskKeyLines(fs.readFileSync(filePath, 'utf-8').split('\n')).join('\n');
         const slug = file.replace(/\.md$/, '');
 
         // Extract title from first H1
@@ -140,7 +141,7 @@ class DocsContextProvider {
       try {
         const filePath = path.join(docsDir, file);
         if (!projectInstructionFileAllowed(filePath, cwd)) continue;
-        const content = fs.readFileSync(filePath, 'utf-8');
+        const content = maskKeyLines(fs.readFileSync(filePath, 'utf-8').split('\n')).join('\n');
         const slug = file.replace(/\.md$/, '');
         const titleMatch = content.match(/^# (.+)$/m);
         const title = titleMatch?.[1]?.trim() ?? slug;

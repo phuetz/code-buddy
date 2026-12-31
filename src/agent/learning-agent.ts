@@ -21,7 +21,8 @@ import { getLessonCandidateQueue } from './lesson-candidate-queue.js';
 import { getLessonsTracker, type LessonCategory } from './lessons-tracker.js';
 import { parseSkillFile, validateSkill } from '../skills/parser.js';
 import { logger } from '../utils/logger.js';
-import { writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { readJsonAtomicSync, writeFileAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
+import { preserveDamagedFile } from '../utils/preserve-damaged-file.js';
 
 export const LEARNING_RETROSPECTIVE_SCHEMA_VERSION = 1;
 export const LEARNING_PATTERN_LIBRARY_SCHEMA_VERSION = 1;
@@ -172,6 +173,7 @@ export interface LearningPatternRecord {
   firstSeenAt: string;
   lastSeenAt: string;
   lastSeenRunId: string;
+  observedRunIds?: string[];
   observationCount: number;
   status: PatternStatus;
   successCount: number;
@@ -193,6 +195,7 @@ export interface LearningSkillUsageRecord {
   lastDurationMs?: number;
   lastError?: string;
   lastRunId?: string;
+  observedRunIds?: string[];
   lastUsedAt: string;
   mutationCount: number;
   mutationHistory: LearningSkillMutationEvent[];
@@ -338,7 +341,16 @@ export async function runLearningRetrospective(
   runId: string,
   options: RunLearningRetrospectiveOptions = {},
 ): Promise<LearningAgentRunResult> {
-  const workDir = path.resolve(options.workDir ?? process.cwd());
+  const finalize = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true';
+  const metadata = finalize ? store.getRun(runId)?.summary.metadata : undefined;
+  const workDir = path.resolve(metadata?.cwd ?? options.workDir ?? process.cwd());
+  if (finalize) {
+    const { canUseProjectLearning } = await import('../utils/headless-project-state.js');
+    if (metadata?.userId || ['http', 'server', 'ws'].includes(metadata?.channel ?? '') ||
+        !await canUseProjectLearning(workDir)) {
+      return { skipped: true, skippedReason: 'Project learning unavailable', lessonCandidateCount: 0, skillCandidateCount: 0, skillUsageCount: 0 };
+    }
+  }
   const retrospective = buildLearningRetrospective(runId, { store, workDir });
   if (!retrospective) {
     return { skipped: true, skippedReason: `Run not found: ${runId}`, lessonCandidateCount: 0, skillCandidateCount: 0, skillUsageCount: 0 };
@@ -350,6 +362,10 @@ export async function runLearningRetrospective(
 
   if (!options.force && !retrospective.complexity.isComplex) {
     return { skipped: true, skippedReason: 'Run below retrospective complexity threshold', lessonCandidateCount: 0, skillCandidateCount: 0, skillUsageCount: 0 };
+  }
+
+  if (finalize && (retrospective.run.status === 'cancelled' || retrospective.run.status === 'running')) {
+    return { skipped: true, skippedReason: 'No final task outcome', lessonCandidateCount: 0, skillCandidateCount: 0, skillUsageCount: 0 };
   }
 
   const saveArtifacts = options.saveArtifacts !== false;
@@ -482,6 +498,9 @@ export function recordLearningSkillUsage(
   const filePath = path.join(root, LEARNING_DIR, 'skill-usage.json');
   const file = readSkillUsageFile(filePath);
   const existing = file.skills.find((item) => item.skillName === safeName);
+  const trackRun = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true' && !record.mutation ? record.runId : undefined;
+  const observed = trackRun ? existing?.observedRunIds ?? existing?.scoreHistory.flatMap(event => event.runId ?? []) ?? [] : [];
+  if (trackRun && existing && observed.includes(trackRun)) return existing;
   const now = normalizeTimestamp(record.usedAt);
   const invocationCount = (existing?.invocationCount ?? 0) + 1;
   const previousAverage = existing?.averageDurationMs ?? 0;
@@ -536,6 +555,7 @@ export function recordLearningSkillUsage(
     lastDurationMs: record.durationMs,
     lastError: record.success ? undefined : record.error,
     lastRunId: record.runId,
+    ...(trackRun ? { observedRunIds: [...observed, trackRun] } : {}),
     lastUsedAt: now,
     mutationCount: (existing?.mutationCount ?? existing?.mutationHistory?.length ?? 0) + (mutationEvent ? 1 : 0),
     mutationHistory,
@@ -750,11 +770,12 @@ function buildEffectivePatterns(exported: RunTrajectoryExport, sequence: string[
     });
   }
 
-  if (sequence.includes('search') && sequence.includes('view_file')) {
+  const search = sequence.indexOf('search');
+  if (search >= 0 && sequence.includes('view_file', search + 1)) {
     patterns.push({
       confidence: 'high',
       detail: 'Repo investigation used search before targeted file reads',
-      evidence: 'search and view_file both appeared in the trajectory',
+      evidence: 'search preceded a view_file call',
       toolSequence: ['search', 'view_file'],
     });
   }
@@ -881,6 +902,11 @@ function updateLearningPatternLibrary(
     const key = patternKey(candidate.toolSequence);
     const existing = library.patterns.find((pattern) => pattern.key === key);
     if (existing) {
+      if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') {
+        const observed = existing.observedRunIds ?? [existing.lastSeenRunId];
+        if (observed.includes(retrospective.run.runId)) continue;
+        existing.observedRunIds = [...observed, retrospective.run.runId];
+      }
       existing.observationCount += 1;
       existing.lastSeenAt = now;
       existing.lastSeenRunId = retrospective.run.runId;
@@ -899,6 +925,7 @@ function updateLearningPatternLibrary(
         lastSeenAt: now,
         lastSeenRunId: retrospective.run.runId,
         observationCount: 1,
+        ...(process.env.CODEBUDDY_LEARNING_FINALIZE === 'true' ? { observedRunIds: [retrospective.run.runId] } : {}),
         status: 'observed',
         successCount: retrospective.run.status === 'completed' ? 1 : 0,
         toolSequence: candidate.toolSequence,
@@ -1165,37 +1192,57 @@ function classifyPatternStatus(record: LearningPatternRecord): PatternStatus {
   return 'observed';
 }
 
+function validLearningCounts(record: unknown, counter: 'observationCount' | 'invocationCount'): boolean {
+  if (!record || typeof record !== 'object') return false;
+  const row = record as Record<string, unknown>;
+  return [row[counter], row.successCount, row.failureCount].every(count =>
+    typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) &&
+    (row.observedRunIds === undefined ||
+      (Array.isArray(row.observedRunIds) && row.observedRunIds.every(id => typeof id === 'string')));
+}
+
 function readPatternLibrary(filePath: string): LearningPatternLibrary {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as LearningPatternLibrary;
-    if (parsed.schemaVersion === LEARNING_PATTERN_LIBRARY_SCHEMA_VERSION && Array.isArray(parsed.patterns)) {
-      return parsed;
-    }
-  } catch {
-    // Fall through to a fresh file.
-  }
-  return {
+  return readJsonAtomicSync(filePath, {
     schemaVersion: LEARNING_PATTERN_LIBRARY_SCHEMA_VERSION,
     updatedAt: new Date(0).toISOString(),
     patterns: [],
-  };
+  }, {
+    mode: 0o600,
+    isValid: (value): value is LearningPatternLibrary => Boolean(
+      value && typeof value === 'object' &&
+      'schemaVersion' in value && value.schemaVersion === LEARNING_PATTERN_LIBRARY_SCHEMA_VERSION &&
+      'patterns' in value && Array.isArray(value.patterns) &&
+      value.patterns.every(item => validLearningCounts(item, 'observationCount') && typeof item.key === 'string'),
+    ),
+    onCorrupt: contents => {
+      if (!preserveDamagedFile(filePath, contents)) {
+        throw new Error('Unable to preserve unreadable learning pattern library');
+      }
+    },
+  });
 }
 
 function readSkillUsageFile(filePath: string): LearningSkillUsageFile {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as LearningSkillUsageFile;
-    if (parsed.schemaVersion === LEARNING_SKILL_USAGE_SCHEMA_VERSION && Array.isArray(parsed.skills)) {
-      parsed.skills = parsed.skills.map(normalizeLearningSkillUsageRecord);
-      return parsed;
-    }
-  } catch {
-    // Fall through to a fresh file.
-  }
-  return {
+  const parsed = readJsonAtomicSync(filePath, {
     schemaVersion: LEARNING_SKILL_USAGE_SCHEMA_VERSION,
     updatedAt: new Date(0).toISOString(),
     skills: [],
-  };
+  }, {
+    mode: 0o600,
+    isValid: (value): value is LearningSkillUsageFile => Boolean(
+      value && typeof value === 'object' &&
+      'schemaVersion' in value && value.schemaVersion === LEARNING_SKILL_USAGE_SCHEMA_VERSION &&
+      'skills' in value && Array.isArray(value.skills) &&
+      value.skills.every(item => validLearningCounts(item, 'invocationCount') && typeof item.skillName === 'string'),
+    ),
+    onCorrupt: contents => {
+      if (!preserveDamagedFile(filePath, contents)) {
+        throw new Error('Unable to preserve unreadable learning skill usage');
+      }
+    },
+  });
+  parsed.skills = parsed.skills.map(normalizeLearningSkillUsageRecord);
+  return parsed;
 }
 
 function normalizeLearningSkillUsageRecord(record: LearningSkillUsageRecord): LearningSkillUsageRecord {

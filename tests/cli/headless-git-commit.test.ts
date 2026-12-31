@@ -22,22 +22,24 @@ it('commits through native git after two file writes and a refused shell commit,
   const home = join(root, 'home');
   const trace = join(root, 'provider.jsonl');
   for (const dir of [main, ext, home]) mkdirSync(dir);
-  const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, encoding: 'utf8' })).stdout.trim();
+  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CODEBUDDY_PROVIDER: 'grok', NODE_ENV: 'production',
+    CODEBUDDY_HOME: join(home, '.codebuddy'),
+    CODEBUDDY_DISABLE_MCP: 'true', CODEBUDDY_CKG_ENGINE: 'ts', LOG_LEVEL: 'error', NO_COLOR: '1',
+    PROOF_EXT: ext, PROOF_TRACE: trace, CODEBUDDY_SESSIONS_DIR: join(home, 'sessions'), CODEBUDDY_RUNS_DIR: join(home, 'runs') };
+  for (const key of Object.keys(env)) {
+    if (/API_KEY|TOKEN|SECRET|VITEST|CODEBUDDY_(AUTO_CONFIRM|NATIVE_SANDBOX|TRUST_PROJECT)|GROK_(SKIP_PERMISSIONS|BASE_URL)|YOLO_MODE|^GIT_(AUTHOR|COMMITTER)_/i.test(key)) delete env[key];
+  }
+  Object.assign(env, {
+    GIT_AUTHOR_NAME: 'Offline QA', GIT_AUTHOR_EMAIL: 'qa@example.invalid',
+    GIT_COMMITTER_NAME: 'Offline QA', GIT_COMMITTER_EMAIL: 'qa@example.invalid',
+  });
+  const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, env, encoding: 'utf8' })).stdout.trim();
   try {
     await git(main, 'init', '-q');
-    await git(main, 'config', 'user.name', 'Offline QA');
-    await git(main, 'config', 'user.email', 'qa@example.invalid');
     writeFileSync(join(main, 'LISEZMOI'), 'base\n');
     await git(main, 'add', '--', 'LISEZMOI');
     await git(main, 'commit', '-qm', 'test: base');
     await git(main, 'worktree', 'add', '-qb', 'preuve', linked);
-    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CODEBUDDY_PROVIDER: 'grok', NODE_ENV: 'production',
-      CODEBUDDY_HOME: join(home, '.codebuddy'),
-      CODEBUDDY_DISABLE_MCP: 'true', CODEBUDDY_CKG_ENGINE: 'ts', LOG_LEVEL: 'error', NO_COLOR: '1',
-      PROOF_EXT: ext, PROOF_TRACE: trace, CODEBUDDY_SESSIONS_DIR: join(home, 'sessions'), CODEBUDDY_RUNS_DIR: join(home, 'runs') };
-    for (const key of Object.keys(env)) {
-      if (/API_KEY|TOKEN|SECRET|VITEST|CODEBUDDY_(AUTO_CONFIRM|NATIVE_SANDBOX|TRUST_PROJECT)|GROK_(SKIP_PERMISSIONS|BASE_URL)|YOLO_MODE/.test(key)) delete env[key];
-    }
     const cli = process.env.PROOF_CLI_ENTRY ?? join(repo, 'src/index.ts');
     const provider = join(repo, 'tests/fixtures/headless-git-provider.mjs');
     // Node on Windows rejects `--import D:\...` (protocol `d:`). A file URL is accepted on every host.
@@ -62,6 +64,8 @@ it('commits through native git after two file writes and a refused shell commit,
     const turns = transcript.trim().split('\n').map(line => JSON.parse(line) as ProviderTurn);
     expect(turns[0]!.names, 'native git must be offered for the commit request').toContain('git');
     expect(await git(linked, 'log', '-1', '--format=%s')).toBe('test: preuve bac natif');
+    expect(await git(linked, 'log', '-1', '--format=%an|%ae|%cn|%ce'))
+      .toBe('Offline QA|qa@example.invalid|Offline QA|qa@example.invalid');
     expect(await git(linked, 'show', 'HEAD:preuve.txt')).toBe('ok');
     expect(await git(linked, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD')).toBe('preuve.txt');
     expect(await git(main, 'log', '-1', '--format=%s')).toBe('test: base');

@@ -1,9 +1,8 @@
 import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
-import { execFile } from 'child_process';
+import { runProjectTool } from '../security/project-tool.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
-import { resolveNpmLaunch } from './local-binary-launch.js';
 
 export type TestRunnerKind = 'vitest' | 'jest' | 'node' | 'unknown';
 
@@ -38,18 +37,6 @@ async function safeRoot(root: string): Promise<string> {
 
 function tail(text: string, max = 4000): string {
   return text.length <= max ? text : text.slice(-max);
-}
-
-function runNpmTest(cwd: string, timeoutMs: number): Promise<{ stdout: string; stderr: string; exitCode: number | null; timedOut: boolean; durationMs: number }> {
-  const started = Date.now();
-  const npm = resolveNpmLaunch(['run', 'test']);
-  return new Promise((resolve) => {
-    execFile(npm.file, npm.args, { cwd, timeout: timeoutMs, maxBuffer: 20 * 1024 * 1024, windowsVerbatimArguments: npm.windowsVerbatimArguments }, (error, stdout, stderr) => {
-      const code = error && 'code' in error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
-      const timedOut = Boolean(error && 'killed' in error && error.killed);
-      resolve({ stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: code, timedOut, durationMs: Date.now() - started });
-    });
-  });
 }
 
 function detectRunner(pkg: Record<string, unknown>): TestRunnerKind {
@@ -99,7 +86,9 @@ export class TestRunnerTool {
       if (!isRecord(pkg) || !isRecord(pkg.scripts) || typeof pkg.scripts.test !== 'string') return { success: false, error: 'package.json must declare scripts.test' };
       const timeoutMs = Math.min(Math.max(Number(input.timeoutMs) || DEFAULT_TIMEOUT_MS, 1_000), MAX_TIMEOUT_MS);
       const runner = detectRunner(pkg);
-      const result = await runNpmTest(root, timeoutMs);
+      const started = Date.now();
+      const { status, error, ...ended } = await runProjectTool(root, ['npm', 'run', 'test'], [], { timeout: timeoutMs });
+      const result = { ...ended, exitCode: status ?? 1, durationMs: Date.now() - started };
       const counts = parseCounts(`${result.stdout}\n${result.stderr}`);
       const data: TestRunnerData = { root, runner, exitCode: result.exitCode, passed: counts.passed, failed: counts.failed, durationMs: result.durationMs, timedOut: result.timedOut, stdoutTail: tail(result.stdout), stderrTail: tail(result.stderr) };
       const timedOut = result.timedOut ? ' (timed out)' : '';
@@ -108,7 +97,7 @@ export class TestRunnerTool {
       const output = counts.recognised
         ? `Tests (${runner}): ${counts.passed} passed, ${counts.failed} failed, exit code ${result.exitCode} in ${result.durationMs}ms${timedOut}`
         : `Tests (${runner}): exit code ${result.exitCode} in ${result.durationMs}ms${timedOut}; pass/fail counts not recognised, output tail:\n${tail(`${result.stdout}\n${result.stderr}`.trim(), UNRECOGNISED_TAIL_CHARS)}`;
-      return { success: !result.timedOut && result.exitCode === 0, output, data };
+      return { success: !result.timedOut && result.exitCode === 0, output, ...(error && !result.timedOut ? { error } : {}), data };
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }

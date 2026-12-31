@@ -61,7 +61,7 @@ The output MUST be a JSON object conforming to the following structure:
 
 Constraints:
 1. "allowedPaths" for each sub-task MUST be a subset of the original task's allowedPaths: ${JSON.stringify(contract.allowedPaths)}.
-2. The verification commands should be relevant to the sub-task. They can be a subset of the original verification commands: ${JSON.stringify(contract.verification)}.
+2. Copy the verification commands word for word from the original ones: ${JSON.stringify(contract.verification)}. Any other command is refused.
 3. Sub-tasks must be ordered sequentially such that executing them one by one achieves the goal of the original task.`;
 
   const userPrompt = `Original Task description:

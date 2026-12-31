@@ -1,3 +1,4 @@
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { CLIENT_RUNTIME as clientRuntime } from '../config/client-runtime.js';
 import { rememberRuntimeSecret } from '../security/runtime-secrets.js';
 import { registerCronAgentFactory } from '../daemon/cron-agent-factory.js';
@@ -1196,7 +1197,8 @@ export class CodeBuddyAgent extends BaseAgent {
         const { getMultiAgentSystem } = await import('../agent/multi-agent/multi-agent-system.js');
         const { apiKey, baseURL, model } = runInSession(this, () =>
           requireAuxiliaryEndpoint('agents', { purpose: 'the multi-agent system', ownRoleOnly: true }));
-        getMultiAgentSystem(apiKey, baseURL, undefined, model);
+        runInSession(this, () => getMultiAgentSystem(apiKey, baseURL, undefined, model))
+          .setSessionToolExecutor((call, extra) => runInSession(this, () => this.toolHandler.executeTool(call, extra)));
         logger.info('MultiAgentSystem auto-instantiated from TOML config', {
           default_strategy: masCfg.default_strategy ?? 'hierarchical',
         });
@@ -2354,6 +2356,7 @@ export class CodeBuddyAgent extends BaseAgent {
   }
 
   setYoloMode(enabled: boolean): void {
+    if (enabled && isPermissionBypassDisabled()) return;
     this.yoloMode = enabled;
     this.applySessionLimits(enabled);
 

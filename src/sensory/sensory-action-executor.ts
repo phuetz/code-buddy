@@ -1,3 +1,5 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 /**
  * Sensory action executor — runs a rule's ACTION when a sensory event fires.
  *
@@ -10,7 +12,7 @@
  *
  * @module sensory/sensory-action-executor
  */
-import { spawn } from 'node:child_process';
+import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { readFileSync } from 'node:fs';
 import { logger } from '../utils/logger.js';
 import { isDangerousCommand, matchAllDangerousPatterns } from '../security/dangerous-patterns.js';
@@ -132,27 +134,38 @@ export function isDestructiveAction(action: SensoryAction): boolean {
   return false;
 }
 
-function runShell(command: string, ctx: SensoryEventContext, timeoutMs: number): Promise<ActionResult> {
+async function runShell(command: string, ctx: SensoryEventContext, timeoutMs: number): Promise<ActionResult> {
   if (isDestructive(command)) {
     logger.warn(`[rules] BLOCKED destructive shell action: ${command.slice(0, 80)}`);
     return Promise.resolve({ ok: false, detail: 'blocked: destructive pattern' });
   }
+  const refusal = await refuseTrackedSecretExecution();
+  if (refusal) return { ok: false, detail: refusal.error };
   return new Promise((resolve) => {
     const shellConfiguration = getShellConfiguration();
-    const child = spawn(
+    const child = spawnTimed(
       shellConfiguration.executable,
       [...shellConfiguration.argsPrefix, command],
       { env: actionEnv(ctx), stdio: ['pipe', 'pipe', 'pipe'] },
     );
     let out = '';
-    const timer = setTimeout(() => child.kill('SIGTERM'), Math.max(1000, timeoutMs));
+    let settled = false;
+    const timer = setTimeout(async () => {
+      settled = true;
+      await stopTimedOutChild(child);
+      resolve({ ok: false, detail: 'Action timed out' });
+    }, Math.max(1000, timeoutMs));
     child.stdout?.on('data', (d) => (out += String(d)));
     child.stderr?.on('data', (d) => (out += String(d)));
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ ok: code === 0, detail: out.slice(0, 500).trim() });
     });
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ ok: false, detail: String(err) });
     });
@@ -210,20 +223,31 @@ async function runWebhook(
 /** Run a bounded headless agent turn (`buddy -p`) — inherits the agent's own tool
  *  approval guardrails; the rule's prompt is fixed, the event context is in env. */
 function runAgent(prompt: string, ctx: SensoryEventContext, timeoutMs: number): Promise<ActionResult> {
+  const refusal = importedHostRefusal();
+  if (refusal) return Promise.resolve({ ok: false, detail: refusal.error });
   return new Promise((resolve) => {
     const entry = process.argv[1] ?? 'dist/index.js';
-    const child = spawn(process.execPath, [entry, '-p', prompt, '--output', 'text'], {
+    const child = spawnTimed(process.execPath, [entry, '-p', prompt, '--output', 'text'], {
       env: actionEnv(ctx),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '';
-    const timer = setTimeout(() => child.kill('SIGTERM'), Math.max(5000, timeoutMs));
+    let settled = false;
+    const timer = setTimeout(async () => {
+      settled = true;
+      await stopTimedOutChild(child);
+      resolve({ ok: false, detail: 'Action timed out' });
+    }, Math.max(5000, timeoutMs));
     child.stdout?.on('data', (d) => (out += String(d)));
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ ok: code === 0, detail: out.slice(0, 500).trim() });
     });
     child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       resolve({ ok: false, detail: String(err) });
     });

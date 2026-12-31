@@ -73,12 +73,13 @@ function recordVoiceEvent(payload: VoiceConversationEvent) {
 
 const VOICE_MISSION_STATUS: Record<
   VoiceMissionDisplayStatus,
-  { label: string; className: string }
+  { className: string }
 > = {
-  queued: { label: 'En attente', className: 'text-warning bg-warning/10' },
-  running: { label: 'En cours', className: 'text-accent bg-accent/10' },
-  completed: { label: 'Terminée', className: 'text-success bg-success/10' },
-  failed: { label: 'Échec', className: 'text-error bg-error/10' },
+  queued: { className: 'text-warning bg-warning/10' },
+  waiting_approval: { className: 'text-warning bg-warning/10' },
+  running: { className: 'text-accent bg-accent/10' },
+  completed: { className: 'text-success bg-success/10' },
+  failed: { className: 'text-error bg-error/10' },
 };
 
 export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
@@ -139,6 +140,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
   const isOpenRef = useRef(isOpen);
   const overlayGenerationRef = useRef(0);
 
+  const isCurrent = (generation: number) => isOpenRef.current && overlayGenerationRef.current === generation;
   const missionAssessment = useMemo(() => assessVoiceMissionIntent(text), [text]);
   const voiceMissions = useMemo(
     () =>
@@ -149,12 +151,13 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     [missionRuntime],
   );
   const activeVoiceMissionCount = voiceMissions.filter(
-    (mission) => mission.status === 'queued' || mission.status === 'running',
+    (mission) => mission.status === 'queued' || mission.status === 'running' || mission.status === 'waiting_approval',
   ).length;
 
   useEffect(() => {
     isOpenRef.current = isOpen;
     overlayGenerationRef.current += 1;
+    return () => { isOpenRef.current = false; };
   }, [isOpen]);
 
   useEffect(() => {
@@ -165,6 +168,9 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
   useEffect(() => {
     if (isOpen) {
       setText('');
+      setSending(false);
+      setCancellingMissionId(null);
+      setVoiceSnapshot(null);
       setRec('idle');
       setErrorMsg(null);
       setBargeInNotice(null);
@@ -201,15 +207,26 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     tickRef.current = null;
   }, []);
 
-  // Cleanup on unmount.
-  useEffect(() => stopAllStreams, [stopAllStreams]);
+  useEffect(() => {
+    if (!isOpen) return;
+    return () => {
+      recorderRef.current = null;
+      chunksRef.current = [];
+      stopAllStreams();
+    };
+  }, [isOpen, stopAllStreams]);
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
+    let requested = 0;
+    let displayed = 0;
     const refresh = () => {
+      const request = ++requested;
       void window.electronAPI?.voice?.conversationStatus?.().then((snapshot) => {
-        if (!cancelled) setVoiceSnapshot(snapshot);
+        if (cancelled || request < displayed) return;
+        displayed = request;
+        setVoiceSnapshot(snapshot);
       }).catch(() => undefined);
     };
     refresh();
@@ -229,12 +246,13 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     if (!navigator.mediaDevices?.getUserMedia) {
       recStateRef.current = 'error';
       setRec('error');
-      setErrorMsg(t('voiceOverlay.unsupported', 'mediaDevices indisponible'));
+      setErrorMsg(t('voiceOverlay.unsupported'));
       return;
     }
+    const generation = overlayGenerationRef.current;
     const interrupted = interruptSpeech('barge_in');
     setBargeInNotice(interrupted
-      ? t('voiceOverlay.bargeIn', 'Réponse interrompue. Je vous écoute.')
+      ? t('voiceOverlay.bargeIn')
       : null);
     recordVoiceEvent({ type: 'listening_started' });
     recStateRef.current = 'recording';
@@ -242,15 +260,20 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
     setErrorMsg(null);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!isCurrent(generation) || recStateRef.current !== 'recording') {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       streamRef.current = stream;
       const recorder = new MediaRecorder(stream);
       recorderRef.current = recorder;
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
+        if (isCurrent(generation) && e.data.size > 0) chunksRef.current.push(e.data);
       };
       recorder.onstop = async () => {
-        if (recorderRef.current === recorder) recorderRef.current = null;
+        if (!isCurrent(generation) || recorderRef.current !== recorder) return;
+        recorderRef.current = null;
         stopAllStreams();
         const blob = new Blob(chunksRef.current, {
           type: recorder.mimeType || 'audio/webm',
@@ -272,10 +295,11 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
       stopTimerRef.current = setTimeout(() => {
         if (recorder.state === 'recording') recorder.stop();
       }, 60000);
-    } catch (err) {
+    } catch {
+      if (!isCurrent(generation)) return;
       recStateRef.current = 'error';
       setRec('error');
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(t('voiceOverlay.unsupported'));
       stopAllStreams();
     }
   };
@@ -312,18 +336,21 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
   }, [isOpen, onClose, rec, stopRecording]);
 
   const transcribe = async (blob: Blob) => {
+    const generation = overlayGenerationRef.current;
     try {
       recStateRef.current = 'transcribing';
       setRec('transcribing');
       const arrayBuf = await blob.arrayBuffer();
+      if (!isCurrent(generation)) return;
       const api = window.electronAPI?.voice;
       if (!api?.transcribe) {
         recStateRef.current = 'error';
         setRec('error');
-        setErrorMsg(t('voiceOverlay.bridgeUnavailable', 'voice bridge indisponible'));
+        setErrorMsg(t('voiceOverlay.bridgeUnavailable'));
         return;
       }
       const result = await api.transcribe(arrayBuf, { language: 'fr' });
+      if (!isCurrent(generation)) return;
       if (result.ok && result.text) {
         // Append to existing typed text (so user can dictate fragments).
         setText((prev) => (prev ? `${prev} ${result.text}` : result.text!));
@@ -332,26 +359,27 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
       } else {
         recStateRef.current = 'error';
         setRec('error');
-        setErrorMsg(result.error ?? 'transcription failed');
+        setErrorMsg(t('voiceOverlay.transcriptionError'));
       }
-    } catch (err) {
+    } catch {
+      if (!isCurrent(generation)) return;
       recStateRef.current = 'error';
       setRec('error');
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(t('voiceOverlay.transcriptionError'));
     }
   };
 
   const handleSend = async () => {
     const message = text.trim();
     if (!message || sending) return;
+    const generation = overlayGenerationRef.current;
     setSending(true);
     try {
       if (dispatchMode === 'mission') {
         const api = window.electronAPI?.missions;
         if (!api?.createVoice) {
-          throw new Error(
-            t('voiceOverlay.missionUnavailable', 'Le pont des missions vocales est indisponible.'),
-          );
+          setErrorMsg(t('voiceOverlay.missionUnavailable'));
+          return;
         }
         const missionCwd = activeSession?.cwd || workingDir || undefined;
         const missionProjectId = activeSession?.projectId || activeProjectId || undefined;
@@ -361,17 +389,16 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
           ...(missionProjectId ? { projectId: missionProjectId } : {}),
           permissionMode,
         });
+        if (!isCurrent(generation)) return;
         if (!result.ok || !result.mission) {
-          throw new Error(result.error ?? 'Mission creation failed');
+          setErrorMsg(t('voiceOverlay.createError'));
+          return;
         }
         upsertMissionRuntime(result.mission);
         recordVoiceEvent({ type: 'user_message_sent', transcript: message });
         setText('');
         setDispatchMode('chat');
-        const acknowledgement = t(
-          'voiceOverlay.missionQueuedAck',
-          'Mission lancée en arrière-plan. Je continue de vous écouter.',
-        );
+        const acknowledgement = t('voiceOverlay.missionQueuedAck');
         setMissionNotice(acknowledgement);
         setSending(false);
         const acknowledgementGeneration = overlayGenerationRef.current;
@@ -380,7 +407,11 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
         // is already visible and persisted. Wait for speech to finish before
         // reopening the mic so Pocket TTS is not transcribed as user speech.
         void (async () => {
-          await speakTextAndWait(acknowledgement);
+          try {
+            await speakTextAndWait(acknowledgement);
+          } catch {
+            // The visual acknowledgement is already visible. Resume listening below.
+          }
           if (
             isOpenRef.current
             && overlayGenerationRef.current === acknowledgementGeneration
@@ -399,35 +430,39 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
           conversationMode: 'companion',
         });
       } else {
-        await startSession('Voix', message, undefined, undefined, true, {
+        await startSession(t('voiceOverlay.session'), message, undefined, undefined, true, {
           conversationMode: 'companion',
         });
       }
+      if (!isCurrent(generation)) return;
       recordVoiceEvent({ type: 'user_message_sent', transcript: message });
       setText('');
       onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } catch {
+      if (isCurrent(generation)) setErrorMsg(t(dispatchMode === 'mission' ? 'voiceOverlay.createError' : 'voiceOverlay.sendError'));
     } finally {
-      setSending(false);
+      if (isCurrent(generation)) setSending(false);
     }
   };
 
   const cancelVoiceMission = async (missionId: string) => {
     const api = window.electronAPI?.missions;
     if (!api?.cancel || cancellingMissionId) return;
+    const generation = overlayGenerationRef.current;
     setCancellingMissionId(missionId);
     setErrorMsg(null);
     try {
       const result = await api.cancel(missionId);
+      if (!isCurrent(generation)) return;
       if (!result.ok || !result.mission) {
-        throw new Error(result.error ?? 'Mission cancellation failed');
+        setErrorMsg(t('voiceOverlay.cancelError'));
+        return;
       }
       upsertMissionRuntime(result.mission);
-    } catch (error) {
-      setErrorMsg(error instanceof Error ? error.message : String(error));
+    } catch {
+      if (isCurrent(generation)) setErrorMsg(t('voiceOverlay.cancelError'));
     } finally {
-      setCancellingMissionId(null);
+      if (isCurrent(generation)) setCancellingMissionId(null);
     }
   };
 
@@ -469,10 +504,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
 
   const playSampleTts = () => {
     void speakText(
-      t(
-        'voiceOverlay.sample',
-        'Bonjour. Voici un échantillon de la voix sélectionnée.',
-      ),
+      t('voiceOverlay.sample'),
     );
   };
 
@@ -498,7 +530,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
           <div className="flex items-center gap-2">
             <Mic size={14} className="text-accent" />
             <h2 className="text-sm font-medium text-secondary">
-              {t('voiceOverlay.title', 'Voix → Cowork')}
+              {t('voiceOverlay.title')}
             </h2>
             {activeVoiceMissionCount > 0 && (
               <button
@@ -508,7 +540,6 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 onClick={() => setShowVoiceMissions(true)}
                 title={t(
                   'voiceOverlay.activeMissions',
-                  '{{count}} mission(s) active(s)',
                   { count: activeVoiceMissionCount },
                 )}
               >
@@ -529,7 +560,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
               className={`p-1.5 rounded ${
                 showSettings ? 'bg-accent/15 text-accent' : 'text-muted-foreground hover:text-secondary'
               }`}
-              title={t('voiceOverlay.settings', 'Paramètres voix')}
+              title={t('voiceOverlay.settings')}
             >
               <Settings2 size={14} />
             </button>
@@ -549,7 +580,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-muted-foreground">
-                  {t('voiceOverlay.rate', 'Vitesse de la voix')}
+                  {t('voiceOverlay.rate')}
                 </label>
                 <span className="text-secondary tabular-nums">
                   {(1 / ttsRate).toFixed(1)}×
@@ -565,15 +596,12 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 className="w-full accent-accent"
               />
               <div className="text-[10px] text-muted-foreground mt-0.5">
-                {t(
-                  'voiceOverlay.rateHint',
-                  'La vitesse est appliquée au moteur local ; >1 ralentit, <1 accélère.',
-                )}
+                {t('voiceOverlay.rateHint')}
               </div>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">
-                {t('voiceOverlay.autoSpeak', 'Lire la réponse de l\'agent à voix haute')}
+                {t('voiceOverlay.autoSpeak')}
               </span>
               <button
                 onClick={toggleAutoSpeak}
@@ -583,15 +611,12 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                     : 'bg-surface text-muted-foreground hover:bg-surface-hover'
                 }`}
               >
-                {autoSpeak ? t('common.on', 'Activé') : t('common.off', 'Désactivé')}
+                {autoSpeak ? t('voiceOverlay.on') : t('voiceOverlay.off')}
               </button>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">
-                {t(
-                  'voiceOverlay.autoBargeIn',
-                  'Barge-in automatique (couper l\'agent dès que vous parlez)',
-                )}
+                {t('voiceOverlay.autoBargeIn')}
               </span>
               <button
                 onClick={toggleAutoBargeIn}
@@ -602,19 +627,19 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 }`}
                 data-testid="voice-overlay-auto-barge-in"
               >
-                {autoBargeIn ? t('common.on', 'Activé') : t('common.off', 'Désactivé')}
+                {autoBargeIn ? t('voiceOverlay.on') : t('voiceOverlay.off')}
               </button>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">
-                {t('voiceOverlay.testVoice', 'Tester la voix')}
+                {t('voiceOverlay.testVoice')}
               </span>
               <button
                 onClick={playSampleTts}
                 className="px-3 py-1 rounded text-[11px] bg-surface text-secondary hover:bg-surface-hover"
               >
                 <Volume2 size={11} className="inline mr-1" />
-                {t('voiceOverlay.play', 'Échantillon')}
+                {t('voiceOverlay.play')}
               </button>
             </div>
           </div>
@@ -622,14 +647,14 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
 
         <div className="grid grid-cols-4 gap-px border-b border-border bg-border" data-testid="voice-realtime-hud">
           {[
-            ['Phase', voiceSnapshot?.phase ?? rec],
-            ['STT', voiceSnapshot?.lastSttMs === undefined ? '—' : `${Math.round(voiceSnapshot.lastSttMs)} ms`],
-            ['Réponse', voiceSnapshot?.lastResponseMs === undefined ? '—' : `${Math.round(voiceSnapshot.lastResponseMs)} ms`],
-            ['Budget', `${latencyBudgetMs} ms`],
+            ['phase', t(`voiceOverlay.phases.${voiceSnapshot?.phase ?? rec}`)],
+            ['stt', voiceSnapshot?.lastSttMs === undefined ? '—' : `${Math.round(voiceSnapshot.lastSttMs)} ms`],
+            ['response', voiceSnapshot?.lastResponseMs === undefined ? '—' : `${Math.round(voiceSnapshot.lastResponseMs)} ms`],
+            ['budget', `${latencyBudgetMs} ms`],
           ].map(([label, value]) => (
             <div key={label} className="bg-background px-3 py-2 text-center">
-              <div className="text-[9px] uppercase tracking-wide text-muted-foreground">{label}</div>
-              <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${label === 'Réponse' && voiceSnapshot?.lastResponseMs && voiceSnapshot.lastResponseMs > latencyBudgetMs ? 'text-warning' : 'text-secondary'}`}>{value}</div>
+              <div className="text-[9px] uppercase tracking-wide text-muted-foreground">{t(`voiceOverlay.${label}`)}</div>
+              <div className={`mt-0.5 text-[11px] font-semibold tabular-nums ${label === 'response' && voiceSnapshot?.lastResponseMs && voiceSnapshot.lastResponseMs > latencyBudgetMs ? 'text-warning' : 'text-secondary'}`}>{value}</div>
             </div>
           ))}
         </div>
@@ -644,7 +669,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
             >
               <span className="inline-flex min-w-0 items-center gap-2 text-xs font-medium text-secondary">
                 <BriefcaseBusiness size={13} className="shrink-0 text-accent" />
-                {t('voiceOverlay.backgroundMissions', 'Missions vocales en arrière-plan')}
+                {t('voiceOverlay.backgroundMissions')}
                 <span className="rounded bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                   {voiceMissions.length}
                 </span>
@@ -660,7 +685,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
               <div className="max-h-52 space-y-2 overflow-y-auto px-5 pb-3">
                 {voiceMissions.map((mission) => {
                   const status = VOICE_MISSION_STATUS[mission.status];
-                  const canCancel = mission.status === 'queued' || mission.status === 'running';
+                  const canCancel = mission.status === 'queued' || mission.status === 'running' || mission.status === 'waiting_approval';
                   const canOpen =
                     Boolean(mission.sessionId) &&
                     (mission.status === 'completed' || mission.status === 'failed');
@@ -682,7 +707,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                               ) : mission.status === 'completed' ? (
                                 <CheckCircle2 size={9} className="mr-1 inline" />
                               ) : null}
-                              {status.label}
+                              {t(`voiceOverlay.status.${mission.status}`)}
                             </span>
                             <span className="text-[10px] tabular-nums text-muted-foreground">
                               {mission.progress}%
@@ -717,7 +742,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                               className="rounded p-1.5 text-accent hover:bg-accent/10"
                               data-testid={`voice-mission-open-${mission.id}`}
                               onClick={() => openVoiceMissionResult(mission)}
-                              title={t('voiceOverlay.openMissionResult', 'Ouvrir le résultat')}
+                              title={t('voiceOverlay.openMissionResult')}
                             >
                               <ExternalLink size={12} />
                             </button>
@@ -729,7 +754,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                               data-testid={`voice-mission-cancel-${mission.id}`}
                               disabled={cancellingMissionId === mission.id}
                               onClick={() => void cancelVoiceMission(mission.id)}
-                              title={t('voiceOverlay.cancelMission', 'Annuler explicitement cette mission')}
+                              title={t('voiceOverlay.cancelMission')}
                             >
                               {cancellingMissionId === mission.id ? (
                                 <Loader2 size={12} className="animate-spin" />
@@ -781,7 +806,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                   ? 'bg-surface ring-2 ring-zinc-700'
                   : 'bg-accent/15 ring-2 ring-accent/40 hover:ring-accent hover:bg-accent/25'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
-            aria-label={isRecording ? 'Arrêter' : 'Dicter'}
+            aria-label={isRecording ? t('voiceOverlay.stop') : t('voiceOverlay.dictate')}
             data-testid="voice-overlay-mic"
           >
             {isTranscribing ? (
@@ -795,10 +820,10 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
 
           <div className="text-[11px] text-muted-foreground text-center">
             {isRecording
-              ? t('voiceOverlay.listening', 'Écoute en cours… cliquez à nouveau pour arrêter')
+              ? t('voiceOverlay.listening')
               : isTranscribing
-                ? t('voiceOverlay.transcribing', 'Transcription via faster-whisper…')
-                : t('voiceOverlay.tap', 'Cliquez pour dicter (FR, 60 s max)')}
+                ? t('voiceOverlay.transcribing')
+                : t('voiceOverlay.tap')}
           </div>
 
           {/* Editable transcript */}
@@ -812,10 +837,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 void handleSend();
               }
             }}
-            placeholder={t(
-              'voiceOverlay.placeholder',
-              'La transcription apparaît ici. Vous pouvez modifier avant d\'envoyer.',
-            )}
+            placeholder={t('voiceOverlay.placeholder')}
             rows={4}
             className="w-full bg-surface border border-border rounded-lg p-3 text-sm text-secondary placeholder:text-muted-foreground focus:outline-none focus:border-accent resize-none"
           />
@@ -828,14 +850,11 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
               >
                 <div className="flex items-center gap-2 font-medium text-accent">
                   <BriefcaseBusiness size={12} />
-                  {t(
-                    'voiceOverlay.missionRecommended',
-                    'Cette demande semble assez longue pour une mission en arrière-plan.',
-                  )}
+                  {t('voiceOverlay.missionRecommended')}
                 </div>
                 {missionAssessment.reasons.length > 0 && (
                   <p className="mt-1 text-[10px] text-muted-foreground">
-                    {missionAssessment.reasons.join(' · ')}
+                    {missionAssessment.reasons.map(reason => t(`voiceOverlay.reasons.${reason}`)).join(' · ')}
                   </p>
                 )}
               </div>
@@ -845,10 +864,7 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 className="rounded border border-warning/30 bg-warning/10 px-3 py-2 text-[10px] text-warning"
                 data-testid="voice-mission-external-warning"
               >
-                {t(
-                  'voiceOverlay.externalConfirmation',
-                  'Toute publication, communication, réservation, achat ou mutation externe restera bloquée jusqu’à votre confirmation explicite.',
-                )}
+                {t('voiceOverlay.externalConfirmation')}
               </p>
             )}
             <div className="grid grid-cols-2 gap-2">
@@ -865,10 +881,10 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 <MessageCircle size={14} className="mt-0.5 shrink-0" />
                 <span>
                   <span className="block text-xs font-medium">
-                    {t('voiceOverlay.directChat', 'Conversation directe')}
+                    {t('voiceOverlay.directChat')}
                   </span>
                   <span className="mt-0.5 block text-[10px] opacity-75">
-                    {t('voiceOverlay.directChatHint', 'Répondre dans la session active')}
+                    {t('voiceOverlay.directChatHint')}
                   </span>
                 </span>
               </button>
@@ -885,15 +901,15 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
                 <BriefcaseBusiness size={14} className="mt-0.5 shrink-0" />
                 <span>
                   <span className="flex items-center gap-1 text-xs font-medium">
-                    {t('voiceOverlay.backgroundMission', 'Mission en arrière-plan')}
+                    {t('voiceOverlay.backgroundMission')}
                     {missionAssessment.recommended && (
                       <span className="rounded bg-accent/15 px-1 py-0.5 text-[8px] uppercase text-accent">
-                        {t('voiceOverlay.recommended', 'Recommandé')}
+                        {t('voiceOverlay.recommended')}
                       </span>
                     )}
                   </span>
                   <span className="mt-0.5 block text-[10px] opacity-75">
-                    {t('voiceOverlay.backgroundMissionHint', 'Continuer à parler pendant le travail')}
+                    {t('voiceOverlay.backgroundMissionHint')}
                   </span>
                 </span>
               </button>
@@ -907,12 +923,12 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
             {isTtsEnabled() ? (
               <span className="inline-flex items-center gap-1">
                 <Volume2 size={10} className="text-success" />
-                {t('voiceOverlay.autoSpeakOn', 'Réponse vocale active')}
+                {t('voiceOverlay.autoSpeakOn')}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1 opacity-60">
                 <VolumeX size={10} />
-                {t('voiceOverlay.autoSpeakOff', 'Réponse vocale inactive')}
+                {t('voiceOverlay.autoSpeakOff')}
               </span>
             )}
           </div>
@@ -931,8 +947,8 @@ export const VoiceChatOverlay: React.FC<Props> = ({ isOpen, onClose }) => {
               <Send size={12} />
             )}
             {dispatchMode === 'mission'
-              ? t('voiceOverlay.delegateMission', 'Déléguer')
-              : t('voiceOverlay.send', 'Envoyer')}
+              ? t('voiceOverlay.delegateMission')
+              : t('voiceOverlay.send')}
             <kbd className="text-[9px] opacity-70 ml-1">⌘↵</kbd>
           </button>
         </div>

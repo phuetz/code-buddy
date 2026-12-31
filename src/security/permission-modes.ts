@@ -5,8 +5,10 @@
  * With managed setting to disable bypass, subagent-specific modes, and pattern-based allowlists.
  */
 
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { HOST_EXECUTION_POLICY } from '../config/host-execution-policy.js';
 import path from 'node:path';
+import { parsePatch } from '../tools/patch-parser.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { logger } from '../utils/logger.js';
 import { isPlanPostureTool } from '../config/plan-posture-tools.js';
@@ -79,6 +81,12 @@ export function pathsOfToolCall(
   if (!args || typeof args !== 'object') return [];
   const skipped = new Set(toolName ? NON_FILESYSTEM_PATH_ARGS[toolName] ?? [] : []);
   const found: string[] = [];
+  if (toolName === 'apply_patch' && typeof args.patch === 'string') {
+    for (const op of parsePatch(args.patch)) {
+      found.push(op.path);
+      if (op.moveTo) found.push(op.moveTo);
+    }
+  }
   for (const key of TOOL_CALL_PATH_KEYS) {
     if (skipped.has(key)) continue;
     const value = args[key];
@@ -212,13 +220,18 @@ export class PermissionModeManager {
     };
   }
 
+  private blocked(mode: PermissionMode): boolean {
+    return (mode === 'bypassPermissions' && this.isBypassDisabled()) ||
+      (mode === 'dontAsk' && isPermissionBypassDisabled());
+  }
+
   /**
    * Set the permission mode
    * Returns false if trying to set bypassPermissions when it's disabled
    */
   setMode(mode: PermissionMode): boolean {
-    if (mode === 'bypassPermissions' && this.config.disableBypass) {
-      logger.warn('Cannot enable bypassPermissions: disabled by managed setting');
+    if (this.blocked(mode)) {
+      logger.warn(`Cannot enable ${mode}: disabled by managed setting`);
       return false;
     }
     const previous = this.config.mode;
@@ -238,21 +251,22 @@ export class PermissionModeManager {
   }
 
   getMode(): PermissionMode {
-    return this.modeContext.getStore() ?? this.config.mode;
+    const mode = this.modeContext.getStore() ?? this.config.mode;
+    return this.blocked(mode) ? 'default' : mode;
   }
 
   /** Run one synchronous operation under a session-local permission posture. */
   withMode<T>(mode: PermissionMode, fn: () => T): T {
-    if (mode === 'bypassPermissions' && this.config.disableBypass) {
-      return this.modeContext.run('default', fn);
+    if (this.blocked(mode)) {
+      return this.modeContext.run(this.getMode() === 'plan' ? 'plan' : 'default', fn);
     }
     return this.modeContext.run(mode, fn);
   }
 
   /** Run one asynchronous operation under a session-local permission posture. */
   withModeAsync<T>(mode: PermissionMode, fn: () => Promise<T>): Promise<T> {
-    if (mode === 'bypassPermissions' && this.config.disableBypass) {
-      return this.modeContext.run('default', fn);
+    if (this.blocked(mode)) {
+      return this.modeContext.run(this.getMode() === 'plan' ? 'plan' : 'default', fn);
     }
     return this.modeContext.run(mode, fn);
   }
@@ -511,12 +525,14 @@ export class PermissionModeManager {
    * Set subagent mode
    */
   setSubagentMode(mode: PermissionMode): void {
+    if (this.blocked(mode)) return;
     this.config.subagentMode = mode;
     logger.info(`Subagent permission mode set to: ${mode}`);
   }
 
   getSubagentMode(): PermissionMode {
-    return this.config.subagentMode || this.getMode();
+    const mode = this.config.subagentMode;
+    return mode && !this.blocked(mode) ? mode : this.getMode();
   }
 
   /**
@@ -533,7 +549,7 @@ export class PermissionModeManager {
   }
 
   isBypassDisabled(): boolean {
-    return this.config.disableBypass;
+    return this.config.disableBypass || isPermissionBypassDisabled();
   }
 }
 

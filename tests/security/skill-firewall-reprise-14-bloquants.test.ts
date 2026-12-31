@@ -6,6 +6,7 @@ import { importSkills } from '../../src/skills/skill-importer.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { ConfirmationService, type ConfirmationOptions } from '../../src/utils/confirmation-service.js';
 import { resetPermissionModeManager } from '../../src/security/permission-modes.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 
 vi.mock('../../src/utils/shell-configuration.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../src/utils/shell-configuration.js')>();
@@ -37,8 +38,11 @@ beforeEach(() => {
     calls.push(o);
     return { confirmed: false, feedback: 'refused by test' };
   });
+  // `make -f` and `perl` ask at the local terminal first; the skill question must still follow.
+  approveUnknownForms();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   delete process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS;
   ConfirmationService.getInstance().setInteractiveBridge(null);
   ConfirmationService.getInstance().resetSession();

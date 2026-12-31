@@ -2,6 +2,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { trustProjectFixtures } from '../../helpers/project-trust.js';
 import { beginEconomizerTurn, EconomizerTurn, restoreEconomizerTools } from '../../../src/agent/economizer/runtime.js';
 import { loadEconomizerConfig } from '../../../src/agent/economizer/config.js';
 import { readState } from '../../../src/agent/economizer/store.js';
@@ -58,7 +59,8 @@ describe('repository economizer', () => {
     expect(new EconomizerTurn(cwd, 'second').filterTools(tools)).toBe(tools);
     expect(new EconomizerTurn(cwd, 'third').filterTools(tools)).toEqual([]);
   });
-  it('promotes only after 3 distinct sessions and retires on one contradiction', async () => {
+  it.each([undefined, 'true'])('retires on one contradiction without an open review (flag %s)', async flag => {
+    vi.stubEnv('CODEBUDDY_LESSON_RETIREMENT_REVIEW', flag);
     enabled('FACTS');
     for (const id of ['a', 'a', 'b', 'c']) {
       const turn = new EconomizerTurn(cwd, id);
@@ -157,4 +159,47 @@ it('accounts auxiliary costs even when a reporting callback fails', async () => 
   await turn.finish();
   expect(report).toHaveBeenCalledTimes(2);
   expect(readState(turn.directory, turn.config).metrics).toMatchObject({ auxiliaryCalls: 2, judgeUsd: 0.01, analysisUsd: 0.02, auxiliaryUsd: 0.03 });
+});
+
+describe('economizer contradiction review', () => {
+  trustProjectFixtures();
+  it('keeps facts after isolated failures and requires three independent reversals and a reviewer', async () => {
+    enabled('FACTS');
+    vi.stubEnv('CODEBUDDY_LESSON_RETIREMENT_REVIEW', 'true');
+    const { openLessonRetirement } = await import('../../../src/agent/lesson-retirement.js');
+    const nested = join(cwd, 'src');
+    mkdirSync(join(cwd, '.git'));
+    mkdirSync(nested);
+    const start = async (id: string, dir = cwd) => {
+      const turn = new EconomizerTurn(dir, id);
+      turn.review = await openLessonRetirement(dir);
+      return turn;
+    };
+    for (const id of ['a', 'b', 'c']) {
+      const turn = await start(id, id === 'e' ? nested : cwd);
+      commands(turn);
+      await turn.finish();
+    }
+    for (const id of ['isolated', 'd', 'd', 'e', 'f']) {
+      const turn = await start(id, id === 'e' ? nested : cwd);
+      expect(turn.initialContext()).toContain('python -m pytest');
+      expect(turn.review?.list()).toHaveLength(0);
+      turn.observe('bash', JSON.stringify({ command: 'python -m pytest -q' }), { success: false });
+      if (id !== 'isolated') turn.observe('bash', JSON.stringify({ command: 'pytest -q' }), { success: true });
+      await turn.finish();
+    }
+    const turn = await start('g');
+    expect(turn.initialContext()).toContain('python -m pytest');
+    const [item] = turn.review!.list();
+    expect(item?.source).toBe('economizer');
+    turn.review!.decide(item!.id, 'accept', 'reviewer');
+    expect((await start('h')).initialContext()).toBeNull();
+    expect(new EconomizerTurn(cwd, 'read-only').initialContext()).toBeNull();
+    const child = await start('nested', nested);
+    expect.soft(child.initialContext()).toBeNull();
+    expect.soft(new EconomizerTurn(nested, 'read-only').initialContext()).toBeNull();
+    expect(child.review!.list()).toContainEqual(expect.objectContaining({ id: item!.id, status: 'retired' }));
+    child.review!.decide(item!.id, 'restore', 'reviewer');
+    expect((await start('i')).initialContext()).toContain('python -m pytest');
+  });
 });

@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import '../security/local-network.js';
 /**
  * Plugin Sandbox Worker
@@ -211,6 +212,7 @@ export class PluginSandbox {
    */
   async initialize(pluginAPI: unknown): Promise<void> {
     // Create worker with resource limits
+    assertHostLaunch();
     this.worker = new Worker(__filename, {
       workerData: this.options,
       resourceLimits: {

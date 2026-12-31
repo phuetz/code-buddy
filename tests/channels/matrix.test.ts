@@ -429,6 +429,8 @@ describe('MatrixChannel', () => {
 
       await expect(channel.connect()).rejects.toThrow('Matrix sync failed');
       expect(errorSpy).toHaveBeenCalledWith('matrix', expect.any(Error));
+      // The failed channel reconnects 2 to 2.5 s later: left open, it would take the events of a later test.
+      await channel.disconnect();
     });
 
     // Note: The 30-second sync timeout is tested implicitly through the error
@@ -1494,6 +1496,37 @@ describe('MatrixChannel', () => {
       }
     });
 
+    it('keeps a fresh SDK event across a wall-clock tick but rejects a queued replay', async () => {
+      const { MatrixEvent } = await vi.importActual<typeof import('matrix-js-sdk')>('matrix-js-sdk');
+      const channel = new MatrixChannel(baseConfig);
+      const received: string[] = [];
+      channel.on('message', message => {
+        received.push(message.content);
+        void channel.send({ channelId: message.channel.id, content: message.content });
+      });
+      vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+      try {
+        await connectChannel(channel);
+        const events = [1, 0].map(age => new MatrixEvent({
+          event_id: 'event-' + age, type: 'm.room.message', room_id: roomId, sender: '@alice:matrix.org',
+          origin_server_ts: 1, unsigned: { age },
+          content: { msgtype: 'm.text', body: age ? 'replay' : 'fresh' },
+        }));
+        // Both events wait 10 ms in the SDK while the wall clock ticks once more than the monotonic clock.
+        vi.setSystemTime(Date.now() + 1);
+        vi.advanceTimersByTime(10);
+        for (const event of events) {
+          emitClientEvent('Room.timeline', event, null, false, false, { liveEvent: true });
+        }
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(received).toEqual(['fresh']);
+        expect(mockSendMessage.mock.calls.map(([, content]) => content.body)).toEqual(['fresh']);
+      } finally {
+        vi.useRealTimers();
+        await channel.disconnect();
+      }
+    });
+
     it('ignores what the new client replays after reconnecting from a sync error', async () => {
       const channel = new MatrixChannel(baseConfig);
       const received: string[] = [];
@@ -1959,7 +1992,7 @@ describe('MatrixChannel', () => {
         content: { msgtype: 'm.text', body: 'first' },
       }, room, false);
 
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await vi.waitFor(() => expect(messageSpy).toHaveBeenCalledTimes(1));
 
       const msg1 = messageSpy.mock.calls[0][0];
       expect(msg1.channel.name).toBe('Cached Room');
@@ -1976,7 +2009,7 @@ describe('MatrixChannel', () => {
         content: { msgtype: 'm.text', body: 'second' },
       }, null, false);
 
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await vi.waitFor(() => expect(messageSpy).toHaveBeenCalledTimes(2));
 
       const msg2 = messageSpy.mock.calls[1][0];
       expect(msg2.channel.name).toBe('Cached Room');

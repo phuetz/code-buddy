@@ -1,3 +1,4 @@
+import { anthropicRejectsSampling } from '../../providers/anthropic-compat.js';
 import { modelFetch } from '../../providers/model-egress.js';
 import { AnthropicAdvisor, advisorCostParts, advisorHeartbeats } from './anthropic-advisor.js';
 import Anthropic from '@anthropic-ai/sdk';
@@ -90,7 +91,8 @@ export class AnthropicMessagesProvider implements Provider {
   }
 
   private buildRequest(messages: CodeBuddyMessage[], tools: CodeBuddyTool[], opts: ChatOptions, stream: boolean) {
-    const capabilities = getAnthropicCapabilities(opts.model ?? this.model, this.options.baseURL);
+    const model = opts.model ?? this.model;
+    const capabilities = getAnthropicCapabilities(model, this.options.baseURL);
     const converted = toAnthropicMessages(messages, capabilities.midConversationSystem);
     if (opts.responseFormat === 'json') converted.system.push({ type: 'text', text: 'Respond with a valid JSON object only.' });
     const manualThinking = getExtendedThinking().getThinkingConfig().thinking;
@@ -107,11 +109,12 @@ export class AnthropicMessagesProvider implements Provider {
     const wireTools: unknown[] = toAnthropicTools(advisor?.tools ?? tools);
     if (advisor?.tool) wireTools.push(advisor.tool);
     const body = {
-      model: opts.model ?? this.model,
+      model,
       max_tokens: maxTokens,
       ...(wireTools.length ? { tools: wireTools, ...(!advisor ? { tool_choice: { type: opts.tool_choice === 'required' ? 'any' : opts.tool_choice ?? 'auto' } } : {}) } : {}),
       ...converted,
-      ...(thinking ? { thinking } : opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+      ...(thinking ? { thinking } : opts.temperature !== undefined && !anthropicRejectsSampling(model)
+        ? { temperature: opts.temperature } : {}),
       ...(manualThinking && capabilities.adaptiveThinking ? { output_config: { effort:
         manualThinking.budget_tokens <= 2048 ? 'low' : manualThinking.budget_tokens <= 4096 ? 'medium' : 'high' } } : {}),
       ...(boundThinking ? { thinking: boundThinking } : {}),

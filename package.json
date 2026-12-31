@@ -83,6 +83,7 @@
   "scripts": {
     "version": "tsx scripts/generate-environment-reference.ts",
     "preinstall": "node check-node-version.cjs",
+    "postinstall": "node fix-pty-helper.cjs",
     "build": "npm run build --workspace packages/companion-core && node --max-old-space-size=4096 node_modules/typescript7/bin/tsc && node scripts/copy-sandbox-broker.mjs && node scripts/copy-bundled-skills.mjs && node scripts/copy-mobile-pwa-assets.mjs && node scripts/copy-design-assets.mjs && node scripts/strip-pack-excluded.mjs && node scripts/write-runtime-manifest.mjs",
     "build:bun": "npm run build --workspace packages/companion-core && bun node_modules/typescript7/bin/tsc && node scripts/copy-sandbox-broker.mjs && node scripts/copy-bundled-skills.mjs && node scripts/copy-mobile-pwa-assets.mjs && node scripts/copy-design-assets.mjs && node scripts/strip-pack-excluded.mjs && node scripts/write-runtime-manifest.mjs",
     "build:watch": "node node_modules/typescript7/bin/tsc --watch",
@@ -171,8 +172,10 @@
   ],
   "files": [
     "check-node-version.cjs",
+    "fix-pty-helper.cjs",
     "dist",
     "docs/catalog/inventory.json",
+    "docs/feature-map.json",
     "docs/catalog/README.md",
     "docs/environment-variables.md",
     "docs/voice-reachy.md",

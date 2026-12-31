@@ -1,3 +1,4 @@
+import { cleanPreviewValue, maskKeyCells, ToolPreview } from './tool-preview.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import type { ToolResult } from '../types/index.js';
@@ -48,6 +49,7 @@ export class CsvAnalyzeTool {
       }
 
       const rows = parseCsv(buffer.toString('utf8'), delimiter);
+      maskKeyCells(rows);
       if (rows.length === 0) {
         return { success: false, error: 'CSV is empty' };
       }
@@ -109,7 +111,7 @@ function renderMarkdown(
   maxPreview: number,
 ): string {
   const lines: string[] = [];
-  lines.push(`# CSV analysis: ${escapeMarkdown(filename)}`);
+  lines.push(`# CSV analysis: ${escapeMarkdown(cleanPreviewValue(filename))}`);
   lines.push('');
   lines.push(`- Rows: ${dataRows.length}`);
   lines.push(`- Columns: ${header.length}`);
@@ -119,11 +121,11 @@ function renderMarkdown(
   lines.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
 
   for (const column of columns) {
-    const stats = column.type === 'number'
+    const stats = column.type === 'number' && !ToolPreview.sensitiveColumn(column.name)
       ? numericStats(dataRows.map((row) => row[column.index] ?? ''))
       : null;
     lines.push([
-      `| ${escapeTableCell(column.name)}`,
+      `| ${escapeTableCell(cleanPreviewValue(column.name))}`,
       column.type,
       String(column.nonNulls),
       String(column.nulls),
@@ -141,10 +143,11 @@ function renderMarkdown(
     return lines.join('\n');
   }
 
-  lines.push(`| ${header.map((value) => escapeTableCell(value)).join(' | ')} |`);
+  lines.push(`| ${header.map((value) => escapeTableCell(cleanPreviewValue(value))).join(' | ')} |`);
   lines.push(`| ${header.map(() => '---').join(' | ')} |`);
   for (const row of dataRows.slice(0, maxPreview)) {
-    lines.push(`| ${row.map((value) => escapeTableCell(value)).join(' | ')} |`);
+    lines.push(`| ${row.map((value, index) => ToolPreview.sensitiveColumn(header[index] ?? '', value, header)
+      ? '[REDACTED]' : escapeTableCell(cleanPreviewValue(value))).join(' | ')} |`);
   }
 
   if (dataRows.length > maxPreview) {

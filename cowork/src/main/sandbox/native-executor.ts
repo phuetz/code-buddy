@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
 /**
  * Native Executor - Direct execution for Mac/Linux
  *
@@ -125,6 +126,7 @@ export class NativeExecutor implements SandboxExecutor {
 
     const workDir = cwd ? this.validatePath(cwd) : this.workspacePath;
     this.validateCommand(command, workDir);
+    assertHostLaunch();
 
     return new Promise((resolve) => {
       const isWindows = process.platform === 'win32';

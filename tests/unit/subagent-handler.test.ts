@@ -46,7 +46,7 @@ describe('handleSubagent — /subagent slash command', () => {
   });
 
   describe('info <name>', () => {
-    it('shows full details for Explore (READ-ONLY MODE prompt + restrictions)', () => {
+    it('shows full details for Explore (prompt + restrictions)', () => {
       const result = handleSubagent(['info', 'Explore']);
       expect(result.handled).toBe(true);
       const c = result.entry?.content as string;
@@ -54,8 +54,8 @@ describe('handleSubagent — /subagent slash command', () => {
       expect(c).toContain('Tools whitelist:');
       expect(c).toContain('Tools blacklist:');
       expect(c).toContain('System prompt:');
-      // Explore's strict READ-ONLY MODE phrase must be in the prompt preview
-      expect(c).toContain('READ-ONLY MODE');
+      // The prompt preview shows that it changes nothing
+      expect(c).toMatch(/change nothing/i);
     });
 
     it('shows code-reviewer with the new hardened blacklist (rc.4)', () => {

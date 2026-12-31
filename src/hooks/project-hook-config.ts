@@ -64,6 +64,17 @@ export function canExecuteLoadedHook(hook: object): boolean {
   return !source || canExecuteHooksAt(source.directory, source.file);
 }
 
+/** Only the approved command is shell source. Context stays on stdin and in env. */
+export function hookShell(command: string) {
+  return process.platform === 'win32'
+    ? {
+        executable: process.env.ComSpec ?? 'cmd.exe',
+        args: ['/d', '/v:off', '/s', '/c', `"${command}"`],
+        options: { windowsVerbatimArguments: true },
+      }
+    : { executable: 'sh', args: ['-c', command], options: {} };
+}
+
 export function buildHookEnv(): NodeJS.ProcessEnv {
   return new ShellEnvPolicy().buildEnv();
 }

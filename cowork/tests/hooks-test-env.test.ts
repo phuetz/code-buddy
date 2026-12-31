@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HooksBridge } from '../src/main/hooks/hooks-bridge';
+import { trustProjectFixtures } from '../../tests/helpers/project-trust.js';
+
+trustProjectFixtures();
 
 const MARKER = 'fixture-hook-secret-marker';
 const ENV_NAME = 'FIXTURE_HOOK_SECRET';

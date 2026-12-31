@@ -246,6 +246,7 @@ public class NativeInput {
         stdio: ['pipe', 'pipe', 'ignore'],
       });
 
+      this.daemonProcess.stdin?.on?.('error', () => {});
       this.daemonInterface = readline.createInterface({
         input: this.daemonProcess.stdout!,
         output: this.daemonProcess.stdin!,

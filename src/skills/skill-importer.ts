@@ -21,6 +21,7 @@ import { scanSkillFirewall, type SkillFirewallReport } from '../security/skill-s
 import { checkExecutablePayloads, disarmScripts, sha256File, loadExecAllowlist, allowlistLine, type ExecAllowlistEntry, type ExecutableFile } from '../security/skill-executable-gate.js';
 import { parseSkillFile, validateSkill } from './parser.js';
 import { importAgents, type AgentImportReport } from './agent-importer.js';
+import { SkillRegistryShutdownError } from './registry-errors.js';
 import { logger } from '../utils/logger.js';
 import { createSkillIgnore, type SkillIgnorePredicate } from './skill-ignore.js';
 
@@ -286,8 +287,9 @@ function firewallForImport(
 ): { report: SkillFirewallReport; unverifiedScripts: ExecutableFile[]; executables: ExecutableFile[] } {
   const report = scanSkillFirewall(skillDir, { ignoreRoot: gate.sourceRoot });
   const exec = checkExecutablePayloads(skillDir, gate);
-  if (exec.blocked) {
-    return { report: { ...report, verdict: 'quarantine', quarantineRequired: true, summary: exec.reason }, unverifiedScripts: [], executables: [] };
+  if (exec.blocked || report.findings.some(f => f.pattern === 'special-file-not-read')) {
+    const summary = exec.blocked ? exec.reason : 'Skill firewall could not read the entire package';
+    return { report: { ...report, verdict: 'quarantine', quarantineRequired: true, summary }, unverifiedScripts: [], executables: [] };
   }
   return { report, unverifiedScripts: exec.unverifiedScripts, executables: exec.executables };
 }
@@ -501,7 +503,9 @@ export async function importSkills(sourceDir: string, options: ImportOptions = {
       const { getSkillRegistry } = await import('./registry.js');
       await getSkillRegistry().reloadAll();
     } catch (err) {
-      logger.warn(`skill reload after import failed: ${err instanceof Error ? err.message : String(err)}`);
+      if (!(err instanceof SkillRegistryShutdownError)) {
+        logger.warn(`skill reload after import failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 

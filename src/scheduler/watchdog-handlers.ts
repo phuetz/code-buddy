@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 import { withGitSafety } from '../utils/git-safety.js';
 /**
  * No-agent watchdog handlers.
@@ -367,6 +368,8 @@ function spawnCapture(
   options: { cwd?: string; timeoutMs: number },
 ): Promise<{ exitCode: number | null; stdout: string; timedOut: boolean }> {
   return new Promise((resolve, reject) => {
+    const refusal = importedHostRefusal();
+    if (refusal) return reject(new Error(refusal.error));
     const child = spawn(executable, args, {
       cwd: options.cwd,
       shell: false,

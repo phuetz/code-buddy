@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { spawn } from 'child_process';
 import { access, readdir, readFile } from 'fs/promises';
 import { dirname, join, resolve } from 'path';
@@ -100,6 +101,7 @@ function firstDocstringLine(source: string): string {
 
 function runPython(scriptName: string, args: string[] = []): Promise<void> {
   return new Promise((resolveRun, rejectRun) => {
+    assertHostLaunch();
     const child = spawn('python3', [scriptName, ...args], {
       cwd: REPO_ROOT,
       stdio: 'inherit',

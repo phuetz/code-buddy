@@ -736,6 +736,7 @@ export async function getAllCodeBuddyTools(): Promise<CodeBuddyTool[]> {
         description: t.function.description ?? '',
         parameters: t.function.parameters,
         keywords: catalogMetadataFor(t.function.name)?.keywords,
+        when: catalogMetadataFor(t.function.name)?.when,
       })),
     );
   } catch {
@@ -771,6 +772,7 @@ export async function getRelevantTools(
   options: {
     maxTools?: number;
     minScore?: number;
+    reliability?: ReadonlyMap<string, number>;
     includeCategories?: ToolCategory[];
     excludeCategories?: ToolCategory[];
     alwaysInclude?: string[];
@@ -784,11 +786,14 @@ export async function getRelevantTools(
 
   const allTools = await getAllCodeBuddyTools();
 
-  // If RAG is disabled, return all tools
+  // Category restrictions also apply to callers that skip ranking.
   if (!useRAG) {
+    const eligible = options.includeCategories || options.excludeCategories
+      ? getToolSelector().filterByCategory(allTools, options.includeCategories, options.excludeCategories)
+      : allTools;
     return {
-      selectedTools: hydrateExposedToolSchemas(allTools),
-      scores: new Map(allTools.map(t => [t.function.name, 1])),
+      selectedTools: hydrateExposedToolSchemas(eligible),
+      scores: new Map(eligible.map(t => [t.function.name, 1])),
       classification: {
         categories: ['file_read', 'file_write', 'system'] as ToolCategory[],
         confidence: 1,
@@ -801,9 +806,13 @@ export async function getRelevantTools(
   }
 
   const preferred = integrationToolHints(query, allTools.map(tool => tool.function.name));
-  const selection = selectRelevantTools(query, allTools, maxTools, [
+  const alwaysInclude = [
     ...(options.alwaysInclude ?? ['view_file', 'bash']), ...preferred,
-  ]);
+  ];
+  const { includeCategories, excludeCategories } = options;
+  const selection = includeCategories || excludeCategories || options.reliability
+    ? getToolSelector().selectTools(query, allTools, { maxTools, alwaysInclude, includeCategories, excludeCategories, reliability: options.reliability })
+    : selectRelevantTools(query, allTools, maxTools, alwaysInclude);
   // Once selected, a deferred MCP tool must expose its argument schema.
   // Empty stubs otherwise force valid models to emit {} for required inputs.
   selection.selectedTools = hydrateExposedToolSchemas(selection.selectedTools);

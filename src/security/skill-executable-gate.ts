@@ -26,8 +26,13 @@
 import fs from 'fs';
 import path from 'path';
 import { createHash } from 'crypto';
+import { importedSkillRoots } from './imported-skill-roots.js';
+export { importedSkillRoots } from './imported-skill-roots.js';
 import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 import { logger } from '../utils/logger.js';
+import { BLOCKED_PATHS } from '../tools/bash/security-patterns.js';
+import { isPathInside } from './path-comparison.js';
+import { workspaceCredentialPaths } from './secret-files.js';
 
 /** Extensions interprétées ou chargées par un moteur d'exécution courant. */
 const EXECUTABLE_EXTENSIONS = new Set([
@@ -299,19 +304,21 @@ export function disarmScripts(destDir: string, relPaths: readonly string[]): voi
   }
 }
 
-/** Racines qui contiennent les skills importés (le dossier par défaut, plus l'environnement). */
-export function importedSkillRoots(env: NodeJS.ProcessEnv = process.env): string[] {
-  const roots = [getCodeBuddyPath('skills')];
-  for (const extra of (env.CODEBUDDY_IMPORTED_SKILL_ROOTS ?? '').split(path.delimiter)) {
-    if (extra.trim()) roots.push(path.resolve(extra.trim()));
-  }
-  const out = new Set<string>();
-  for (const r of roots) {
-    out.add(path.resolve(r));
-    try {
-      out.add(fs.realpathSync(r));
-    } catch { /* racine absente */ }
-  }
-  return [...out];
+/**
+ * The one inventory of what every engine hides: blocked system paths, imported skills
+ * and the credentials of the readable roots. An approved script is shown again by name.
+ */
+export function workspaceSandboxMasks(...[roots, home, env = process.env, exists]: Parameters<typeof workspaceCredentialPaths>): string[] {
+  return [...BLOCKED_PATHS.filter(file => path.isAbsolute(file)), ...importedSkillRoots(env),
+    ...workspaceCredentialPaths(roots, home, env, exists)];
 }
 
+/** Mounts of Bubblewrap. A folder is sealed only once its approved scripts are back in it. */
+export function bubblewrapMasks(hidden: Iterable<[string, boolean]>, visible: string[] = []): string[] {
+  const masks = [...hidden];
+  const bind = (files: string[]) => files.flatMap(file => ['--ro-bind', file, file]);
+  const below = (dir: string) => visible.filter(file => isPathInside(file, dir));
+  return [...bind(visible.filter(file => !masks.some(([dir]) => isPathInside(file, dir)))),
+    ...masks.flatMap(([file, directory]) => directory ? ['--tmpfs', file, ...bind(below(file)), '--remount-ro', file]
+      : ['--ro-bind', '/dev/null', file])];
+}

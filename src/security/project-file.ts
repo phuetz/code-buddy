@@ -4,7 +4,7 @@ import { instructionFileRefusal } from '../context/instruction-file-guard.js';
 import { type AtomicReadOptions, readJsonAtomicSync, readJsonAtomicSyncReadOnly } from '../utils/atomic-write.js';
 import { logger } from '../utils/logger.js';
 import { isSamePath } from './path-comparison.js';
-import { allowProjectConfig, isGlobalConfigDir, isProjectConfigTrusted } from './project-trust.js';
+import { allowProjectConfig, isGlobalConfigDir, isProjectConfigTrusted } from './project-trust-policy.js';
 
 type PolicyName = 'config.toml' | 'approval-mode.json' | 'permissions.json';
 type ConfigName = 'mcp.json' | 'mcp-profiles.json' | 'workspace.json' | 'mcp-servers.json' | 'ssh-hosts.json'

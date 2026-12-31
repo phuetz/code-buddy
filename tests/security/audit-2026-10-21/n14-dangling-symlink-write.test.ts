@@ -10,21 +10,18 @@
  *
  * Banc : `create_file`, `apply_patch`, la porte MCP `--allow-write` réels.
  */
+import { canCreateSymlink } from '../../setup/platform-fixtures.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { TextEditorTool } from '../../../src/tools/text-editor.js';
 import { applyPatchOps, parsePatch } from '../../../src/tools/apply-patch.js';
 import { isConfinedTarget } from '../../../src/agent/workspace-confine.js';
 import { ConfirmationService } from '../../../src/utils/confirmation-service.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../../src/workspace/workspace-isolation.js';
-import { makeTmpDir, removeTestDir, repoScratchRoot } from '../../helpers/tmp.js';
+import { makeTmpDir, removeTestDir } from '../../helpers/tmp.js';
 
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
-
-describe.skipIf(process.platform === 'win32')('audit n° 14 — écriture à travers un lien pendant', () => {
-  // Windows : créer un lien symbolique exige un privilège que la CI n'a pas.
+describe.skipIf(!canCreateSymlink())('audit n° 14 — écriture à travers un lien pendant', () => {
   let base: string;
   let ws: string;
   let outside: string;
@@ -32,8 +29,7 @@ describe.skipIf(process.platform === 'win32')('audit n° 14 — écriture à tra
 
   beforeEach(() => {
     previousCwd = process.cwd();
-    // Hors de /tmp : les dossiers temporaires sont inscriptibles par conception.
-    base = makeTmpDir('cb-audit-n14-', repoScratchRoot(REPO_ROOT));
+    base = makeTmpDir('cb-audit-n14-');
     ws = path.join(base, 'ws');
     outside = path.join(base, 'dehors');
     fs.mkdirSync(path.join(ws, '.git', 'hooks'), { recursive: true });
@@ -80,11 +76,20 @@ describe.skipIf(process.platform === 'win32')('audit n° 14 — écriture à tra
     expect(isConfinedTarget(ws, 'd.txt')).toBe(false);
   });
 
+  it('ne remplace pas un fichier existant derrière le lien interne', async () => {
+    fs.writeFileSync(path.join(ws, 'dedans.txt'), 'original');
+    const editor = new TextEditorTool();
+    editor.setBaseDirectory(ws);
+    const result = await editor.create('e.txt', 'remplacement');
+    expect(result.success).toBe(false);
+    expect(fs.readFileSync(path.join(ws, 'dedans.txt'), 'utf8')).toBe('original');
+  });
+
   it('accepte toujours un lien pendant qui reste dans le workspace', async () => {
     const editor = new TextEditorTool();
     editor.setBaseDirectory(ws);
     const result = await editor.create('e.txt', 'factice\n');
-    expect(result.success).toBe(true);
+    expect(result.success, result.error).toBe(true);
     expect(fs.readFileSync(path.join(ws, 'dedans.txt'), 'utf8')).toBe('factice\n');
   });
 });

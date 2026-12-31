@@ -243,15 +243,18 @@ function cloneMemoryMap(memories: Map<string, Memory>): Map<string, Memory> {
   ]));
 }
 
+function normalizeTags(tags: string[] | undefined): string[] | undefined {
+  return tags?.join(',').replace(/[\r\n\u2028\u2029]+/g, ' ')
+    .split(',').map((tag) => tag.trim()).filter(Boolean);
+}
+
 function mergeMemoryTags(
   priorTags: string[] | undefined,
   factSource: string | undefined,
   fallbackTags: string[] | undefined,
 ): string[] | undefined {
-  const sourceTags = factSource
-    ?.split(',')
-    .map((tag) => tag.trim())
-    .filter((tag) => tag.length > 0) ?? fallbackTags ?? [];
+  // Tags are written on one line: a label cannot add lines to the file.
+  const sourceTags = normalizeTags(factSource === undefined ? fallbackTags : [factSource]) ?? [];
   const tags = [...new Set([...(priorTags ?? []), ...sourceTags])];
   return tags.length > 0 ? tags : undefined;
 }
@@ -750,7 +753,7 @@ export class PersistentMemoryManager extends EventEmitter {
     // the forgetting pass never deletes, so an ordinary update made the entry
     // forgettable. Explicit options still win.
     const category: MemoryCategory = options.category ?? existing?.category ?? "context";
-    const tags = options.tags ?? existing?.tags;
+    const tags = normalizeTags(options.tags ?? existing?.tags);
     if (this.config.rejectExactDuplicates && existing?.value === normalizedValue
       && !(this.config.provenanceEnabled && (options.kind || options.provenance))) {
       return {
@@ -805,6 +808,19 @@ export class PersistentMemoryManager extends EventEmitter {
 
             // The map was cleared above — prior metadata lives in previousMemories.
             const prior = previousMemories.get(fKey);
+            // A new or rewritten fact is screened like a direct write.
+            if (prior?.value !== fValue) {
+              try {
+                this.assertMemoryWriteSafe(fKey, fValue);
+              } catch (error) {
+                if (!(error instanceof MemoryWriteRejectedError)) throw error;
+                // The key being written: keep the caller's value, not the old one.
+                if (fKey === normalizedKey) throw error;
+                logger.warn(`[FactsMemory] Reconciled fact not stored: ${error.message}`);
+                if (prior) memories.set(fKey, prior);
+                continue;
+              }
+            }
             memories.set(fKey, {
               key: fKey,
               value: fValue,
@@ -925,7 +941,7 @@ export class PersistentMemoryManager extends EventEmitter {
       value: normalizedValue,
       category: category ?? existing.category,
       updatedAt: new Date(),
-      tags: tags ?? existing.tags,
+      tags: normalizeTags(tags ?? existing.tags),
       ...(this.config.provenanceEnabled || options.kind || options.provenance ? {
         kind: options.kind ?? (category === 'preferences' ? 'preference' : 'hypothesis'),
         provenance: normalizeProvenance(options.provenance),
@@ -1515,7 +1531,7 @@ export class PersistentMemoryManager extends EventEmitter {
         continue;
       }
       const entry = line.match(
-        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\]]*)\])?, accessed \d+×, age \d+d, retention [\d.]+(?:, attribution ([A-Za-z0-9_-]+))?\): ([^\n]*)$/,
+        /^- \*\*(.+?)\*\* \((\w+)(?: \[([^\n]*?)\])?, accessed \d+×, age \d+d, retention [\d.]+(?:, attribution ([A-Za-z0-9_-]+))?\): ([^\n]*)$/,
       );
       if (!entry) continue;
       const [, entryKey, rawCategory, rawTags, encodedAttribution, value] = entry;
@@ -1629,7 +1645,11 @@ export class PersistentMemoryManager extends EventEmitter {
   /**
    * Clear old memories
    */
-  async forgetOlderThan(days: number, scope: "project" | "user" = "project"): Promise<number> {
+  async forgetOlderThan(
+    days: number,
+    scope: "project" | "user" = "project",
+    category?: string,
+  ): Promise<number> {
     this.assertScopeReadable(scope);
     const memories = scope === "project" ? this.projectMemories : this.userMemories;
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
@@ -1637,6 +1657,7 @@ export class PersistentMemoryManager extends EventEmitter {
     let count = 0;
 
     for (const [key, memory] of memories) {
+      if (category && memory.category !== category) continue;
       if (memory.updatedAt < cutoff && !isProtectedMemory(memory, forgettingConfig)) {
         memories.delete(key);
         count++;
@@ -1738,7 +1759,7 @@ export class PersistentMemoryManager extends EventEmitter {
             content += `  |${cont}\n`;
           }
           if (memory.tags && memory.tags.length > 0) {
-            content += `  Tags: ${memory.tags.join(", ")}\n`;
+            content += `  Tags: ${memory.tags.join(", ").replace(/[\r\n\u2028\u2029]+/g, " ")}\n`;
           }
           content += `${renderMemoryMeta(memory, this.config.provenanceEnabled)}\n`;
         }
@@ -1881,6 +1902,18 @@ export class PersistentMemoryManager extends EventEmitter {
         }
 
         const prior = priorProjectMemories.get(key);
+        // Same check as remember(): a new or rewritten fact that fails it is
+        // dropped, and the value already held under this key stays.
+        if (prior?.value !== value) {
+          try {
+            this.assertMemoryWriteSafe(key, value);
+          } catch (error) {
+            if (!(error instanceof MemoryWriteRejectedError)) throw error;
+            logger.warn(`[FactsMemory] Extracted fact not stored: ${error.message}`);
+            if (prior) this.projectMemories.set(key, prior);
+            continue;
+          }
+        }
         this.projectMemories.set(key, {
           key,
           value,

@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { checkAutomaticNetwork } from '../providers/model-egress.js';
 import fs from 'fs';
 import os from 'os';
@@ -499,6 +500,7 @@ export class BrowserOperatorExecutor {
           : process.env.BROWSERBASE_API_KEY ? 'BROWSERBASE' : 'LOCAL';
         if (stagehandEnvironment === 'BROWSERBASE') checkAutomaticNetwork('Browserbase');
         const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
+        assertHostLaunch();
         this.stagehand = new Stagehand({
           env: stagehandEnvironment,
           apiKey: process.env.BROWSERBASE_API_KEY,
@@ -514,6 +516,7 @@ export class BrowserOperatorExecutor {
               : {}),
           },
         }) as unknown as StagehandInstance;
+        assertHostLaunch();
         await this.stagehand.init();
         this.page = this.resolveActivePage();
       });

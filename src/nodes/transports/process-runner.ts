@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
 import { checkAutomaticNetwork } from '../../providers/model-egress.js';
 import { spawn, spawnSync, type SpawnOptions } from 'child_process';
 import type { ExecuteResult } from './base-transport.js';
@@ -15,6 +16,8 @@ export class TransportProcessRunner {
   private readonly running = new Set<RunningProcess>();
 
   run(binary: string, args: string[], timeout: number, options?: Pick<SpawnOptions, 'cwd' | 'env'>): Promise<ExecuteResult> {
+    const refusal = importedHostRefusal();
+    if (refusal) return Promise.resolve({ exitCode: 1, stdout: '', stderr: refusal.error });
     if (binary === 'ssh' || binary === 'scp' || binary === 'adb') checkAutomaticNetwork('remote device transfer');
     const group = process.platform !== 'win32';
     const child = spawn(binary, args, { ...options, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -1044,6 +1044,7 @@ async function createFasterWhisperWorker(
       logger.warn(`[speech] STT worker closed (code=${code}): ${stderr.trim().slice(0, 300)}`);
     }
   });
+  proc.stdin.on?.('error', err => settlePending(worker, new SpeechWorkerRequestError(err.message)));
   proc.on('error', (err) => {
     if (fasterWhisperWorker === worker) fasterWhisperWorker = null;
     settlePending(
@@ -1122,6 +1123,7 @@ async function createParakeetWorker(
       logger.warn(`[speech] Parakeet worker closed (code=${code}): ${stderr.trim().slice(0, 300)}`);
     }
   });
+  proc.stdin.on?.('error', err => settlePending(worker, new SpeechWorkerRequestError(err.message)));
   proc.on('error', (err) => {
     if (parakeetWorker === worker) parakeetWorker = null;
     settlePending(worker, worker.readySettled ? new SpeechWorkerRequestError(err.message) : err);
@@ -1534,6 +1536,7 @@ async function createSherpaRustWorker(
       );
     }
   });
+  proc.stdin.on?.('error', err => settlePending(worker, new SpeechWorkerRequestError(err.message)));
   proc.on('error', (err) => {
     if (sherpaRustWorker === worker) sherpaRustWorker = null;
     settlePending(worker, worker.readySettled ? new SpeechWorkerRequestError(err.message) : err);

@@ -11,6 +11,8 @@ import '../security/local-network.js';
  * - Memory limits via Worker resourceLimits
  */
 
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { parentPort } from 'worker_threads';
 import { createRequire } from 'module';
 
@@ -403,7 +405,7 @@ function validateMessage(message: unknown): message is WorkerMessage {
  */
 function validatePluginPath(pluginPath: string): boolean {
   // Must be absolute path
-  if (!pluginPath.startsWith('/')) {
+  if (!path.isAbsolute(pluginPath)) {
     return false;
   }
 
@@ -457,7 +459,7 @@ async function handleMessage(message: WorkerMessage) {
         // Dynamic import of the plugin
         // Note: We validate the path above but can't fully prevent all imports
         // The sandbox will block dangerous module imports
-        const module = await import(initData.pluginPath);
+        const module = await import(pathToFileURL(initData.pluginPath).href);
 
         // Validate that the module has a default export that's a constructor
         if (!module.default || typeof module.default !== 'function') {

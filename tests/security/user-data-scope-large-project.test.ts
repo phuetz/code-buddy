@@ -3,7 +3,8 @@
  * project whose `.venv/` is ignored by Git, a front-end project with tracked
  * assets, and the same layouts outside Git. Data files stay protected.
  */
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -50,6 +51,7 @@ beforeEach(() => {
   fs.mkdirSync(root);
   // A non-repository fixture must not discover a repository above the temporary directory.
   vi.stubEnv('GIT_CEILING_DIRECTORIES', base);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', undefined);
   vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '');
   write('calc.js', 'export function add(a, b) { return a - b; }\n');
 });
@@ -60,6 +62,168 @@ afterEach(() => {
 });
 
 describe('user-data scope on large real projects', () => {
+  it.each(['win32', 'linux', 'darwin'] as const)('filters Git redirects before listing files on %s', platform => {
+    const mixed = { git_dir: 'other', Git_Index_File: 'other', git_work_tree: 'other',
+      git_optional_locks: '1', Git_Terminal_Prompt: '1', Git_Config_Count: '1',
+      git_config_key_0: 'core.worktree', git_config_value_0: 'other', Git_Config_Parameters: 'other',
+      git_config_global: 'other', Git_Config_System: 'other', Git_Glob_Pathspecs: '1',
+      Git_Ceiling_Directories: 'other', Git_Exec_Path: 'other' };
+    const original = process.env;
+    const host = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const list = vi.spyOn(childProcess, 'execFileSync').mockReturnValue('');
+    try {
+      syncBuiltinESMExports();
+      process.env = { ...mixed, GIT_DIR: 'other', GIT_CONFIG_COUNT: '1', GIT_CONFIG_NOSYSTEM: '0',
+        GIT_CONFIG_KEY_0: 'core.worktree', GIT_CONFIG_VALUE_0: 'other', GIT_CONFIG_GLOBAL: 'other',
+        GIT_CONFIG_PARAMETERS: 'other', GIT_CONFIG_SYSTEM: 'other',
+        GIT_GLOB_PATHSPECS: '1', GIT_CEILING_DIRECTORIES: base, github_url: 'keep' };
+      createUserDataScope(root, query);
+      expect(list).toHaveBeenCalledTimes(3);
+      for (const [, , options] of list.mock.calls) {
+        expect(options?.env).toEqual({ ...(platform === 'win32' ? {} : mixed),
+          GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_CEILING_DIRECTORIES: fs.realpathSync.native(base), github_url: 'keep' });
+      }
+    } finally {
+      process.env = original;
+      host.mockRestore();
+      list.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it.each(['count', 'parameters', 'global', 'glob'])('keeps untracked and ignored data with inherited Git %s', kind => {
+    git(root, 'init', '--quiet');
+    write('.gitignore', 'private/\n');
+    write('mesures.csv');
+    write('private/clients.csv');
+    fill('private', 12, '.js');
+    // A fallback walk would exceed this limit, unlike Git's ignored-data pass.
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '6');
+    if (kind === 'count') {
+      vi.stubEnv('GIT_CONFIG_COUNT', 'invalid');
+    } else if (kind === 'parameters') {
+      vi.stubEnv('GIT_CONFIG_PARAMETERS', "'unterminated");
+    } else if (kind === 'global') {
+      const config = path.join(base, 'global');
+      fs.writeFileSync(config, '[invalid\n');
+      vi.stubEnv('GIT_CONFIG_GLOBAL', config);
+    } else {
+      vi.stubEnv('GIT_GLOB_PATHSPECS', '1');
+    }
+    // Prove the inherited setting really breaks the Git command under test.
+    expect(() => git(root, '--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '--', 'private')).toThrow();
+
+    const scope = createUserDataScope(root, query);
+    for (const file of ['mesures.csv', 'private/clients.csv']) {
+      expect(scope.paths).toContain(path.join(root, file));
+      expect(writeRefused(file, scope)).toBe(true);
+    }
+  });
+
+  it.each(['global', 'XDG', 'local'])('counts files ignored only via %s exclusions and protects their data', kind => {
+    git(root, 'init', '--quiet');
+    write('exports/clients.csv');
+    fill('exports', 12, '.js');
+    vi.stubEnv('HOME', base);
+    vi.stubEnv('XDG_CONFIG_HOME', base);
+    const excludes = kind === 'XDG' ? path.join(base, 'git', 'ignore') : path.join(base, 'custom');
+    fs.mkdirSync(path.dirname(excludes), { recursive: true });
+    fs.writeFileSync(excludes, 'exports/\n');
+    if (kind !== 'XDG') {
+      git(root, 'config', kind === 'global' ? '--global' : '--local', 'core.excludesFile', excludes);
+    }
+    git(root, 'check-ignore', '--quiet', 'exports/clients.csv');
+
+    const scope = createUserDataScope(root, query);
+    expect(scope.paths).toContain(path.join(root, 'exports', 'clients.csv'));
+    expect(writeRefused('exports/clients.csv', scope)).toBe(true);
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '6');
+    expect(() => createUserDataScope(root, query)).toThrow(/project scan limit exceeded/);
+  });
+
+  it.skipIf(process.platform === 'win32')('honours safe.directory for Git ownership checks before listing', () => {
+    git(root, 'init', '--quiet');
+    write('.gitignore', 'out/\n');
+    write('clients.csv');
+    fill('out', 12, '.js');
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '6');
+    vi.stubEnv('HOME', base);
+    vi.stubEnv('XDG_CONFIG_HOME', base);
+    vi.stubEnv('LC_ALL', 'C');
+    // Set Git's own test switch AFTER the inherited GIT_* filter. The shim
+    // forwards every argument and the remaining environment to the real Git.
+    fs.writeFileSync(path.join(base, 'git'), '#!/bin/sh\nexport PATH="${PATH#*:}" GIT_TEST_ASSUME_DIFFERENT_OWNER=1\nexec git "$@"\n', { mode: 0o700 });
+    vi.stubEnv('PATH', base + path.delimiter + process.env.PATH);
+    const list = () => execFileSync('git', ['ls-files'], { cwd: root, stdio: 'pipe' });
+    fs.writeFileSync(path.join(base, '.gitconfig'), '[safe]\n\tdirectory =\n');
+    expect(list).toThrow(/dubious ownership/);
+    expect(() => createUserDataScope(root, query)).toThrow(/project scan limit exceeded/);
+    git(base, 'config', '--global', '--add', 'safe.directory', root);
+    expect(list).not.toThrow();
+    expect(createUserDataScope(root, query).paths).toEqual([path.join(root, 'clients.csv')]);
+  });
+
+  it('ignores a local core.worktree pointing at an empty directory', () => {
+    git(root, 'init', '--quiet');
+    write('clients.csv');
+    const empty = path.join(base, 'empty');
+    fs.mkdirSync(empty);
+    git(root, 'config', 'core.worktree', empty);
+    expect(execFileSync('git', ['ls-files', '--others'], { cwd: root, encoding: 'utf8' })).toBe('');
+    const scope = createUserDataScope(root, query);
+    expect(scope.paths).toContain(path.join(root, 'clients.csv'));
+    expect(writeRefused('clients.csv', scope)).toBe(true);
+  });
+
+  it('visits an embedded repository under an ignored directory', () => {
+    git(root, 'init', '--quiet');
+    write('.gitignore', 'private/\n');
+    write('private/subrepo/clients.csv');
+    git(path.join(root, 'private', 'subrepo'), 'init', '--quiet');
+    const scope = createUserDataScope(root, query);
+    expect(scope.paths).toContain(path.join(root, 'private', 'subrepo', 'clients.csv'));
+    expect(writeRefused('private/subrepo/clients.csv', scope)).toBe(true);
+  });
+
+  it.each(['linked worktree', 'submodule'])('keeps tracked and untracked data in a %s', kind => {
+    git(root, 'init', '--quiet');
+    write('tracked.csv');
+    git(root, 'add', 'tracked.csv');
+    git(root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'seed');
+    const tree = path.join(base, 'tree');
+    if (kind === 'linked worktree') {
+      git(root, 'worktree', 'add', '-q', '--detach', tree);
+    } else {
+      git(base, 'init', '--quiet');
+      git(base, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', root, 'tree');
+    }
+    fs.writeFileSync(path.join(tree, 'clients.csv'), '');
+    expect(fs.statSync(path.join(tree, '.git')).isFile()).toBe(true);
+    if (kind === 'submodule') {
+      expect(createUserDataScope(base, query).paths).toContain(path.join(tree, 'clients.csv'));
+    }
+    // A fallback walk would also count the .git file.
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '2');
+    const scope = createUserDataScope(tree, query);
+    for (const name of ['tracked.csv', 'clients.csv']) {
+      expect(scope.paths).toContain(path.join(tree, name));
+      expect(writeRefused(name, scope)).toBe(true);
+    }
+  });
+
+  it('protects long untracked and ignored paths with global core.longpaths', () => {
+    git(root, 'init', '--quiet');
+    vi.stubEnv('HOME', base);
+    git(root, 'config', '--global', 'core.longpaths', 'true');
+    write('.gitignore', 'out/\n');
+    const deep = 'long-directory/'.repeat(18);
+    const files = [deep + 'clients.csv', 'out/' + deep + 'clients.csv'];
+    for (const file of files) write(file);
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '6');
+    const scope = createUserDataScope(root, query);
+    for (const file of files) expect(scope.paths).toContain(path.join(root, file));
+  });
+
   it('Python project: a .venv ignored by Git is not visited, untracked data stays protected', () => {
     git(root, 'init', '--quiet');
     write('.gitignore', '.venv/\n');

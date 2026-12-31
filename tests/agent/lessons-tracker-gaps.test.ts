@@ -245,6 +245,8 @@ describe('LessonsTracker (gap coverage)', () => {
   // --------------------------------------------------------------------------
 
   describe('merge behavior', () => {
+    beforeEach(() => { vi.stubEnv('CODEBUDDY_HOME', undefined); });
+    afterEach(() => vi.unstubAllEnvs());
     it('should prefer project item over global item with same id', () => {
       // Write global
       const globalDir = path.join(fakeHome.path, '.codebuddy');
@@ -343,47 +345,24 @@ describe('LessonsTracker (gap coverage)', () => {
   describe('buildContextBlock() usage recording (GAP-2)', () => {
     afterEach(() => {
       vi.restoreAllMocks();
+      vi.unstubAllEnvs();
       resetLessonProvenanceIndex();
     });
 
-    it('records usage(lessonId, activeRunId) once per injected lesson', async () => {
-      vi.spyOn(RunStore, 'getInstance').mockReturnValue({
+    it.each([undefined, 'false', 'true'])('never infers a run from the singleton (outcomes %s)', async flag => {
+      vi.stubEnv('CODEBUDDY_LESSON_OUTCOMES', flag);
+      const singleton = vi.spyOn(RunStore, 'getInstance').mockReturnValue({
         getCurrentRunId: () => 'run-gap2',
       } as unknown as RunStore);
-      const recordUsage = vi.spyOn(LessonProvenanceIndex.prototype, 'recordUsage').mockImplementation(() => {});
-
+      const recordUsage = vi.spyOn(LessonProvenanceIndex.prototype, 'recordUsage');
       const tracker = createTracker();
       tracker.add('RULE', 'Always run the touched test file', 'manual');
-
+      await tracker.whenWritesComplete();
       const block = tracker.buildContextBlock();
       expect(block).toContain('<lessons_context>');
-
-      // recording happens off the hot path in a background microtask
-      await vi.waitFor(() => expect(recordUsage).toHaveBeenCalled());
-      expect(recordUsage).toHaveBeenCalledTimes(1);
-      expect(recordUsage).toHaveBeenCalledWith(expect.any(String), 'run-gap2');
-    });
-
-    it('does not re-record on a second injection within the 5s cache window', async () => {
-      vi.spyOn(RunStore, 'getInstance').mockReturnValue({
-        getCurrentRunId: () => 'run-gap2',
-      } as unknown as RunStore);
-      const recordUsage = vi.spyOn(LessonProvenanceIndex.prototype, 'recordUsage').mockImplementation(() => {});
-
-      const tracker = createTracker();
-      tracker.add('RULE', 'Prefer the dedicated tool over a shell command', 'manual');
-
-      // First build fires the background record.
-      tracker.buildContextBlock();
-      await vi.waitFor(() => expect(recordUsage).toHaveBeenCalledTimes(1));
-
-      recordUsage.mockClear();
-
-      // Second build inside the 5s cache window returns the cached block and must
-      // NOT fire recordUsage again (this is what makes per-turn injection cheap).
-      const cached = tracker.buildContextBlock();
-      expect(cached).toContain('<lessons_context>');
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(tracker.buildContextBlock()).toBe(block);
+      await vi.dynamicImportSettled();
+      expect(singleton).not.toHaveBeenCalled();
       expect(recordUsage).not.toHaveBeenCalled();
     });
 

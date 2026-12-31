@@ -99,7 +99,8 @@ Required fields:
 - `repo`: absolute workspace path.
 - `task`: one clear change request.
 - `allowedPaths`: files or directory globs the cell may edit.
-- `verification`: commands that prove completion.
+- `verification`: commands that prove completion. You write them: only these, word for word, may run without
+  anyone to approve them. A check proposed by a model for a subtask or a correction is blocked.
 - `riskLevel`: `low`, `medium`, or `high`.
 
 Optional fields:
@@ -211,13 +212,25 @@ buddy autonomous-code --task-file task.json --autonomy-preset overnight --genera
 iterations, the estimated LLM spend guard to $10, and the per-command
 verification timeout to 300000 ms. Explicit `--max-iterations`,
 `--max-cost-usd`, or `--verification-timeout-ms` flags still win, so operators
-can tighten or widen any guardrail per run.
-If no `--run-id` is supplied, the CLI creates an `overnight-*` run id, writes an
-initial checkpoint under `CODEBUDDY_HOME/runs/<runId>/state.json`, and includes
-`runId` plus `checkpointPath` in JSON output so the run can be resumed with
-`--resume <runId>`.
-The overnight preset also writes an `overnight-manifest.json` next to the
-checkpoint by default. That manifest records the run id, checkpoint path,
+can tighten or widen any guardrail per run. When a run is resumed, the budgets saved
+with it also win over the preset. Each limit defaults to the smallest value
+saved in the checkpoint, the adjacent `overnight-manifest.json` and any
+explicit manifest, even without a preset. An explicit 120000 ms
+timeout stays in force, including in older checkpoints where the origin of that
+value is unknown.
+
+If no `--run-id` is supplied, the CLI creates an `overnight-*` run id.
+Only `--apply-edits` can save a checkpoint under
+`CODEBUDDY_HOME/runs/<runId>/state.json`. Read-only calls can use a recovery
+copy in memory without repairing the file. If no checkpoint can be loaded,
+even `--apply-edits` leaves the saved manifest and default diagnostics untouched.
+When previewing a saved edit run or resuming an unreadable checkpoint, repeated
+supervision and dispatch paths are ignored. Name distinct paths to request copies.
+A fresh preview or check has no checkpoint. Use the original task file again to start a new run.
+The overnight preset writes `overnight-manifest.json` in the run directory.
+Without a checkpoint the manifest has no resume or supervision command.
+When a checkpoint is available, JSON output includes `runId` and
+`checkpointPath` for `--resume <runId>`. That manifest records the run id, checkpoint path,
 budget guards, Fleet collaboration posture, artifact paths, the execution
 profile needed to continue the same apply/preview/verification flow, and a
 copyable `--resume-from-manifest` command plus a copyable
@@ -231,7 +244,17 @@ operators can prove whether Fleet collaboration was actually attempted. Use
 in an operations directory instead. A later process can resume from that file
 with `--resume-from-manifest <path>`; the CLI reuses the manifest run id,
 budgets, execution profile, and diagnostic artifact paths unless explicit flags
-override them.
+override them. To replay a profile that applies edits, pass `--apply-edits` with
+`--resume-from-manifest`, `--supervise-from-manifest` or
+`--recover-from-supervision`. A bare call on a profile that applies edits or runs
+checks exits before the run and names the actions it would have taken. Use
+`--preview-edits` to inspect the proposal or `--run-verification` to request the
+declared checks. The commands stored in the manifest already carry these flags.
+Preparing a proposal with `--generate-edit-proposal-file` alone runs no saved check
+and leaves the files of the saved run unchanged. `AfterRunComplete` hooks can run any
+command. For `autonomous-code` they run in the contract repository only after
+this invocation has successfully applied edits with `--apply-edits`. Refusals,
+failures, rollbacks and replaying saved results do not trigger them.
 For unattended watchdog-style runs, use `--supervise-from-manifest <path>` with
 `--supervise-cycles <count>` and `--supervise-sleep-ms <ms>` to run repeated,
 bounded resume cycles from the same manifest. Without explicit overrides, the
@@ -307,7 +330,8 @@ those artifacts exist, so restarting from the handoff keeps one continuous audit
 surface. Use `--recover-from-supervision <path>` to restart the watchdog
 directly from the recovery handoff; the CLI reuses the handoff's source
 manifest, supervision thresholds, JSONL event path, Fleet triage paths, and
-recovery path unless explicit flags override them.
+recovery path unless explicit flags override them. The handoff grants no
+permission: add `--apply-edits` to continue a run that applies edits.
 For the same preset, the CLI also writes `report.json`,
 `workflow-progress.json`, and `workflow-events.json` next to the checkpoint
 unless explicit `--report-file`, `--workflow-progress-file`, or
@@ -912,8 +936,8 @@ It currently:
   is provided and the preflight gate passes;
 - choose `--autonomy-preset overnight` for longer unattended runs while keeping
   per-run overrides explicit;
-- auto-create a resumable `overnight-*` checkpoint id when the overnight preset
-  is used without `--run-id`;
+- assign an `overnight-*` run id when the overnight preset is used without
+  `--run-id` and save a checkpoint only with `--apply-edits`;
 - write an overnight manifest with the checkpoint path, artifact paths, Fleet
   posture, budget guards, resumable execution profile, resume command,
   audit command, and eight-hour supervise command;

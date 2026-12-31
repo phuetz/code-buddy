@@ -31,6 +31,8 @@ export interface AtomicWriteOptions {
   /** State files default to owner-only permissions. */
   mode?: number;
   fileSystem?: AtomicWriteFileSystem;
+  /** Recheck a caller's lock immediately before each asynchronous replacement. */
+  beforeRename?: () => void;
 }
 
 export interface AtomicReadOptions<T> extends AtomicWriteOptions {
@@ -126,6 +128,7 @@ async function writeFileAtomicDirect(
     // same durable temporary and never delete the existing destination to retry.
     for (let retry = 0; ; retry++) {
       try {
+        options.beforeRename?.();
         await fileSystem.rename(temporaryPath, filePath);
         break;
       } catch (error) {
@@ -330,6 +333,8 @@ export async function readJsonAtomic<T>(
   filePath: string,
   fallback: T,
   options: AtomicReadOptions<T> & {
+    /** Use a recovery copy in memory without replacing or creating the primary file. */
+    persistRecovery?: boolean;
     /** Serialize recovery with writers or deleters while leaving healthy reads lock-free. */
     withRecoveryLock?: (recover: () => Promise<T>) => Promise<T>;
   } = {},
@@ -377,7 +382,7 @@ export async function readJsonAtomic<T>(
         const { withRecoveryLock, ...lockedOptions } = options;
         return await withRecoveryLock(() => readJsonAtomic(filePath, fallback, lockedOptions));
       }
-      await writeJsonAtomic(filePath, value, options);
+      if (options.persistRecovery !== false) await writeJsonAtomic(filePath, value, options);
       return value as T;
     } catch {
       // Try the next recovery candidate.

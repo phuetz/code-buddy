@@ -60,6 +60,9 @@ function readCorePackageIdentity(root) {
 }
 
 export function resolveSourceRevision(root, env = process.env, run = spawnSync) {
+  // CI metadata is a fallback for exported sources. A checkout speaks for itself.
+  const checkout = gitRevision(root, run);
+  if (checkout) return checkout;
   for (const [name, value] of [
     ['CODEBUDDY_SOURCE_REVISION', env.CODEBUDDY_SOURCE_REVISION],
     ['GITHUB_SHA', env.GITHUB_SHA],
@@ -76,6 +79,10 @@ export function resolveSourceRevision(root, env = process.env, run = spawnSync) 
       };
     }
   }
+  return null;
+}
+
+function gitRevision(root, run) {
   try {
     const result = run('git', ['rev-parse', '--verify', 'HEAD'], {
       cwd: root,

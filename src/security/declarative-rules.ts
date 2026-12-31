@@ -1,3 +1,5 @@
+import { tokenizeSimple } from './bash-parser.js';
+import { analyzeShellCommand, projectRoots, refusalWords, refusedByRule, type CommandAnalysis } from './command-analysis.js';
 import { previewText } from './project-file.js';
 /**
  * Declarative Permission Rules
@@ -149,250 +151,15 @@ function extractPrimaryArg(toolName: string, toolArgs: Record<string, unknown>):
   );
 }
 
-interface BashCommandAnalysis {
-  /** Top-level commands separated by shell control operators. */
-  commands: string[];
-  /** Commands nested in executable substitutions, used for strict deny matching. */
-  nestedCommands: string[];
-  /** Syntax that must never be auto-approved by a broad allow rule. */
-  unsafeForAllow: boolean;
-}
-
-type ShellQuote = 'none' | 'single' | 'double' | 'backtick';
-
-/** Find the closing parenthesis for a shell substitution starting at `openIndex`. */
-function findClosingParen(input: string, openIndex: number): number {
-  let depth = 0;
-  let quote: ShellQuote = 'none';
-  let escaped = false;
-
-  for (let i = openIndex; i < input.length; i++) {
-    const ch = input[i];
-
-    if (escaped) {
-      escaped = false;
-      continue;
+/** Raw spellings remain denial candidates. Normalization never grants permission. */
+export function bashDenyCandidates(command: string, analysis = analyzeShellCommand(command)): string[] {
+  const candidates = new Set(analysis.variants);
+  for (const { raw } of analysis.commands) candidates.add(raw);
+  for (const group of [analysis.commands, refusalWords(analysis)]) {
+    for (const { name, args, operands, verbIndex } of group) {
+      candidates.add([name, ...args].join(' ')).add([name, ...operands].join(' '));
+      if (verbIndex) candidates.add([name, ...args.slice(verbIndex)].join(' '));
     }
-    if (ch === '\\' && quote !== 'single') {
-      escaped = true;
-      continue;
-    }
-
-    if (quote === 'single') {
-      if (ch === "'") quote = 'none';
-      continue;
-    }
-    if (quote === 'double') {
-      if (ch === '"') quote = 'none';
-      continue;
-    }
-    if (quote === 'backtick') {
-      if (ch === '`') quote = 'none';
-      continue;
-    }
-
-    if (ch === "'") {
-      quote = 'single';
-    } else if (ch === '"') {
-      quote = 'double';
-    } else if (ch === '`') {
-      quote = 'backtick';
-    } else if (ch === '(') {
-      depth++;
-    } else if (ch === ')') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-
-  return -1;
-}
-
-function findClosingBacktick(input: string, openIndex: number): number {
-  let escaped = false;
-  for (let i = openIndex + 1; i < input.length; i++) {
-    const ch = input[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (ch === '`') return i;
-  }
-  return -1;
-}
-
-/**
- * Analyze shell control operators without treating quoted text as executable.
- *
- * Command/process substitutions are deliberately never auto-approved: a rule
- * matching the visible outer command cannot describe the command executed by
- * the shell at runtime. Their contents are still collected so deny rules keep
- * strict precedence.
- */
-function analyzeBashCommand(command: string, depth: number = 0): BashCommandAnalysis {
-  if (depth > 8) {
-    return { commands: [command.trim()].filter(Boolean), nestedCommands: [], unsafeForAllow: true };
-  }
-
-  const commands: string[] = [];
-  const nestedCommands: string[] = [];
-  let current = '';
-  let quote: Exclude<ShellQuote, 'backtick'> = 'none';
-  let escaped = false;
-  let unsafeForAllow = false;
-  let justSplit = false;
-
-  const pushCurrent = (): void => {
-    const segment = current.trim();
-    if (segment) {
-      commands.push(segment);
-    } else {
-      unsafeForAllow = true;
-    }
-    current = '';
-    justSplit = true;
-  };
-
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i];
-    const next = command[i + 1];
-
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      justSplit = false;
-      continue;
-    }
-    if (ch === '\\' && quote !== 'single') {
-      current += ch;
-      escaped = true;
-      justSplit = false;
-      continue;
-    }
-
-    if (quote === 'single') {
-      current += ch;
-      if (ch === "'") quote = 'none';
-      justSplit = false;
-      continue;
-    }
-    if (ch === "'" && quote === 'none') {
-      quote = 'single';
-      current += ch;
-      justSplit = false;
-      continue;
-    }
-    if (ch === '"') {
-      quote = quote === 'double' ? 'none' : 'double';
-      current += ch;
-      justSplit = false;
-      continue;
-    }
-
-    // Backticks execute even inside double quotes, but are literals in single quotes.
-    if (ch === '`') {
-      unsafeForAllow = true;
-      const closing = findClosingBacktick(command, i);
-      if (closing < 0) {
-        current += command.slice(i);
-        i = command.length;
-        break;
-      }
-      const inner = analyzeBashCommand(command.slice(i + 1, closing), depth + 1);
-      nestedCommands.push(...inner.commands, ...inner.nestedCommands);
-      current += command.slice(i, closing + 1);
-      i = closing;
-      justSplit = false;
-      continue;
-    }
-
-    const isCommandSubstitution = ch === '$' && next === '(';
-    const isProcessSubstitution = quote === 'none' && (ch === '<' || ch === '>') && next === '(';
-    if (isCommandSubstitution || isProcessSubstitution) {
-      unsafeForAllow = true;
-      const openIndex = i + 1;
-      const closing = findClosingParen(command, openIndex);
-      if (closing < 0) {
-        current += command.slice(i);
-        i = command.length;
-        break;
-      }
-      const inner = analyzeBashCommand(command.slice(openIndex + 1, closing), depth + 1);
-      nestedCommands.push(...inner.commands, ...inner.nestedCommands);
-      current += command.slice(i, closing + 1);
-      i = closing;
-      justSplit = false;
-      continue;
-    }
-
-    if (quote === 'none') {
-      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-        pushCurrent();
-        i++;
-        continue;
-      }
-      if (ch === '|' || ch === ';' || ch === '\n' || (ch === '&' && next !== '>')) {
-        pushCurrent();
-        continue;
-      }
-      // Parenthesized groups and subshells need a richer policy than a prefix glob.
-      if (ch === '(' || ch === ')' ||
-          ((ch === '{' || ch === '}') && !current.trim())) {
-        unsafeForAllow = true;
-        pushCurrent();
-        continue;
-      }
-    }
-
-    current += ch;
-    justSplit = false;
-  }
-
-  if (current.trim()) {
-    commands.push(current.trim());
-  } else if (justSplit) {
-    unsafeForAllow = true;
-  }
-  if (quote !== 'none' || escaped || commands.length === 0) unsafeForAllow = true;
-
-  return { commands, nestedCommands, unsafeForAllow };
-}
-
-/**
- * Every command a deny rule must see for `command`: the raw text, each
- * top-level command split on shell control operators, and the commands
- * nested in substitutions. Shared with the user deny guard
- * (`bash-allowlist/deny-guard.ts`) so both deny paths split identically.
- */
-export function bashDenyCandidates(command: string): string[] {
-  const analysis = analyzeBashCommand(command);
-  const candidates = new Set([command, ...analysis.commands, ...analysis.nestedCommands]);
-  // Remove wrappers for DENY matching only: never broaden an allow rule.
-  // Quoted values stay together, including values assembled from quoted parts.
-  const token = String.raw`(?:[^\s'"\\]|\\.|'[^']*'|"(?:\\.|[^"\\])*")+`;
-  const assignment = new RegExp(String.raw`^[A-Za-z_][A-Za-z0-9_]*=(?:${token})?\s+`);
-  const envOption = new RegExp(String.raw`^(?:-u|--unset|-C|--chdir)\s+${token}\s+`);
-  for (const candidate of [...candidates]) {
-    let stripped = candidate.trim();
-    let previous: string;
-    do {
-      previous = stripped;
-      stripped = stripped.replace(assignment, '');
-    } while (stripped !== previous);
-    if (/^env\s/.test(stripped)) {
-      stripped = stripped.replace(/^env\s+/, '');
-      do {
-        previous = stripped;
-        stripped = stripped.replace(assignment, '')
-          .replace(/^(?:-i|--ignore-environment|--|-|--unset=\S+|--chdir=\S+)\s+/, '')
-          .replace(envOption, '');
-      } while (stripped !== previous);
-    }
-    if (stripped) candidates.add(stripped);
   }
   return [...candidates];
 }
@@ -401,19 +168,14 @@ export function bashDenyCandidates(command: string): string[] {
 // Permission Checker
 // ============================================================================
 
-/** Cached permissions from settings */
-let _permissionsCache: DeclarativePermissions | null = null;
-let _permissionsCachePath: string | null = null;
-/** mtime + size of the cached file: an edit during the session reloads it. */
-let _permissionsCacheStamp: string | null = null;
+/** Permissions by settings file. The stamp (mtime + size) reloads a file edited during the session. */
+const permissionsCache = new Map<string, { stamp: string; permissions: DeclarativePermissions }>();
 
 /**
  * Clear cached permissions (for testing or reload).
  */
 export function clearPermissionsCache(): void {
-  _permissionsCache = null;
-  _permissionsCachePath = null;
-  _permissionsCacheStamp = null;
+  permissionsCache.clear();
 }
 
 function settingsStamp(settingsPath: string): string {
@@ -435,9 +197,8 @@ export function loadPermissions(projectRoot: string = process.cwd()): Declarativ
   // The folder trust decision is part of the key: `buddy trust` takes effect at once.
   const stamp = `${settingsStamp(settingsPath)}:${isProjectConfigTrusted(projectRoot) ? 'trusted' : 'untrusted'}`;
 
-  if (_permissionsCache && _permissionsCachePath === settingsPath && _permissionsCacheStamp === stamp) {
-    return _permissionsCache;
-  }
+  const cached = permissionsCache.get(settingsPath);
+  if (cached?.stamp === stamp) return cached.permissions;
 
   let permissions: DeclarativePermissions = {};
 
@@ -463,9 +224,7 @@ export function loadPermissions(projectRoot: string = process.cwd()): Declarativ
     }
   }
 
-  _permissionsCache = permissions;
-  _permissionsCachePath = settingsPath;
-  _permissionsCacheStamp = stamp;
+  permissionsCache.set(settingsPath, { stamp, permissions });
   return permissions;
 }
 
@@ -477,7 +236,7 @@ function matchesRule(
   toolName: string,
   primaryArg: string | null,
   projectRoot: string,
-  options: { canonicalPath?: boolean } = {},
+  options: { canonicalPath?: boolean; rootFile?: boolean } = {},
 ): boolean {
   const parsed = parseRule(rule);
 
@@ -531,6 +290,12 @@ function matchesRule(
 
   // Fallback: simple wildcard matching for bash commands etc.
   const regex = patternToRegex(parsed.argPattern);
+  // A file deny rule without a folder names a file of the project root,
+  // however that file is written.
+  if (isPathTool && options.rootFile) {
+    const relative = path.relative(projectRoot, path.resolve(projectRoot, primaryArg));
+    if (regex.test(relative.replace(/\\/g, '/'))) return true;
+  }
   return regex.test(primaryArg);
 }
 
@@ -546,17 +311,28 @@ export function checkDeclarativePermission(
   toolName: string,
   toolArgs: Record<string, unknown>,
   projectRoot: string = process.cwd(),
+  parsed?: CommandAnalysis,
 ): PermissionDecision {
-  return explainDeclarativePermission(toolName, toolArgs, projectRoot).decision;
+  return explainDeclarativePermission(toolName, toolArgs, projectRoot, parsed).decision;
 }
 
 export function explainDeclarativePermission(
   toolName: string,
   toolArgs: Record<string, unknown>,
   projectRoot: string = process.cwd(),
+  parsed?: CommandAnalysis,
 ): DeclarativePermissionExplanation {
+  // The refusals of a project hold in each of its folders, from the folder that declares them.
+  if (normalizePermissionToolName(toolName) === 'bash') {
+    for (const root of projectRoots(projectRoot).slice(1)) {
+      const { deny } = loadPermissions(root);
+      const refusal = deny?.length && explainDeclarativePermissionFromPermissions(toolName, toolArgs, { deny }, root,
+        parsed ?? analyzeShellCommand(extractPrimaryArg(toolName, toolArgs) ?? '', projectRoot));
+      if (refusal && refusal.decision === 'deny') return refusal;
+    }
+  }
   const permissions = loadPermissions(projectRoot);
-  return explainDeclarativePermissionFromPermissions(toolName, toolArgs, permissions, projectRoot);
+  return explainDeclarativePermissionFromPermissions(toolName, toolArgs, permissions, projectRoot, parsed);
 }
 
 export function explainDeclarativePermissionFromPermissions(
@@ -564,27 +340,27 @@ export function explainDeclarativePermissionFromPermissions(
   toolArgs: Record<string, unknown>,
   permissions: DeclarativePermissions,
   projectRoot: string = process.cwd(),
+  parsed?: CommandAnalysis,
 ): DeclarativePermissionExplanation {
   const primaryArg = extractPrimaryArg(toolName, toolArgs);
 
   // Bash control operators are evaluated command by command. Deny rules are
   // checked against the raw command too, so parsing can never weaken a deny.
   if (normalizePermissionToolName(toolName) === 'bash' && primaryArg) {
-    const analysis = analyzeBashCommand(primaryArg);
-    const denyCandidates = bashDenyCandidates(primaryArg);
+    const analysis = parsed ?? analyzeShellCommand(primaryArg, projectRoot);
+    const denyCandidates = permissions.deny?.length ? bashDenyCandidates(primaryArg, analysis) : [];
 
-    for (const candidate of [...new Set(denyCandidates)]) {
-      const deniedBy = findMatchingRule(permissions.deny, toolName, candidate, projectRoot);
-      if (deniedBy) {
-        logger.debug(`Declarative deny: Bash command blocked by "${candidate}"`);
-        return { decision: 'deny', matchedRule: deniedBy };
-      }
+    for (const rule of permissions.deny ?? []) {
+      const { toolName: tool, argPattern } = parseRule(rule);
+      if (normalizePermissionToolName(tool) !== 'bash') continue;
+      if (!argPattern || denyCandidates.some(candidate => matchesRule(rule, toolName, candidate, projectRoot)) ||
+          refusedByRule(tokenizeSimple(argPattern), analysis, false, [projectRoot])) return { decision: 'deny', matchedRule: rule };
     }
 
-    if (analysis.unsafeForAllow) return { decision: 'ask' };
+    if (analysis.unsafeForAllow || analysis.commands.some(c => c.isSubshell) || analysis.warnings.some(w => w !== 'Unknown command form')) return { decision: 'ask' };
 
     let matchedRule: string | undefined;
-    for (const command of analysis.commands) {
+    for (const { raw: command } of analysis.commands) {
       const allowedBy = findMatchingRule(permissions.allow, toolName, command, projectRoot);
       if (!allowedBy) return { decision: 'ask' };
       matchedRule ||= allowedBy;
@@ -616,7 +392,7 @@ function explainSingleCommand(
     for (const rule of permissions.deny) {
       if (
         matchesRule(rule, toolName, primaryArg, projectRoot)
-        || matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true })
+        || matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true, rootFile: true })
       ) {
         logger.debug(`Declarative deny: ${toolName} matched rule "${rule}"`);
         return { decision: 'deny', matchedRule: rule };

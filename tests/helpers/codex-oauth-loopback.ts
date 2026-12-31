@@ -32,6 +32,7 @@ async function connectionRefused(port: number, host: string): Promise<boolean> {
     socket.once('connect', () => { socket.destroy(); resolve(false); });
     socket.once('error', (error: NodeJS.ErrnoException) => {
       if (error.code === 'ECONNREFUSED') resolve(true);
+      else if (error.code === 'ECONNRESET') resolve(false); // close raced the probe, retry until refused
       else reject(error);
     });
     socket.setTimeout(500, () => { socket.destroy(new Error('Loopback probe timed out')); });

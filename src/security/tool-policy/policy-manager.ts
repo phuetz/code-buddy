@@ -73,8 +73,10 @@ export class PolicyManager extends EventEmitter {
    */
   checkTool(toolName: string, args?: Record<string, unknown>): PolicyDecision {
     // Check cache first
+    // A conditional rule reads the arguments or the clock: nothing is reused then.
     const cacheKey = this.getCacheKey(toolName, args);
-    const cached = this.decisionCache.get(cacheKey);
+    const reusable = !this.hasConditionalRule();
+    const cached = reusable ? this.decisionCache.get(cacheKey) : undefined;
     if (cached) {
       return cached;
     }
@@ -90,7 +92,7 @@ export class PolicyManager extends EventEmitter {
     const decision = this.resolver.resolve(toolName, context);
 
     // Cache the decision
-    this.decisionCache.set(cacheKey, decision);
+    if (reusable) this.decisionCache.set(cacheKey, decision);
 
     // Log if audit mode is enabled
     if (this.config.auditLog) {
@@ -433,6 +435,12 @@ export class PolicyManager extends EventEmitter {
   /**
    * Get cache key for tool/args combination
    */
+  private hasConditionalRule(): boolean {
+    const { globalRules, agentRules, providerRules } = this.config;
+    return [globalRules, ...Object.values(agentRules), ...Object.values(providerRules)]
+      .some((rules) => rules.some((rule) => Boolean(rule.conditions?.length)));
+  }
+
   private getCacheKey(toolName: string, args?: Record<string, unknown>): string {
     if (!args || Object.keys(args).length === 0) {
       return toolName;

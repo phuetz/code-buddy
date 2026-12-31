@@ -112,6 +112,7 @@ jest.mock('child_process', () => ({
 jest.mock('fs', () => {
   const impl = {
     existsSync: jest.fn().mockReturnValue(false),
+    readdirSync: jest.fn().mockReturnValue([]),
     readFileSync: jest.fn(),
     writeFileSync: jest.fn(),
     mkdirSync: jest.fn(),
@@ -161,6 +162,12 @@ describe('MCPManager', () => {
   // ---------- Initialization & Lifecycle ----------
 
   describe('addServer', () => {
+    it('normalizes missing descriptions before exposing tools to selection and search', async () => {
+      mockListTools.mockResolvedValue({ tools: [{ name: 'sample', inputSchema: { type: 'object' } }] });
+      await manager.addServer({ name: 'fixture', transport: { type: 'stdio', command: 'node', args: [] } });
+      expect(manager.getTools()[0]?.description).toBe('Tool from fixture server');
+    });
+
     it('should connect to a server with transport config', async () => {
       const config: MCPServerConfig = {
         name: 'test-server',

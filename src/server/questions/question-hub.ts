@@ -20,6 +20,16 @@ export type AnswerStatus = 'accepted' | 'already_answered' | 'expired' | 'cancel
   | 'unknown' | 'invalid_choice' | 'voice_forbidden' | 'money_forbidden';
 export interface AnswerResult { status: AnswerStatus; question?: SharedQuestion }
 
+function isDeadProcess(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ESRCH';
+  }
+}
+
 /** Single server owns decisions. Receiver never writes this snapshot.
  * The queue covers read/modify/durable rename/notification, not just the write.
  * A restarted server cancels old prompts: executable continuations are gone.
@@ -44,7 +54,7 @@ export class QuestionHub {
     const current = this.tail.then(async () => {
       if (!this.initialized) {
         await mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
-        this.owner = await open(`${this.file}.owner`, 'wx', 0o600);
+        this.owner = await this.takeOwnership();
         await this.owner.writeFile(String(process.pid));
         try {
           const raw: unknown = JSON.parse(await readFile(this.file, 'utf8'));
@@ -82,6 +92,27 @@ export class QuestionHub {
     }
   }
 
+  /** Exclusive lock on the snapshot. One left by a process that died is taken over. */
+  private async takeOwnership(): Promise<FileHandle> {
+    const lock = `${this.file}.owner`;
+    try {
+      return await open(lock, 'wx', 0o600);
+    } catch (error) {
+      const pid = Number(await readFile(lock, 'utf8').catch(() => ''));
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !isDeadProcess(pid)) throw error;
+      // Only one starter may replace the dead lock, or two could each remove the other's.
+      const guard = await open(`${lock}.recover`, 'wx', 0o600);
+      try {
+        if (Number(await readFile(lock, 'utf8')) !== pid) throw error;
+        await unlink(lock);
+        return await open(lock, 'wx', 0o600);
+      } finally {
+        await guard.close();
+        await unlink(`${lock}.recover`);
+      }
+    }
+  }
+
   private async commit(next: SharedQuestion[], changed: SharedQuestion[]): Promise<void> {
     await writeJsonAtomic(this.file, { version: 1, questions: next }, { mode: 0o600 });
     this.questions = next;
@@ -102,6 +133,10 @@ export class QuestionHub {
       await this.commit([...inactive, ...active, q], [q]);
       return structuredClone(q);
     });
+  }
+
+  get(id: string): Promise<SharedQuestion | undefined> {
+    return this.run(async () => structuredClone(this.questions.find(q => q.id === id)));
   }
 
   listPending(): Promise<SharedQuestion[]> {

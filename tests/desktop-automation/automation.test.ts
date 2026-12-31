@@ -2,19 +2,31 @@
  * Desktop Automation Tests
  */
 
+import { vi } from 'vitest';
 import {
   DesktopAutomationManager,
   MockAutomationProvider,
   NutJsProvider,
   getDesktopAutomation,
   resetDesktopAutomation,
-  type IAutomationProvider,
   type WindowInfo,
   type AppInfo,
   type MousePosition,
 } from '../../src/desktop-automation/index.js';
 
+// Keep this suite isolated even when the caller opts into native nut.js tests.
+const clipboard = vi.hoisted(() => ({ text: '' }));
+vi.mock('@nut-tree-fork/nut-js', () => ({
+  clipboard: {
+    getContent: async () => clipboard.text,
+    setContent: async (text: string) => { clipboard.text = text; },
+  },
+  screen: { width: async () => 1280, height: async () => 720 },
+}));
+
 describe('Desktop Automation', () => {
+  beforeEach(() => { clipboard.text = ''; });
+
   describe('MockAutomationProvider', () => {
     let provider: MockAutomationProvider;
 
@@ -292,13 +304,13 @@ describe('Desktop Automation', () => {
       });
 
       it('should register custom provider', async () => {
-        const customManager = new DesktopAutomationManager();
+        const customManager = new DesktopAutomationManager({ provider: 'mock' });
         const customProvider = new MockAutomationProvider();
 
         customManager.registerProvider(customProvider);
         await customManager.initialize();
 
-        expect(customManager.getProvider()).not.toBeNull();
+        expect(customManager.getProvider()).toBe(customProvider);
         await customManager.shutdown();
       });
 
@@ -704,7 +716,6 @@ describe('Desktop Automation', () => {
     });
 
     it('should check availability', async () => {
-      // nut.js is installed, so should be available
       const available = await provider.isAvailable();
       expect(typeof available).toBe('boolean');
     });

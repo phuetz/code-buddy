@@ -819,6 +819,7 @@ function run(
       else reject(new Error(`${cmd} exited ${code}: ${stderr.slice(-200)}`));
     });
     if (opts.stdin !== undefined) {
+      child.stdin?.on?.('error', reject);
       child.stdin?.write(opts.stdin);
       child.stdin?.end();
     }

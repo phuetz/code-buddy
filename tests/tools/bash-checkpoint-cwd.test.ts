@@ -5,11 +5,13 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { getCheckpointManager, resetCheckpointManager } from '../../src/checkpoints/checkpoint-manager.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 
 const execution = vi.hoisted(() => ({ action: 'allow', cwd: '', spawn: vi.fn() }));
 vi.mock('child_process', async importOriginal => ({ ...await importOriginal<typeof import('child_process')>(), spawn: execution.spawn }));
 vi.mock('../../src/tools/bash/execution-policy.js', () => ({
+  workspaceSandboxIssue: async () => null,
   evaluateShellExecution: async () => ({ action: execution.action, reason: 'fixture policy', approvalKey: 'fixture' }),
   executableIdentitiesStillMatch: () => true,
   isSandboxBoundaryFailure: () => false,
@@ -37,6 +39,7 @@ afterEach(() => { tool.dispose(); resetCheckpointManager(); vi.restoreAllMocks()
 it.each([
   ['buffered', 'allow'], ['buffered', 'sandbox'], ['streaming', 'allow'], ['streaming', 'sandbox'],
 ])('captures the effective cwd before %s/%s execution', async (mode, action) => {
+  const review = process.platform === 'win32' ? approveUnknownForms() : undefined;
   execution.action = action;
   if (mode === 'buffered') {
     expect((await tool.execute('rm target.txt', 1000, execution.cwd)).success).toBe(true);
@@ -45,6 +48,9 @@ it.each([
     let step = await stream.next(); while (!step.done) step = await stream.next();
     expect(step.value.success).toBe(true);
   }
+  if (review) expect(review).toHaveBeenCalledWith(
+    expect.objectContaining({ localTerminalOnly: true, forcePrompt: true, filename: 'rm target.txt' }), 'bash',
+  );
   expect(fs.existsSync(path.join(execution.cwd, 'target.txt'))).toBe(false);
   const manager = getCheckpointManager();
   expect(manager.getCheckpoints().flatMap(cp => cp.files.map(file => file.path))).toEqual([path.join(execution.cwd, 'target.txt')]);

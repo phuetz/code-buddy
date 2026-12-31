@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Polls Automation
  *
@@ -210,6 +211,7 @@ export class PollManager extends EventEmitter {
 
   private async pollCommand(config: PollConfig): Promise<unknown> {
     const { execSync } = await import('child_process');
+    assertHostLaunch();
     const output = execSync(config.target, { encoding: 'utf8', timeout: 10_000 });
     return output.trim();
   }

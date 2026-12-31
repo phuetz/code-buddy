@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Browser Automation Tool using Playwright
  *
@@ -82,6 +83,7 @@ export class BrowserTool {
     };
 
     try {
+      assertHostLaunch();
       this.browser = await chromium.launch({
         headless: this.config.headless,
         proxy: this.config.proxy,

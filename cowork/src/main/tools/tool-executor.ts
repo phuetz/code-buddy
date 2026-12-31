@@ -1,3 +1,4 @@
+import { assertHostLaunch, importedHostRefusal } from '../../../../src/security/imported-skill-host.js';
 import { modelFetch } from '../../../../src/providers/model-egress';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -406,6 +407,7 @@ export class ToolExecutor {
   async executeCommand(sessionId: string, command: string, cwd: string): Promise<string> {
     // Sandbox validation
     this.validateCommandSandbox(sessionId, command, cwd);
+    assertHostLaunch();
 
     return new Promise((resolve, reject) => {
       // On Windows prefer PowerShell with UTF-8 codepage to reduce quoting/encoding issues
@@ -927,6 +929,9 @@ export class ToolExecutor {
         error: error instanceof Error ? error.message : 'Sandbox validation failed',
       };
     }
+
+    const refusal = importedHostRefusal();
+    if (refusal) return refusal;
 
     return new Promise((resolve) => {
       const isWindows = process.platform === 'win32';

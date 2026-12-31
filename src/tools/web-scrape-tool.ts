@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { checkRequestAddress } from '../providers/model-egress.js';
 import { spawn } from 'child_process';
 import fs from 'fs/promises';
@@ -229,6 +230,7 @@ function spawnWithTimeout(
   spawnProcess: typeof spawn,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
+    assertHostLaunch();
     const child = spawnProcess(command, args, {
       cwd,
       env,

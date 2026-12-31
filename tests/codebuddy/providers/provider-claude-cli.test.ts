@@ -1,4 +1,5 @@
-import { EventEmitter } from 'node:events';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { ClaudeCliProvider } from '../../../src/codebuddy/providers/provider-claude-cli.js';
@@ -11,12 +12,11 @@ const delta = (text: string) => ({ type: 'stream_event', event: {
   type: 'content_block_delta', delta: { type: 'text_delta', text },
 } });
 
-function fixture(options: { chunks?: (string | Buffer)[]; code?: number | null; error?: string; hang?: boolean; ignoreTerm?: boolean } = {}) {
+function fixture(options: { chunks?: (string | Buffer)[]; code?: number | null; error?: string; hang?: boolean } = {}) {
   const child = Object.assign(new EventEmitter(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
     exitCode: null as number | null, signalCode: null as string | null,
     kill: vi.fn((signal: string) => {
-      if (options.ignoreTerm && signal === 'SIGTERM') return true;
       setImmediate(() => { child.signalCode = signal; child.stdout.end(); child.emit('close', null); });
       return true;
     }),
@@ -166,14 +166,23 @@ describe('ClaudeCliProvider', () => {
       });
     }
     it(`times out even when stdout has ended, escalates SIGTERM (${streaming})`, async () => {
-      const f = fixture({ chunks: streaming ? lines(success) : [JSON.stringify(success)], hang: true, ignoreTerm: true });
-      const provider = new ClaudeCliProvider({ spawn: f.spawn as unknown as typeof import('node:child_process').spawn, requestTimeoutMs: 20 });
-      const error = await run(provider).catch((e: unknown) => e);
-      expect(String(error)).toContain('timeout after 20ms');
-      expect(classifyFailoverKind(error).kind).toBe('unreachable');
-      expect(f.child.kill).toHaveBeenCalledWith('SIGTERM');
-      await new Promise((resolve) => setTimeout(resolve, 1100));
-      expect(f.child.kill).toHaveBeenCalledWith('SIGKILL');
+      // A real process: only a child that has a pid can ignore SIGTERM and need SIGKILL.
+      const output = (streaming ? lines(success) : [JSON.stringify(success)]).join('');
+      const child = nodeSpawn(process.execPath, ['-e', `process.on('SIGTERM', () => {});
+        require('fs').writeSync(1, ${JSON.stringify(output)}); require('fs').closeSync(1);
+        process.stderr.write('ready'); setInterval(() => {}, 1000);`], { stdio: ['pipe', 'pipe', 'pipe'] });
+      const kill = vi.spyOn(child, 'kill');
+      try {
+        await once(child.stderr, 'data');
+        const provider = new ClaudeCliProvider({ spawn: (() => child) as unknown as typeof nodeSpawn, requestTimeoutMs: 20 });
+        const error = await run(provider).catch((e: unknown) => e);
+        expect(String(error)).toContain('timeout after 20ms');
+        expect(classifyFailoverKind(error).kind).toBe('unreachable');
+        if (process.platform !== 'win32') {
+          expect(kill.mock.calls).toEqual([['SIGTERM'], ['SIGKILL']]);
+          expect(child.signalCode).toBe('SIGKILL');
+        }
+      } finally { child.kill('SIGKILL'); }
     });
   }
 
@@ -217,4 +226,23 @@ describe('ClaudeCliProvider', () => {
     await expect(stream(f.provider)).rejects.toThrow('stdout exceeded');
     expect(f.child.kill).toHaveBeenCalledWith('SIGTERM');
   });
+});
+
+it('waits for exit after abort even if the pipes close first', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const { child, provider } = fixture({ hang: true });
+  Object.defineProperty(child, 'pid', { value: 12345 });
+  child.kill.mockImplementation(() => true);
+  const controller = new AbortController();
+  try {
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    const pending = provider.chat(messages, [], { signal: controller.signal });
+    let returned = false;
+    const outcome = pending.catch(error => { returned = true; return error; });
+    controller.abort();
+    await new Promise(resolve => setImmediate(resolve));
+    expect.soft(returned).toBe(false);
+    child.emit('exit', null, 'SIGTERM');
+    expect(await outcome).toMatchObject({ name: 'AbortError' });
+  } finally { Object.defineProperty(process, 'platform', descriptor); }
 });

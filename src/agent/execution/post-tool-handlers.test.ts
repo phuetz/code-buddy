@@ -31,13 +31,15 @@ describe('handlePostTool', () => {
     expect(m.errorsRecovered).toBe(0);
   });
 
-  it('records a recovered error on failure', () => {
+  it('records recovery only after retry success', () => {
     handlePostTool({
       workDir: tmp,
       toolName: 'bash', success: false, durationMs: 5 });
     const m = loadSessionMetrics(tmp);
     expect(m.toolCalls).toBe(1);
-    expect(m.errorsRecovered).toBe(1);
+    expect(m.errorsRecovered).toBe(0);
+    handlePostTool({ workDir: tmp, toolName: 'bash', success: true, durationMs: 5 });
+    expect(loadSessionMetrics(tmp).errorsRecovered).toBe(1);
   });
 
   it('records touched files for file-mutating tools', () => {

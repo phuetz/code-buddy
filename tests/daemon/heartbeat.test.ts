@@ -1,3 +1,4 @@
+import { getTurnOrigin } from '../../src/security/turn-origin.js';
 import { HeartbeatEngine, resetHeartbeatEngine, getHeartbeatEngine } from '../../src/daemon/heartbeat.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -154,8 +155,10 @@ describe('HeartbeatEngine', () => {
 
   describe('suppression counting', () => {
     it('should increment consecutive suppressions when agent responds with HEARTBEAT_OK', async () => {
+      mockAgentReview.mockImplementationOnce(async () => getTurnOrigin() === 'scheduled' ? 'HEARTBEAT_OK' : 'interactive');
       const result = await engine.tick();
 
+      expect(getTurnOrigin()).toBeUndefined();
       expect(result.suppressed).toBe(true);
       expect(result.skipped).toBe(false);
 

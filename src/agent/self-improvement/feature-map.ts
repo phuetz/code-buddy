@@ -53,6 +53,14 @@ export const featureSchema = z
     tests: z.array(z.string().regex(repoPathRe)).max(8),
     papers: z.array(paperLinkSchema).max(12),
     notes: z.string().max(600),
+    // Optional only for older, user-supplied maps. Mandatory in the shipped inventory.
+    wiring: z.object({
+      domain: z.string().regex(featureIdRe),
+      when: z.string().min(10).max(240),
+      entries: z.array(z.string().regex(/^(?:(?:tool|slash):[\w-]+|(?:cli|auto):[\w/-]+\.ts:[\w-]+)$/)).min(1).max(8),
+      gateSource: z.string().regex(repoPathRe).optional(),
+      requires: z.array(z.string().regex(/^CODEBUDDY_[A-Z_]+$/)).max(8).optional(),
+    }).strict().optional(),
   })
   .strict();
 export type Feature = z.infer<typeof featureSchema>;

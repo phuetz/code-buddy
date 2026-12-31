@@ -1,3 +1,7 @@
+import { hostCommandRefusalSync } from '../security/host-command-sync.js';
+import { hookCommandRefusal, hookValueRefusal, spawnHook } from './hook-process.js';
+import { hookFailure, interpretHookOutput, isStrictHook } from './hook-output.js';
+import { runWindowsCommandSync, stopTimedOutChild } from '../utils/child-timeout.js';
 import { modelFetch } from '../providers/model-egress.js';
 /**
  * User-Configurable Hooks System
@@ -23,12 +27,10 @@ import { modelFetch } from '../providers/model-egress.js';
  * @module hooks/user-hooks
  */
 
-import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
-import { spawn, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import * as path from 'path';
-import { canExecuteHooksAt, loadHookConfig, buildHookEnv } from './project-hook-config.js';
+import { canExecuteHooksAt, loadHookConfig, buildHookEnv, hookShell } from './project-hook-config.js';
 import { logger } from '../utils/logger.js';
-import { allowProjectConfig } from '../security/project-trust.js';
 import type { ContextCompactionPayload } from '../events/types.js';
 
 // ─── Event Types ──────────────────────────────────────────────────────────────
@@ -126,105 +128,6 @@ type HooksConfigFile = {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
-/** Global strictness cannot be disabled by a permissive handler. */
-function isStrictHook(handler: UserHookHandler): boolean {
-  return process.env.CODEBUDDY_HOOKS_STRICT === 'true' || handler.failClosed === true;
-}
-
-/** Keep historical fail-open behavior unless strictness is explicitly enabled. */
-function hookFailure(strict: boolean, reason: string): HookResult {
-  logger.warn(`[user-hooks] ${reason}`);
-  return strict
-    ? { allowed: false, feedback: `Hook strict mode refused action: ${reason}` }
-    : { allowed: true };
-}
-
-/** Interpret successful transport output; explicit refusals win over any allow. */
-function interpretHookOutput(body: string, includeAllowFeedback = false, strict = false): HookResult {
-  // Replacement characters and raw NUL indicate unreadable transport output.
-  if (strict && (body.includes('\uFFFD') || body.includes('\0'))) {
-    return hookFailure(true, 'sortie de hook illisible');
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body.trim());
-  } catch {
-    const looksLikeJson = strict ? /^\s*\{|\{\s*"/.test(body) : body.includes('{') || body.includes('[');
-    if (looksLikeJson && (strict || /\b(block|deny)\b/i.test(body))) {
-      return hookFailure(strict, 'JSON de hook non analysable'
-        + (/\b(block|deny)\b/i.test(body) ? ' mentionnant block ou deny' : '')
-        + (strict ? '' : ' ; décision ignorée'));
-    }
-    return { allowed: true };
-  }
-
-  const unknownDecision = (value: unknown): HookResult => ({
-    allowed: false,
-    feedback: `décision de hook inconnue : ${JSON.stringify(value)}`,
-  });
-  const isObject = (value: unknown): value is Record<string, unknown> =>
-    value !== null && typeof value === 'object' && !Array.isArray(value);
-
-  if (!isObject(parsed)) {
-    return hookFailure(strict, 'racine JSON non objet ; sortie traitée comme du texte');
-  }
-  if ('hookSpecificOutput' in parsed && !isObject(parsed.hookSpecificOutput)) {
-    return unknownDecision(parsed.hookSpecificOutput);
-  }
-
-  // Runtime JSON cannot be trusted to obey UserHookOutput's TypeScript unions.
-  const candidates = [parsed.hookSpecificOutput, parsed].filter(isObject);
-  for (const candidate of candidates) {
-    for (const field of ['decision', 'permissionDecision'] as const) {
-      if (!(field in candidate)) continue;
-      const value = candidate[field];
-      if (typeof value !== 'string') return unknownDecision(value);
-      const normalized = String(value).trim().toLowerCase();
-      const recognized = field === 'decision'
-        ? ['block', 'allow', 'approve']
-        : ['allow', 'deny', 'ask', 'defer'];
-      if (!recognized.includes(normalized)) return unknownDecision(value);
-      candidate[field] = normalized;
-    }
-  }
-
-  const output = parsed as UserHookOutput;
-  const specific = output.hookSpecificOutput;
-  const levels = [specific, output];
-  const blocked = levels.find((candidate) => candidate?.decision === 'block');
-  if (blocked) {
-    return { allowed: false, feedback: blocked.reason ?? output.reason ?? body };
-  }
-
-  // Check both levels: an allow at one level must not hide a refusal at the other.
-  const denied = levels.find((candidate) => candidate?.permissionDecision === 'deny');
-  if (denied) {
-    return {
-      allowed: false,
-      feedback: denied.permissionDecisionReason ?? denied.reason ?? output.reason ?? 'Blocked by hook',
-    };
-  }
-
-  const asked = levels.find((candidate) => candidate?.permissionDecision === 'ask');
-  if (asked) {
-    // HookResult has no pending-approval state or confirmation channel. Fail closed;
-    // falling through could auto-confirm via permission modes or session flags.
-    const reason = asked.permissionDecisionReason ?? asked.reason ?? output.reason;
-    return {
-      allowed: false,
-      feedback: 'Hook requires explicit approval (permissionDecision: ask)'
-        + (reason ? `: ${reason}` : ''),
-    };
-  }
-
-  return {
-    allowed: true,
-    updatedInput: specific?.updatedInput ?? output.updatedInput,
-    additionalContext: specific?.additionalContext ?? output.additionalContext,
-    ...(includeAllowFeedback ? { feedback: output.reason } : {}),
-  };
-}
-
 /**
  * Resolve `${ENV_VAR}` placeholders from the filtered hook environment.
  * Unknown variables are left as-is.
@@ -240,7 +143,7 @@ function resolveEnvPlaceholders(value: string): string {
  * Context values, including TOOL_INPUT, travel only in the child environment
  * (and stdin). Do not interpolate them into shell source: JSON is not shell
  * quoting. POSIX hooks may use "$TOOL_INPUT"; cmd hooks should consume stdin
- * or read TOOL_INPUT from a helper script rather than expand it into commands.
+ * or read TOOL_INPUT from a helper script: %TOOL_INPUT% is refused.
  */
 
 /**
@@ -400,32 +303,32 @@ export class UserHooksManager {
       return undefined;
     }
 
+    const refusal = hostCommandRefusalSync(this.configDir) ?? hookValueRefusal(handler.command);
+    if (refusal) {
+      logger.warn('[user-hooks] pre_compact command refused: ' + refusal);
+      return undefined;
+    }
     const timeout = Math.min(Math.max(handler.timeout ?? 5_000, 1), 5_000);
     const event: UserHookEvent = 'pre_compact';
-    const shellCommand = handler.command;
-    const isWindows = process.platform === 'win32';
-    const shell = isWindows ? (process.env.ComSpec ?? 'cmd.exe') : 'sh';
-    const shellArgs = isWindows ? ['/d', '/s', '/c', `"${shellCommand}"`] : ['-c', shellCommand];
+    const shell = hookShell(handler.command);
     let result: ReturnType<typeof spawnSync>;
     try {
-      result = spawnSync(shell, shellArgs, {
-        input: JSON.stringify(payload),
-        encoding: 'utf8',
-        timeout,
-        killSignal: 'SIGTERM',
-        windowsHide: true,
-        ...(isWindows ? { windowsVerbatimArguments: true } : {}),
-        env: {
-          ...buildHookEnv(),
-          CODEBUDDY_HOOK_EVENT: event,
-          EVENT: event,
-          TOOL_NAME: '',
-          TOOL_INPUT: '{}',
-          FILE: '',
-          SESSION_ID: '',
-          CWD: process.cwd(),
-        },
-      });
+      const env = {
+        ...buildHookEnv(),
+        CODEBUDDY_HOOK_EVENT: event,
+        EVENT: event,
+        TOOL_NAME: '',
+        TOOL_INPUT: '{}',
+        FILE: '',
+        SESSION_ID: '',
+        CWD: process.cwd(),
+      };
+      const input = JSON.stringify(payload);
+      result = process.platform === 'win32'
+        ? runWindowsCommandSync(shell.executable, shell.args, { input, timeout, env, verbatim: true })
+        : spawnSync(shell.executable, shell.args, {
+            input, encoding: 'utf8', timeout, killSignal: 'SIGTERM', windowsHide: true, ...shell.options, env,
+          });
     } catch (error: unknown) {
       logger.warn(`[user-hooks] pre_compact hook failed: ${error instanceof Error ? error.message : String(error)}`);
       return undefined;
@@ -459,11 +362,10 @@ export class UserHooksManager {
     event: UserHookEvent
   ): Promise<HookResult> {
     if (!handler.command) {
-      logger.warn('[user-hooks] command handler missing `command` field');
-      return { allowed: true };
+      return hookFailure(isStrictHook(handler), 'missing command');
     }
 
-    const refusal = await trackedSecretShellRefusal(this.configDir);
+    const refusal = await hookCommandRefusal(this.configDir, handler.command);
     if (refusal) return { allowed: false, feedback: refusal };
 
     const timeout = handler.timeout ?? 10_000;
@@ -471,14 +373,17 @@ export class UserHooksManager {
 
     return new Promise<HookResult>((resolve) => {
       const isWindows = process.platform === 'win32';
-      const shell = isWindows ? (process.env.ComSpec ?? 'cmd.exe') : 'sh';
-      const shellArgs = isWindows ? ['/d', '/s', '/c', `"${shellCommand}"`] : ['-c', shellCommand];
+      const shell = hookShell(shellCommand);
+      const metadata = context.runMetadata as { channel?: string } | undefined;
+      const cwd = event === 'AfterRunComplete' && metadata?.channel === 'autonomous-code'
+        ? this.configDir : process.cwd();
 
-      const child = spawn(shell, shellArgs, {
+      const child = spawnHook(shell.executable, shell.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: !isWindows,
         windowsHide: true,
-        ...(isWindows ? { windowsVerbatimArguments: true } : {}),
+        ...shell.options,
+        cwd,
         env: {
           ...buildHookEnv(),
           EVENT: event,
@@ -487,7 +392,7 @@ export class UserHooksManager {
           TOOL_INPUT: context.toolInput ? JSON.stringify(context.toolInput) : '{}',
           FILE: context.filePath ?? '',
           SESSION_ID: context.sessionId ?? '',
-          CWD: process.cwd(),
+          CWD: cwd,
         },
       });
 
@@ -495,17 +400,10 @@ export class UserHooksManager {
       let stderr = '';
       let timedOut = false;
 
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         timedOut = true;
-        if (!isWindows && child.pid) {
-          try {
-            process.kill(-child.pid, 'SIGTERM');
-          } catch {
-            child.kill('SIGTERM');
-          }
-        } else {
-          child.kill('SIGTERM');
-        }
+        await stopTimedOutChild(child, !isWindows);
+        resolve(hookFailure(isStrictHook(handler), `command handler timed out after ${timeout}ms`));
       }, timeout);
 
       // Write context JSON to stdin
@@ -525,6 +423,7 @@ export class UserHooksManager {
       child.stderr.on('data', (chunk: string) => { stderr += chunk; });
 
       child.on('error', (err: Error) => {
+        if (timedOut) return;
         clearTimeout(timer);
         resolve(hookFailure(isStrictHook(handler), `command spawn error: ${err.message}`));
       });
@@ -532,10 +431,7 @@ export class UserHooksManager {
       child.on('close', (code: number | null) => {
         clearTimeout(timer);
 
-        if (timedOut) {
-          resolve(hookFailure(isStrictHook(handler), `command handler timed out after ${timeout}ms`));
-          return;
-        }
+        if (timedOut) return;
 
         if (code === 0) {
           resolve(interpretHookOutput(stdout, true, isStrictHook(handler)));
@@ -559,8 +455,7 @@ export class UserHooksManager {
     event: UserHookEvent
   ): Promise<HookResult> {
     if (!handler.url) {
-      logger.warn('[user-hooks] http handler missing `url` field');
-      return { allowed: true };
+      return hookFailure(isStrictHook(handler), 'http handler missing `url` field');
     }
 
     const timeout = handler.timeout ?? 10_000;
@@ -582,7 +477,8 @@ export class UserHooksManager {
 
       // Preserve the historical unbounded body read unless strictness is enabled.
       if (!isStrictHook(handler)) clearTimeout(timer);
-      const body = await response.text();
+      const body = response.status === 403
+        ? await response.text().catch(() => '') : await response.text();
 
       if (response.ok) {
         return interpretHookOutput(body, false, isStrictHook(handler));

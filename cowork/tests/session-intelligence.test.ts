@@ -45,6 +45,16 @@ describe('Session Intelligence routing', () => {
     });
   });
 
+  it('does not borrow token latency or runtime identity from an earlier turn', () => {
+    const current = { totalMs: 250, model: 'B', measuredAt: 2 };
+    const intelligence = appendLatencyMeasurement({
+      thinkingLevel: 'minimal', fastMode: true, executionLocation: 'local', latencyBudgetMs: 700,
+      lastLatency: { firstTokenMs: 5000, configSetId: 'old', measuredAt: 1 },
+    }, current);
+    expect(intelligence.lastLatency).toEqual(current);
+    expect(summarizeLatencyHistory(intelligence)).toMatchObject({ p50Ms: 250, consecutiveBudgetBreaches: 0 });
+  });
+
   it('keeps a bounded latency history and detects consecutive budget misses', () => {
     let intelligence: SessionIntelligence = {
       thinkingLevel: 'minimal',

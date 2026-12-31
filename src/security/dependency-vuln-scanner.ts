@@ -5,6 +5,7 @@
  * a structured vulnerability report. Supports npm, pip, cargo, and go.
  */
 
+import { importedHostRefusal } from './imported-skill-host.js';
 import { checkAutomaticNetwork, EndpointRefusedError } from '../providers/model-egress.js';
 import { sessionDirectory } from '../workspace/workspace-isolation.js';
 import * as fs from 'fs';
@@ -310,6 +311,8 @@ function auditGo(projectRoot: string): VulnerabilityReport {
  * Returns one VulnerabilityReport per detected package manager.
  */
 export async function scanDependencies(projectRoot: string): Promise<VulnerabilityReport[]> {
+  const refusal = importedHostRefusal();
+  if (refusal) throw new Error(refusal.error);
   checkAutomaticNetwork('dependency vulnerability audit');
   const resolved = path.resolve(projectRoot);
   const managers = detectPackageManagers(resolved);

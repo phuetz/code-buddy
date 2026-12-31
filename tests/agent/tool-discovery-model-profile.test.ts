@@ -28,6 +28,10 @@ async function search(query: string, options: { model?: string; extra?: Record<s
   return (result.data as { names?: string[] } | undefined)?.names ?? [];
 }
 
+it('finds a situation from the request-scoped catalog', async () => {
+  expect(await search('échéance')).toContain('remind');
+});
+
 it('tool_search follows the code_exec policy', async () => {
   expect(await search('code_exec', { model: 'grok-4' })).toContain('code_exec');
   vi.stubEnv('CODEBUDDY_CODE_EXEC_POLICY', 'off');

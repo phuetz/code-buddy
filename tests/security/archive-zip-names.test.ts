@@ -1,3 +1,4 @@
+import { directoryLink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,13 +18,13 @@ async function zip(name: string, text: string) {
 }
 describe('ZIP names — contre-revue Argon N-02', () => {
   for (const selected of [false, true]) {
-    it.skipIf(process.platform === 'win32')(`blocks escape\\backslash_pwn.txt via symlink, selected=${selected}`, async () => {
-      fs.symlinkSync(path.join(root, 'outside'), 'escape'); const name = 'escape\\backslash_pwn.txt'; await zip(name, 'ESCAPED_VIA_ZIP_BACKSLASH');
+    it(`blocks escape\\backslash_pwn.txt via symlink, selected=${selected}`, async () => {
+      fs.symlinkSync(path.join(root, 'outside'), 'escape', directoryLink); const name = 'escape\\backslash_pwn.txt'; await zip(name, 'ESCAPED_VIA_ZIP_BACKSLASH');
       const result = await new ArchiveTool().extract('input.zip', { outputDir: process.cwd(), files: selected ? [name] : undefined });
       expect(fs.existsSync(path.join(root, 'outside/backslash_pwn.txt'))).toBe(false); expect(result.success).toBe(false);
     });
-    it.skipIf(process.platform === 'win32')(`blocks hooklink\\post-checkout via symlink, selected=${selected}`, async () => {
-      fs.mkdirSync('.git/hooks', { recursive: true }); fs.symlinkSync(path.resolve('.git/hooks'), 'hooklink'); const name = 'hooklink\\post-checkout'; await zip(name, 'hook');
+    it(`blocks hooklink\\post-checkout via symlink, selected=${selected}`, async () => {
+      fs.mkdirSync('.git/hooks', { recursive: true }); fs.symlinkSync(path.resolve('.git/hooks'), 'hooklink', directoryLink); const name = 'hooklink\\post-checkout'; await zip(name, 'hook');
       const result = await new ArchiveTool().extract('input.zip', { outputDir: process.cwd(), files: selected ? [name] : undefined });
       expect(fs.existsSync('.git/hooks/post-checkout')).toBe(false); expect(result.success).toBe(false);
     });
@@ -40,6 +41,7 @@ describe('ZIP names — contre-revue Argon N-02', () => {
   }
   it('returns the real flattened paths in data.files', async () => {
     await zip('folder/note.txt', 'ordinary'); const result = await new ArchiveTool().extract('input.zip', { outputDir: path.resolve('out'), preservePaths: false });
+    expect(result.output).toContain('note.txt');
     expect(result.success, result.error).toBe(true); expect(result.data).toMatchObject({ files: ['note.txt'] }); expect(fs.readFileSync('out/note.txt', 'utf8')).toBe('ordinary');
   });
 });

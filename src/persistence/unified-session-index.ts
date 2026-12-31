@@ -475,6 +475,7 @@ export async function materializeUnifiedSession(
     sourceId: coworkId,
     name: match.title,
     createdAt: match.createdAt,
+    profile: match.profile,
     turns,
   }, { dir: options.sessionsDir });
   return { id: result.id, origin: 'cowork' };

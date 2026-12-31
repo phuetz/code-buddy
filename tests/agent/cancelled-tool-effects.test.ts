@@ -350,8 +350,7 @@ describe('tools that write after a wait of their own', () => {
       fs.mkdirSync(repo);
       git(outside, 'init', '--bare', '-q', remote);
       git(repo, 'init', '-q', '-b', 'main');
-      git(repo, 'config', 'user.email', 't@example.invalid');
-      git(repo, 'config', 'user.name', 'Test');
+      // The seed and autoCommit share the operator identity from the isolated test HOME.
       fs.writeFileSync(path.join(repo, 'a.txt'), '1\n');
       git(repo, 'add', 'a.txt');
       git(repo, 'commit', '-q', '-m', 'un');

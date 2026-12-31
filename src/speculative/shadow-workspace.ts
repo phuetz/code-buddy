@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 /**
  * Persistent speculative git worktree used to validate proposed writes before
  * they reach the user's working tree.
@@ -292,6 +294,8 @@ export class ShadowWorkspace {
   }
 
   private async runSerialized(files: ShadowFile[], cacheKey: string): Promise<ShadowResult> {
+    const refusal = await refuseTrackedSecretExecution(this.requestedRepoPath);
+    if (refusal) return this.unavailable(refusal.error, Date.now());
     const cached = this.cache.get(cacheKey);
     if (cached) return { ...cached, durationMs: 0, cached: true };
 
@@ -612,6 +616,7 @@ export class ShadowWorkspace {
     return new Promise((resolve) => {
       let child: ChildProcess;
       try {
+        assertHostLaunch();
         child = this.spawnFn(command, args, { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (error) {
         resolve({ exitCode: null, stdout: '', stderr: '', timedOut: false, error: String(error) });

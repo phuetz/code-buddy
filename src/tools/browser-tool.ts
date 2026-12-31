@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * Browser Automation Tool
  *
@@ -378,6 +379,7 @@ This will install the browser binaries needed for automation.`;
       };
 
       const browserLauncher = pw[this.config.browserType];
+      assertHostLaunch();
       this.browser = await browserLauncher.launch({
         headless: this.config.headless,
       });

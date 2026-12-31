@@ -10,7 +10,7 @@ npm run build        # Build with TypeScript
 npm start            # Run built CLI
 npm run typecheck    # TypeScript type checking only
 npm run lint         # ESLint only
-npm run validate     # Run lint + typecheck + test (use before committing)
+npm run validate     # Lint, typecheck, build, package checks, tests, secrets and personal data
 ```
 
 ## Testing
@@ -26,9 +26,22 @@ npm run test:coverage              # Coverage report
 
 Tests use **Vitest** with happy-dom. The `vitest.setup.ts` shims `globalThis.jest` to `vi`, so legacy `jest.fn()` / `jest.spyOn()` calls work in tests.
 
+### Produit construit et sources
+
+`npm run validate` construit le produit, vérifie que `dist` vient du commit courant et n'a pas
+changé depuis, puis donne le chemin absolu de `dist/cli-boot.js` à l'essai
+`tests/cli/interactive-first-hour.test.ts`. Lancé seul, cet essai utilise les sources :
+
+```bash
+npm test -- tests/cli/interactive-first-hour.test.ts
+```
+
+Avec les sources, le premier démarrage compile d'abord les fichiers. Sur une machine chargée, il peut
+dépasser les 20 secondes permises.
+
 ### Validation d'une archive source
 
-Après `npm run build`, lancer `npm run validate -- tests/chemin.test.ts` avec
+Lancer `npm run validate -- tests/chemin.test.ts` avec
 un HOME et un TMPDIR temporaires hors de l'archive. Sans `.git` à sa racine,
 les gardes secrets et données personnelles contrôlent tous les fichiers de
 l'export, sans exclusions, sans hériter d'un dépôt parent et sans suivre les

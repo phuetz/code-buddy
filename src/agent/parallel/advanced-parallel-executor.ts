@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 import { safeGitCommand } from '../../utils/git-safety.js';
 /**
  * Advanced Parallel Executor
@@ -453,6 +454,7 @@ export class AdvancedParallelExecutor extends EventEmitter {
    */
   private executeCommand(command: string, cwd: string): Promise<string> {
     return new Promise((resolve, reject) => {
+      assertHostLaunch();
       const proc = spawn('sh', ['-c', command], { cwd, stdio: 'pipe' });
 
       let stdout = '';

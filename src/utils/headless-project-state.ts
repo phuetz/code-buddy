@@ -13,3 +13,16 @@ export function isHeadlessProjectStateSuspended(env: NodeJS.ProcessEnv = process
   const optIn = env.CODEBUDDY_HEADLESS_PROJECT_STATE?.trim().toLowerCase();
   return !(optIn === 'true' || optIn === '1' || optIn === 'on');
 }
+
+/** Additional learning paths must not open project memory on shared or transient runs. */
+export async function canUseProjectLearning(cwd: string): Promise<boolean> {
+  if (isHeadlessProjectStateSuspended()) return false;
+  try {
+    const { isProjectConfigTrusted } = await import('../security/project-trust.js');
+    if (!isProjectConfigTrusted(cwd)) return false;
+    const { getSessionStore } = await import('../persistence/session-store.js');
+    return !getSessionStore().isEphemeral();
+  } catch {
+    return false;
+  }
+}

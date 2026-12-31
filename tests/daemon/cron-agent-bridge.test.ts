@@ -1,3 +1,4 @@
+import { getTurnOrigin } from '../../src/security/turn-origin.js';
 import { CronAgentBridge, resetCronAgentBridge } from '../../src/daemon/cron-agent-bridge.js';
 import type { CronJob } from '../../src/scheduler/cron-scheduler.js';
 
@@ -5,7 +6,7 @@ import type { CronJob } from '../../src/scheduler/cron-scheduler.js';
 vi.mock('../../src/agent/codebuddy-agent.js', () => ({
   CodeBuddyAgent: class MockCodeBuddyAgent {
     async processUserMessage() {
-      return [{ type: 'assistant', content: 'mock response' }];
+      return [{ type: 'assistant', content: 'mock response ' + getTurnOrigin() }];
     }
     abortCurrentOperation(): void { /* mock */ }
     releaseInstanceResources(): void { /* mock */ }
@@ -151,7 +152,8 @@ describe('CronAgentBridge', () => {
 
       const result = await bridge.executeJob(job);
       expect(result.skipped).toBeUndefined();
-      expect(result.output).toContain('mock response');
+      expect(result.output).toContain('mock response scheduled');
+      expect(getTurnOrigin()).toBeUndefined();
     });
 
     it('persists the new fingerprint onto the job after evaluation', async () => {

@@ -1,3 +1,4 @@
+import { pythonExecutable } from '../setup/platform-fixtures.js';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -45,7 +46,7 @@ describe('banc commun sans texte privé', () => {
       expect(raw).not.toContain('private error text');
       expect(raw).toContain('playback_stopped_observed');
       expect(JSON.parse(raw.split('\n')[0]!).phase).toBe('last_phoneme_reference');
-      execFileSync('python3', [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
+      execFileSync(pythonExecutable, [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
       const summary = JSON.parse(readFileSync(join(output, 'summary.json'), 'utf8'));
       expect(summary.complete).toBe(true);
       const group = summary.groups['lisa/conversation'];
@@ -129,7 +130,7 @@ describe('banc commun sans texte privé', () => {
       expect(events.filter(e => e.phase === 'playback_stopped_observed')).toHaveLength(1);
       expect(events.every(e => !('text' in e))).toBe(true);
       if (process.env.CODEBUDDY_COMMON_BENCH_PROOF) {
-        execFileSync('python3', [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
+        execFileSync(pythonExecutable, [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
         cpSync(output, process.env.CODEBUDDY_COMMON_BENCH_PROOF, { recursive: true, force: false, errorOnExist: true });
       }
     } finally { await player?.close(); _resetVoiceActivityForTests(); rmSync(root, { recursive: true, force: true }); }
@@ -193,7 +194,7 @@ describe('banc commun sans texte privé', () => {
       const rows = JSON.parse(readFileSync(join(output, 'results.json'), 'utf8'));
       expect(rows.map((r: { variant: string; retained: boolean }) => [r.variant, r.retained]))
         .toEqual([['lisa', true], ['lisa', true], ['realtime', true], ['realtime', true]]);
-      execFileSync('python3', [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
+      execFileSync(pythonExecutable, [resolve('scripts/voice-bench/summarize.py'), output], { stdio: 'ignore' });
       const summary = JSON.parse(readFileSync(join(output, 'summary.json'), 'utf8'));
       expect(summary.complete).toBe(true);
       for (const variant of ['lisa', 'realtime']) {

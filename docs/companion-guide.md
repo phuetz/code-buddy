@@ -226,7 +226,9 @@ canal, avec la réponse du compagnon. Une réponse écrite sur ce canal rejoint 
 prochaine phrase prononcée retrouve ce contexte, et inversement. Les identifiants de messages et
 une garde temporelle empêchent les doubles tours et les boucles d'écho. Le journal partagé est
 borné en nombre de tours **et en octets**, verrouillé entre processus, compacté et enregistré
-localement en `0600` ; il peut être désactivé.
+localement en `0600` ; il peut être désactivé. Si Cowork se ferme pendant qu'un autre processus écrit,
+les messages en attente sont gardés dans `<journal>.pending/` et ajoutés au lancement suivant ; ils ne
+sont pas renvoyés sur la messagerie.
 
 `cross-channel-bridge.ts` · `CODEBUDDY_CONVERSATION_BRIDGE=true`,
 `CODEBUDDY_CONVERSATION_CHANNEL=telegram`, `CODEBUDDY_CONVERSATION_CHANNEL_ID=<chat-id>`.

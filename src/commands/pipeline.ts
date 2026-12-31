@@ -9,7 +9,7 @@ import { Command } from 'commander';
 import { randomUUID } from 'node:crypto';
 import { logger } from '../utils/logger.js';
 import type { PipelineConfig, ApprovalGateConfig } from '../workflows/pipeline.js';
-import type { ConfirmationOptions } from '../utils/confirmation-service.js';
+import { answerInTerminal, type TerminalConfirmations } from './terminal-confirmation.js';
 
 /** Standalone CLI bridge; tool policy, trust and confirmations stay in ToolHandler. */
 export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | 'approvalHandler'> & { dispose(): Promise<void> } {
@@ -18,38 +18,12 @@ export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | '
   let marketplace: import('../plugins/marketplace.js').PluginMarketplace | undefined;
   let repair: import('../agent/execution/repair-coordinator.js').RepairCoordinator | undefined;
   let service: import('../utils/confirmation-service.js').ConfirmationService | undefined;
-  let readline: import('node:readline/promises').Interface | undefined;
-  let displayedRequestId: string | undefined;
-  let ownsListener = false;
-  const onConfirmation = (options: ConfirmationOptions): void => {
-    void (async () => {
-      try {
-        const { createInterface } = await import('node:readline/promises');
-        readline = createInterface({ input: process.stdin, output: process.stderr });
-        displayedRequestId = options.requestId;
-        process.stderr.write(`${JSON.stringify({ operation: options.operation, target: options.filename,
-          preview: options.diffPreview ?? options.content })}\n`);
-        const answer = await readline.question('Approve this operation? [y/N] ');
-        service?.confirmOperation(/^(y|yes|o|oui)$/i.test(answer.trim()), false, options.requestId);
-      } catch {
-        service?.rejectOperation('Approval input closed', options.requestId);
-      } finally {
-        if (displayedRequestId === options.requestId) {
-          readline?.close();
-          readline = undefined;
-          displayedRequestId = undefined;
-        }
-      }
-    })();
-  };
+  let terminal: TerminalConfirmations | undefined;
   const confirmations = async () => {
     if (!service) {
       const { ConfirmationService } = await import('../utils/confirmation-service.js');
       service = ConfirmationService.getInstance();
-      if (process.stdin.isTTY && service.listenerCount('confirmation-requested') === 0) {
-        service.on('confirmation-requested', onConfirmation);
-        ownsListener = true;
-      }
+      terminal = answerInTerminal(service);
     }
     return service;
   };
@@ -78,7 +52,7 @@ export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | '
       const requestId = randomUUID();
       const timer = setTimeout(() => {
         confirmation.rejectOperation('Pipeline approval timed out', requestId);
-        if (displayedRequestId === requestId) readline?.close();
+        terminal?.close(requestId);
       }, gate.timeoutMs);
       try {
         const result = await confirmation.requestConfirmation({ operation: 'Approve pipeline step',
@@ -88,11 +62,7 @@ export function createPipelineRuntime(): Pick<PipelineConfig, 'toolExecutor' | '
     },
     dispose: async () => {
       controller.abort();
-      if (ownsListener) {
-        service?.off('confirmation-requested', onConfirmation);
-        service?.resetSession();
-      }
-      readline?.close();
+      terminal?.dispose();
       repair?.dispose();
       await marketplace?.dispose();
     },

@@ -401,8 +401,8 @@ describe('UserHooksManager', () => {
 
   describe('command handler — timeout', () => {
     it('times out gracefully and returns allowed (non-blocking)', async () => {
-      const isWin = process.platform === 'win32';
-      const cmd = isWin ? 'for /L %i in (1,1,100000000) do @rem wait' : 'while :; do :; done';
+      // cmd.exe reads "%" in a hook, so Windows refuses it: no "for /L %i" here.
+      const cmd = 'node -e "setInterval(Boolean, 1000)"';
       const warning = vi.spyOn(logger, 'warn');
       writeHooksJson(tmpDir, {
         hooks: {

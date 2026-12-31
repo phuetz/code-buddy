@@ -560,7 +560,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sessionPrune: {
     preview: (filter: { olderThanDays?: number; titleMatch?: string; excludeId?: string }) =>
       ipcRenderer.invoke('session.prunePreview', filter),
-    apply: (ids: string[]) => ipcRenderer.invoke('session.pruneApply', { ids }),
+    apply: (revision: number) => ipcRenderer.invoke('session.pruneApply', revision),
   },
 
   // Select files using native dialog
@@ -2200,8 +2200,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   appshot: {
     capture: () => ipcRenderer.invoke('appshot.capture') as Promise<{ ok: boolean; windowName?: string }>,
-    confirm: () =>
-      ipcRenderer.invoke('appshot.confirm') as Promise<{ ok: boolean; filePath?: string; error?: string }>,
+    confirm: (filePath: string) =>
+      ipcRenderer.invoke('appshot.confirm', filePath) as Promise<{ ok: boolean; filePath?: string; error?: string }>,
     cancel: () => ipcRenderer.invoke('appshot.cancel') as Promise<{ ok: boolean }>,
     onPreview: (
       callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
@@ -4923,7 +4923,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       messageId: string;
       preview: string;
       role?: string;
-    }): Promise<{ bookmarked: boolean }> => ipcRenderer.invoke('bookmarks.toggle', entry),
+    }): Promise<{ bookmarked: boolean; error?: string }> => ipcRenderer.invoke('bookmarks.toggle', entry),
     list: (
       projectId?: string | null,
       limit?: number
@@ -5695,10 +5695,11 @@ declare global {
           titleMatch?: string;
           excludeId?: string;
         }) => Promise<{
+          revision: number;
           matches: Array<{ id: string; title: string; updatedAt: number }>;
           ageSpan: { oldest: number; newest: number } | null;
         }>;
-        apply: (ids: string[]) => Promise<{ ok: boolean; archived: number }>;
+        apply: (revision: number) => Promise<{ ok: boolean; archived: number; archivedIds: string[] }>;
       };
       media: {
         generateImage: (request: {
@@ -6977,7 +6978,7 @@ declare global {
       };
       appshot: {
         capture: () => Promise<{ ok: boolean; windowName?: string }>;
-        confirm: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+        confirm: (filePath: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
         cancel: () => Promise<{ ok: boolean }>;
         onPreview: (
           callback: (preview: { dataUrl: string; windowName: string; filePath: string } | null) => void,
@@ -9372,7 +9373,7 @@ declare global {
           messageId: string;
           preview: string;
           role?: string;
-        }) => Promise<{ bookmarked: boolean }>;
+        }) => Promise<{ bookmarked: boolean; error?: string }>;
         list: (
           projectId?: string | null,
           limit?: number

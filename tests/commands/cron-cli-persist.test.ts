@@ -80,13 +80,55 @@ describe('buddy cron add — CLI persistence', () => {
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
     logSpy.mockClear();
     try {
-      const flags = action === 'remove' ? [] : ['--json'];
+      const flags = action === 'remove' ? ['--yes'] : ['--json'];
       await expect(program.parseAsync(['cron', action, job.id, ...flags], { from: 'user' })).rejects.toThrow('exit');
       expect(exit).toHaveBeenCalledWith(1);
       expect(error).toHaveBeenCalledWith('Cron job not found: ' + job.id);
       expect(logSpy).not.toHaveBeenCalled();
       expect(await readJobs()).toEqual([]);
     } finally { exit.mockRestore(); error.mockRestore(); save.mockRestore(); }
+  });
+
+  it.each([
+    ['a1', /ambiguous/i],
+    ['', /empty/i],
+  ] as const)('rejects unsafe prefix %j without deleting either job', async (id, message) => {
+    const program = await buildProgram();
+    await program.parseAsync(['cron', 'add', 'first', '--every', '60000', '--message', 'one'], { from: 'user' });
+    await program.parseAsync(['cron', 'add', 'second', '--every', '60000', '--message', 'two'], { from: 'user' });
+    const jobs = await readJobs();
+    jobs[0]!.id = 'a1-first';
+    jobs[1]!.id = 'a1-second';
+    await fs.writeFile(path.join(tempCronHome, 'jobs.json'), JSON.stringify(jobs), 'utf8');
+    const { resetCronScheduler } = await import('../../src/scheduler/cron-scheduler.js');
+    await resetCronScheduler();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+    try {
+      for (const flags of [[], ['--yes']]) {
+        error.mockClear();
+        await expect((await buildProgram()).parseAsync(['cron', 'remove', id, ...flags], { from: 'user' }))
+          .rejects.toThrow('exit');
+        expect(error).toHaveBeenCalledWith(expect.stringMatching(message));
+      }
+      expect(await readJobs()).toHaveLength(2);
+    } finally { exit.mockRestore(); error.mockRestore(); }
+  });
+
+  it('requires explicit --yes before deleting a cron job', async () => {
+    const program = await buildProgram();
+    await program.parseAsync(['cron', 'add', 'guarded', '--every', '60000', '--message', 'one'], { from: 'user' });
+    const job = (await readJobs())[0]!;
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+    try {
+      await expect(program.parseAsync(['cron', 'remove', job.id], { from: 'user' })).rejects.toThrow('exit');
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/--yes/));
+      expect(await readJobs()).toHaveLength(1);
+    } finally { exit.mockRestore(); error.mockRestore(); }
+
+    await (await buildProgram()).parseAsync(['cron', 'remove', job.id, '--yes'], { from: 'user' });
+    expect(await readJobs()).toEqual([]);
   });
 
   it('executes a manual script through the real bridge without consuming its quota', async () => {

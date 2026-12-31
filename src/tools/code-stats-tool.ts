@@ -1,3 +1,4 @@
+import { ToolPreview, cleanPreviewValue } from './tool-preview.js';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { checkSecretFileAccess } from '../security/secret-files.js';
@@ -25,8 +26,19 @@ export class CodeStatsTool {
       let fileCount = 0, totalLines = 0, totalCommentLines = 0;
       const walk = async (dir: string): Promise<void> => { for (const entry of await fs.readdir(dir, { withFileTypes: true })) { if (IGNORE.has(entry.name)) continue; const abs = path.join(dir, entry.name); if (entry.isDirectory()) { await walk(abs); continue; } if (!entry.isFile()) continue; const ext = path.extname(entry.name).toLowerCase(); if (allowed && !allowed.has(ext)) continue; if (checkSecretFileAccess(abs, 'read').secret) continue; const buf = await fs.readFile(abs); if (isBinary(buf)) continue; const text = buf.toString('utf8'); const lines = text.length === 0 ? 0 : text.split(/\r?\n/).length; const prefixes = COMMENT_PREFIXES[ext] ?? []; const commentLines = text.split(/\r?\n/).filter((line) => prefixes.some((prefix) => line.trimStart().startsWith(prefix))).length; const language = LANGUAGE_BY_EXT[ext] ?? 'Other'; byLanguage[language] ??= { files: 0, lines: 0, commentLines: 0 }; byLanguage[language].files += 1; byLanguage[language].lines += lines; byLanguage[language].commentLines += commentLines; fileCount += 1; totalLines += lines; totalCommentLines += commentLines; largestFiles.push({ file: path.relative(root, abs), lines }); } };
       await walk(root); largestFiles.sort((a, b) => b.lines - a.lines);
-      const data: CodeStatsData = { root, fileCount, totalLines, byLanguage, largestFiles: largestFiles.slice(0, 10), commentRatio: totalLines === 0 ? 0 : totalCommentLines / totalLines };
-      return { success: true, output: `Counted ${totalLines} lines across ${fileCount} files`, data };
+      const data: CodeStatsData = { root: cleanPreviewValue(root), fileCount, totalLines, byLanguage,
+        largestFiles: largestFiles.slice(0, 10).map(item => ({ ...item, file: cleanPreviewValue(item.file) })), commentRatio: totalLines === 0 ? 0 : totalCommentLines / totalLines };
+      const preview = new ToolPreview();
+      for (const [language, counts] of Object.entries(byLanguage)) {
+        preview.add(`${language}: ${counts.files} files, ${counts.lines} lines, ${counts.commentLines} comments`);
+      }
+      for (const item of data.largestFiles) preview.add(`${item.file}: ${item.lines} lines`);
+      const output = preview.render(
+        `Counted ${totalLines} lines across ${fileCount} files (${Math.round(data.commentRatio * 100)}% comments), largest files below`,
+        'Narrow root or extensions to see more files.',
+        largestFiles.length > data.largestFiles.length,
+      );
+      return { success: true, output, data };
     } catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
   }
 }

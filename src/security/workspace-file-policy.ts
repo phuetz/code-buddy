@@ -8,14 +8,18 @@ import { writeGuardRefusal } from './write-guard.js';
 export function workspaceFileRefusal(file: string, access: 'read' | 'write', workspaceRoot = process.cwd()): string | null {
   const root = path.resolve(workspaceRoot);
   const resolved = path.resolve(root, file);
-  const secret = checkSecretFileAccess(resolved, 'read');
+  // A write must pass the read rule too, then its own: the operator's read
+  // permission opens nothing to writing.
+  let secret = checkSecretFileAccess(resolved, 'read');
+  if (!secret.secret && access === 'write') secret = checkSecretFileAccess(resolved, 'write');
   if (secret.secret) return formatSecretRefusal(resolved, secret);
   const canonical = canonicalViaExistingAncestor(resolved);
   const canonicalRoot = canonicalViaExistingAncestor(root);
   if (!canonical || !canonicalRoot || relativeInsideRoot(root, resolved) === null || relativeInsideRoot(canonicalRoot, canonical) === null) {
     return 'File access refused: path must be within the workspace';
   }
-  if (!isSecretFileReadAllowedByOperator() && getHomeCredentialRoots().some(credentialRoot => relativeInsideRoot(credentialRoot, canonical) !== null)) {
+  // The operator's read permission never opens these folders to writing.
+  if (!(access === 'read' && isSecretFileReadAllowedByOperator()) && getHomeCredentialRoots().some(credentialRoot => relativeInsideRoot(credentialRoot, canonical) !== null)) {
     return 'File access refused: home credential directory';
   }
   if (access === 'read') {
@@ -51,11 +55,13 @@ export function assertWorkspaceFile(file: string, access: 'read' | 'write', root
 
 /** Archive sources are a tree of regular files/directories, with no link aliases. */
 export function assertWorkspaceReadTree(file: string, root = process.cwd()): void {
-  assertWorkspaceFile(file, 'read', root);
-  const stat = fs.lstatSync(file);
+  // Read what was checked: a relative source belongs to `root`, not to the cwd.
+  const source = path.resolve(root, file);
+  assertWorkspaceFile(source, 'read', root);
+  const stat = fs.lstatSync(source);
   if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) throw new Error('Archive source refused: symbolic or hard link');
   if (stat.isDirectory()) {
-    for (const name of fs.readdirSync(file)) assertWorkspaceReadTree(path.join(file, name), root);
+    for (const name of fs.readdirSync(source)) assertWorkspaceReadTree(path.join(source, name), root);
   } else if (!stat.isFile()) {
     throw new Error('Archive source must be a regular file or directory');
   }

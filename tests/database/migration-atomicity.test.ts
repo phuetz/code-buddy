@@ -95,9 +95,12 @@ describe('database migrations', () => {
     const opening = manager.initialize();
     let pending = true;
     const poll = (async () => { while (pending) { look(); await Promise.resolve(); } })();
-    await opening;
-    pending = false;
-    await poll;
+    try {
+      await opening;
+    } finally {
+      pending = false;
+      await poll;
+    }
     expect(seen).not.toContain(true);
     expect(seen.length).toBeGreaterThan(SCHEMA_VERSION);
     expect(manager.getDatabase().pragma('foreign_keys', { simple: true })).toBe(1);

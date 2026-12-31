@@ -219,6 +219,9 @@ export class AgentSDK {
         throw new Error(`Tool "${invocation.name}" is not registered`);
       }
 
+      const { importedHostRefusal } = await import('../security/imported-skill-host.js');
+      const refusal = importedHostRefusal();
+      if (refusal) throw new Error(refusal.error);
       const output = await tool.execute(invocation.input);
       executions.push({
         invocation,

@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
 /**
  * Non-PTY command runner for App Studio.
  *
@@ -73,6 +74,7 @@ export class CommandRunner {
       if (!command) return { ok: false, error: 'command is required' };
       if (this.commands.has(id)) return { ok: false, error: `Command ${id} is already running` };
 
+      assertHostLaunch();
       const child = this.spawnImpl(command, {
         shell: true,
         cwd,
@@ -140,6 +142,7 @@ export class CommandRunner {
         if (!command) return finish({ ok: false, error: 'command is required' });
         if (this.commands.has(id)) return finish({ ok: false, error: `Command ${id} is already running` });
 
+        assertHostLaunch();
         const child = this.spawnImpl(command, {
           shell: true,
           cwd,

@@ -104,7 +104,10 @@ export class TrustFolderManager {
 
     // Also trust current working directory by default. It keeps the spelling it was
     // opened with (letter case, abbreviated name), the target has the real one.
+    // A system folder is not trusted that way. The home directory still is: a
+    // terminal often starts there, and refusing it would stop every file tool.
     const cwd = process.cwd();
+    if (this.isBlocked(cwd) && !isSamePath(realForm(cwd), realForm(os.homedir()))) return false;
     return inside(cwd) || inside(realForm(cwd));
   }
 
@@ -161,9 +164,9 @@ export class TrustFolderManager {
    */
   isBlocked(dirPath: string): boolean {
     const resolved = path.resolve(dirPath);
+    // A link, a macOS `/private` path or a Windows second name is the same folder.
     return ALWAYS_BLOCKED.some(blocked => isSamePath(resolved, path.resolve(blocked)) ||
-      // The home directory can be given under a second name on Windows.
-      (process.platform === 'win32' && isSamePath(realForm(resolved), realForm(blocked))));
+      isSamePath(realForm(resolved), realForm(blocked)));
   }
 
   /**

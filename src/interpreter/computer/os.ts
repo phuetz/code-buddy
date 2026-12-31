@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Computer OS Module
  *
@@ -194,9 +195,10 @@ export class ComputerOS {
     switch (this.platform) {
       case 'darwin': {
         const child = spawn('pbcopy');
-        child.stdin.write(text);
-        child.stdin.end();
         await new Promise<void>((resolve, reject) => {
+          child.on('error', reject);
+          child.stdin.on('error', reject);
+          child.stdin.end(text);
           child.on('close', code => code === 0 ? resolve() : reject(new Error('pbcopy failed')));
         });
         break;
@@ -204,24 +206,27 @@ export class ComputerOS {
       case 'linux': {
         try {
           const child = spawn('xclip', ['-selection', 'clipboard']);
-          child.stdin.write(text);
-          child.stdin.end();
           await new Promise<void>((resolve, reject) => {
+            child.on('error', reject);
+            child.stdin.on('error', reject);
+            child.stdin.end(text);
             child.on('close', code => code === 0 ? resolve() : reject(new Error('xclip failed')));
           });
         } catch {
           try {
             const child = spawn('xsel', ['--clipboard', '--input']);
-            child.stdin.write(text);
-            child.stdin.end();
             await new Promise<void>((resolve, reject) => {
+              child.on('error', reject);
+              child.stdin.on('error', reject);
+              child.stdin.end(text);
               child.on('close', code => code === 0 ? resolve() : reject(new Error('xsel failed')));
             });
           } catch {
             const child = spawn('wl-copy');
-            child.stdin.write(text);
-            child.stdin.end();
             await new Promise<void>((resolve, reject) => {
+              child.on('error', reject);
+              child.stdin.on('error', reject);
+              child.stdin.end(text);
               child.on('close', code => code === 0 ? resolve() : reject(new Error('wl-copy failed')));
             });
           }
@@ -597,6 +602,7 @@ export class ComputerOS {
    * Execute a shell command
    */
   async exec(command: string, options: { timeout?: number; cwd?: string } = {}): Promise<{ stdout: string; stderr: string }> {
+    assertHostLaunch();
     return execAsync(command, {
       timeout: options.timeout || 30000,
       cwd: options.cwd || process.cwd(),
@@ -607,6 +613,7 @@ export class ComputerOS {
    * Execute a shell command synchronously
    */
   execSync(command: string, options: { cwd?: string } = {}): string {
+    assertHostLaunch();
     return execSync(command, {
       cwd: options.cwd || process.cwd(),
       encoding: 'utf-8',

@@ -33,7 +33,7 @@ import { isSecretBoundaryEnabled, runtimeSecretValues } from './runtime-secrets.
  * running the (comparatively expensive) pattern battery.
  */
 const SENTINEL_RE =
-  /sk-|sk_|xox|AKIA|ghp_|github_pat_|glpat-|AIza|-----BEGIN|Bearer |eyJ/;
+  /sk-|sk_|xox|AKIA|ghp_|github_pat_|glpat-|AIza|-----BEGIN|Bearer |eyJ|xai-|hf_|dop_v1_|SG\.|npm_|pypi-|(?:SK|AC)[0-9a-fA-F]{32}|vc[piark]_|sb_|AccountKey=/;
 
 // ============================================================================
 // Scrub patterns
@@ -68,6 +68,16 @@ const REUSED_PLACEHOLDER: Record<string, string> = {
   google_api_key: '[REDACTED:google_api_key]',
   jwt_secret: '[REDACTED:jwt]',
   private_key: '[REDACTED:private_key]',
+  xai_key: '[REDACTED:xai_key]',
+  huggingface_token: '[REDACTED:huggingface_token]',
+  digitalocean_token: '[REDACTED:digitalocean_token]',
+  sendgrid_key: '[REDACTED:sendgrid_key]',
+  npm_token: '[REDACTED:npm_token]',
+  pypi_token: '[REDACTED:pypi_token]',
+  twilio_key: '[REDACTED:twilio_key]',
+  vercel_token: '[REDACTED:vercel_token]',
+  supabase_key: '[REDACTED:supabase_key]',
+  azure_key: '[REDACTED:azure_key]',
 };
 
 // Reused straight from the shared pattern leaf — same regex source, made global.
@@ -160,16 +170,26 @@ export function scrubSecrets(text: string): string {
  * when nothing was redacted, so secret-free structured payloads are untouched.
  */
 export function scrubValue(value: unknown, depth = 0): unknown {
+  return scrubNested(value, depth);
+}
+
+// Carry the error context through plain objects and arrays as well.
+function scrubNested(value: unknown, depth: number, seen?: Map<Error, Error>): unknown {
   try {
     if (isSecretBoundaryEnabled()) return scrubBoundaryValue(value).value;
     if (typeof value === 'string') return scrubSecrets(value);
     if (value === null || typeof value !== 'object') return value;
-    if (depth >= MAX_DEPTH) return value;
+    // Before the depth bound: an error is never handed back unread.
+    if (value instanceof Error) {
+      seen ??= new Map<Error, Error>();
+      return scrubError(value, depth, seen);
+    }
+    if (depth >= MAX_DEPTH) return seen ? '[cause not shown]' : value;
 
     if (Array.isArray(value)) {
       let changed = false;
       const out = value.map((item) => {
-        const s = scrubValue(item, depth + 1);
+        const s = scrubNested(item, depth + 1, seen);
         if (s !== item) changed = true;
         return s;
       });
@@ -182,16 +202,48 @@ export function scrubValue(value: unknown, depth = 0): unknown {
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(src)) {
       const v = src[key];
-      const s = scrubValue(v, depth + 1);
+      const s = scrubNested(v, depth + 1, seen);
       if (s !== v) changed = true;
       out[key] = s;
     }
     return changed ? out : value;
   } catch {
+    if (seen) return '[cause not shown]';
     return isSecretBoundaryEnabled() ? '[Secret boundary blocked output]' : value;
   }
 }
 
+
+/**
+ * `message`, `stack`, `cause` and `errors` are not enumerable: every own name is
+ * read. `seen` keeps the copy of an error that points back to itself.
+ */
+function scrubError(error: Error, depth: number, seen: Map<Error, Error>): Error {
+  const known = seen.get(error);
+  if (known) return known;
+  if (depth >= MAX_DEPTH) return new Error('[cause not shown]');
+  const copy = Object.create(Object.getPrototypeOf(error)) as Error;
+  seen.set(error, copy);
+  const source = error as unknown as Record<string, unknown>;
+  let changed = false;
+  for (const name of Object.getOwnPropertyNames(error)) {
+    const value = source[name];
+    let cleaned: unknown;
+    if (Array.isArray(value)) {
+      const items = value.map((item) => scrubNested(item, depth + 1, seen));
+      cleaned = items.some((item, index) => item !== value[index]) ? items : value;
+    } else {
+      cleaned = scrubNested(value, depth + 1, seen);
+    }
+    if (cleaned !== value) changed = true;
+    Object.defineProperty(copy, name, {
+      value: cleaned, writable: true, configurable: true, enumerable: Object.prototype.propertyIsEnumerable.call(error, name),
+    });
+  }
+  if (changed) return copy;
+  seen.set(error, error);
+  return error;
+}
 
 /** Strict boundary variant: no sentinel, depth escape, or original-on-error fallback. */
 export function scrubBoundaryValue<T>(value: T): { value: T; redactionCount: number } {

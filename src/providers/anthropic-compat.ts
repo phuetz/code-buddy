@@ -49,7 +49,7 @@ export function isAnthropicEndpoint(baseURL: string): boolean {
 
 /** `claude-opus-4-8` → 4.8, `claude-sonnet-5-5` → 5.5, `claude-haiku-4-5-20251001` → 4.5, `claude-opus-4-20250514` → 4.0. */
 function claudeVersion(model: string): { major: number; minor: number } | null {
-  const match = /^claude-(?:opus|sonnet|haiku|fable)-(\d{1,2})(?:-(\d{1,2}))?(?=-|$)/i.exec(model.trim());
+  const match = /^claude-(?:opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?(?=-|$)/i.exec(model.trim());
   if (!match) return null;
   return { major: Number(match[1]), minor: match[2] ? Number(match[2]) : 0 };
 }

@@ -98,6 +98,11 @@ const CATEGORY_BY_NAME: Record<string, ToolCategoryType> = {
 
 const PROJECT_PATH_ARGUMENT: Readonly<Partial<Record<string, 'file' | 'root'>>> = {
   project_map: 'root',
+  diff_files: 'root',
+  bundle_analyze: 'root',
+  lint_project: 'root',
+  format_project: 'root',
+  license_check: 'root',
   dep_inspect: 'root',
   code_stats: 'root',
   git_summary: 'root',
@@ -129,6 +134,9 @@ function makeAuthoredTool(
       input: Record<string, unknown>,
       context?: IToolExecutionContext,
     ): Promise<ToolResult> {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return { success: false, error: 'Input must be an object' };
+      }
       const pathArgument = PROJECT_PATH_ARGUMENT[fn.name];
       if (pathArgument) {
         const value = input[pathArgument];

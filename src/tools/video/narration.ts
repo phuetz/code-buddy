@@ -15,6 +15,7 @@ import { guardedModelFetch } from '../../providers/address-key.js';
  * @module tools/video/narration
  */
 
+import { stopTimedOutChild } from '../../utils/child-timeout.js';
 import { spawn as realSpawn } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import { lstat, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -177,6 +178,7 @@ function run(
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const finish = (r: ProcOut): void => {
       if (settled) return;
       settled = true;
@@ -192,13 +194,11 @@ function run(
       finish({ code: null, stdout: '', stderr: err instanceof Error ? err.message : String(err) });
       return;
     }
-    const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        /* gone */
-      }
-      finish({ code: null, stdout, stderr: `${stderr}\n[timeout]` });
+    timer = setTimeout(async () => {
+      if (settled) return;
+      settled = true;
+      await stopTimedOutChild(child, false, 'SIGKILL');
+      resolve({ code: null, stdout, stderr: `${stderr}\n[timeout]` });
     }, timeoutMs);
     child.stdout?.on('data', (d) => (stdout = `${stdout}${String(d)}`.slice(-200_000)));
     child.stderr?.on('data', (d) => (stderr = `${stderr}${String(d)}`.slice(-200_000)));
@@ -206,6 +206,7 @@ function run(
     child.on('close', (code) => finish({ code, stdout, stderr }));
     if (input !== undefined) {
       try {
+        child.stdin?.on?.('error', () => {});
         child.stdin?.write(input);
         child.stdin?.end();
       } catch {

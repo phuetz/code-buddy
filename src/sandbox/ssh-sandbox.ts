@@ -1,3 +1,4 @@
+import { assertHostLaunch, importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * SSH sandbox backend
  *
@@ -40,7 +41,7 @@ export interface SshChildProcessLike {
   pid?: number;
   stdout?: EventEmitter | null;
   stderr?: EventEmitter | null;
-  stdin?: { write: (chunk: string) => unknown; end: () => void } | null;
+  stdin?: { on?: (event: 'error', listener: (error: Error) => void) => unknown; write: (chunk: string) => unknown; end: () => void } | null;
   kill: (signal?: NodeJS.Signals) => boolean;
   on: (event: 'close' | 'error', listener: (...args: unknown[]) => void) => unknown;
 }
@@ -266,11 +267,13 @@ export class SshSandbox implements SandboxBackendInterface {
   }
 
   async isAvailable(): Promise<boolean> {
-    return this.hasSshClient() && Object.keys(this.catalog.hosts).length > 0;
+    return !importedHostRefusal() && this.hasSshClient() && Object.keys(this.catalog.hosts).length > 0;
   }
 
   async execute(command: string, opts?: SshSandboxExecOptions): Promise<SandboxExecResult> {
     const startTime = Date.now();
+    const refusal = importedHostRefusal();
+    if (refusal) return failedResult(startTime, refusal.error);
     const logicalName = opts?.host ?? this.defaultHost;
 
     if (!logicalName) {
@@ -404,6 +407,7 @@ export class SshSandbox implements SandboxBackendInterface {
 
       let proc: SshChildProcessLike;
       try {
+        assertHostLaunch();
         proc = this.spawnImpl('ssh', sshArgs);
       } catch (error) {
         settle(failedResult(
@@ -443,6 +447,7 @@ export class SshSandbox implements SandboxBackendInterface {
       });
 
       try {
+        proc.stdin?.on?.('error', () => {});
         proc.stdin?.write(script);
         proc.stdin?.end();
       } catch {
@@ -534,6 +539,7 @@ export class SshSandbox implements SandboxBackendInterface {
     try {
       const killer = this.spawnImpl('ssh', buildSshClientArgs(job.host));
       try {
+        killer.stdin?.on?.('error', () => {});
         killer.stdin?.write(buildRemoteKillScript(job.id));
         killer.stdin?.end();
       } catch {

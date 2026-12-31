@@ -30,8 +30,16 @@ describe('bash validator secret tokens', () => {
   });
 
   it('does not block .env.example, including the scaffolding copy', () => {
-    expect(validateCommand('cat .env.example').valid).toBe(true);
-    expect(validateCommand('cp .env.example .env').valid).toBe(true);
+    if (process.platform === 'win32') {
+      expect(validateCommand('type .env.example')).toEqual({ valid: true });
+      expect(validateCommand('cat .env.example')).toMatchObject({ valid: false, unknown: true });
+      expect(validateCommand('cp .env.example .env')).toMatchObject({
+        valid: false, reason: expect.stringContaining('credential/secret'),
+      });
+    } else {
+      expect(validateCommand('cat .env.example').valid).toBe(true);
+      expect(validateCommand('cp .env.example .env').valid).toBe(true);
+    }
     expect(validateCommand('git show HEAD:.env.example').valid).toBe(true);
   });
 });

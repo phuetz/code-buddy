@@ -416,6 +416,7 @@ export class ScreenRecorder extends EventEmitter {
     });
 
     // Handle stdout/stderr
+    this.ffmpegProcess.stdin?.on?.('error', () => {});
     this.ffmpegProcess.stdout?.on('data', (data) => {
       logger.debug('ffmpeg stdout', { data: data.toString() });
     });

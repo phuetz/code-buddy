@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 /**
  * RunViewer — terminal display helpers for RunStore runs.
  *
@@ -376,6 +377,7 @@ export async function replayRun(runId: string, rerun = true): Promise<void> {
       const cmd = String((tc.data.args as Record<string, unknown>)?.command);
       console.log(`\n$ ${cmd}`);
       try {
+        assertHostLaunch();
         const out = execSync(cmd, { encoding: 'utf-8', stdio: 'pipe', cwd });
         console.log(out);
       } catch (err: unknown) {

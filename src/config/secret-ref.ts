@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * SecretRef — Resolve secret references in config values.
  *
@@ -48,6 +49,7 @@ export function getSecretSourceIds(): string[] {
 
 /** Resolve a 1Password `op://` reference through the official CLI. */
 async function resolveOnePassword(ref: string): Promise<string | null> {
+  if (importedHostRefusal()) return null;
   const uri = ref.startsWith('op://') ? ref : `op://${ref}`;
   try {
     // execFile (no shell) — the ref can never be interpreted as shell syntax.
@@ -100,6 +102,7 @@ registerSecretSource({
 registerSecretSource({
   id: 'exec',
   async resolve(ref) {
+    if (importedHostRefusal()) return null;
     try {
       const stdout = execSync(ref, { timeout: 5000, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] });
       return stdout.trim();

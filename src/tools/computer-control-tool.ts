@@ -1,3 +1,4 @@
+import { ToolPreview, cleanPreviewValue, previewPrefix } from './tool-preview.js';
 /**
  * Computer Control Tool
  *
@@ -2729,9 +2730,10 @@ if ($clickButtonName) {
 
     await this.automation.type(input.text, { delay: 30 });
 
+    const safe = cleanPreviewValue(input.text);
     return {
       success: true,
-      output: `Typed: "${input.text.slice(0, 50)}${input.text.length > 50 ? '...' : ''}"`,
+      output: `Typed: "${previewPrefix(safe, 50)}${safe.length > 50 ? '...' : ''}"`,
       data: this.buildTargetProofData(),
     };
   }
@@ -3217,10 +3219,22 @@ if ($clickButtonName) {
     const limit = Math.max(1, Math.min(500, Math.round(limitRaw)));
     const entries = this.actionAuditLog.slice(-limit).reverse();
 
+    const preview = new ToolPreview();
+    for (const entry of entries) {
+      preview.add(`${entry.timestamp} ${entry.action} ${entry.success ? 'ok' : 'failed'}${entry.simulated ? ' (simulated)' : ''} ${entry.durationMs}ms`);
+    }
     return {
       success: true,
-      output: `Audit entries: ${entries.length} (latest first)`,
-      data: { entries },
+      output: preview.render(
+        `Audit entries: ${entries.length} (latest first)`,
+        preview.atCapacity ? 'Use export_audit_log for the full list.' : 'Raise auditLimit or use export_audit_log for the full list.',
+        entries.length < this.actionAuditLog.length,
+      ),
+      data: { entries: entries.map(entry => ({
+        ...entry,
+        action: cleanPreviewValue(entry.action),
+        error: entry.error && cleanPreviewValue(entry.error),
+      })) },
     };
   }
 
@@ -6337,7 +6351,7 @@ try {
 
     try {
       const snapshot = await this.snapshotManager.takeSnapshot({ interactiveOnly: false });
-      proof.snapshotText = this.snapshotManager.toTextRepresentation(snapshot);
+      proof.snapshotText = cleanPreviewValue(this.snapshotManager.toTextRepresentation(snapshot));
     } catch (err) {
       proof.snapshotError = err instanceof Error ? err.message : String(err);
     }
@@ -6356,7 +6370,7 @@ try {
         const ocrResult = await ocr.extractText(screenshotData.path, { psm: 6 });
         const ocrData = ocrResult.data as { text?: string } | undefined;
         if (ocrResult.success && ocrData?.text) {
-          proof.ocrText = ocrData.text.slice(0, 2000);
+          proof.ocrText = previewPrefix(cleanPreviewValue(ocrData.text), 2000);
         } else {
           proof.ocrError = ocrResult.error ?? 'OCR returned no text.';
         }

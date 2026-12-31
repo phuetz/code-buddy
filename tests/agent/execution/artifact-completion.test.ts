@@ -134,6 +134,15 @@ describe('cancelled shell delays', () => {
     expect(cancelledDelay('Continue. Ne recommence pas le sleep.', call(command))).toBe(true);
     expect(cancelledDelay("Continue. Don't repeat sleep.", call(command))).toBe(true);
   });
+
+  it('keeps absolute POSIX delays cancelled with the Windows parser', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...descriptor, value: 'win32' });
+    try {
+      expect(cancelledDelay("Don't repeat sleep.", call('/usr/bin/sleep 1'))).toBe(true);
+      expect(cancelledDelay("Don't repeat sleep.", call('echo /usr/bin/sleep 1'))).toBe(false);
+    } finally { Object.defineProperty(process, 'platform', descriptor); }
+  });
   it('does not cancel ordinary commands or an explicitly required delay', () => {
     expect(cancelledDelay('Execute sleep 45.', call('sleep 45'))).toBe(false);
     expect(cancelledDelay('Ne recommence pas le sleep.', call('cat result.json'))).toBe(false);

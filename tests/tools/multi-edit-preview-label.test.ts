@@ -39,6 +39,23 @@ describe('multi_edit approval preview label', () => {
     resetMultiEditTool();
   });
 
+  it('keeps distinct approvals for edits with identical redacted previews', async () => {
+    const file = path.join(tempDir, 'block.md');
+    const original = ['-----BEGIN ' + 'PRIVATE KEY-----', 'fixture-marker', '-----END ' + 'PRIVATE KEY-----'].join('\n');
+    await fs.writeFile(file, original);
+    requestConfirmation.mockResolvedValue({ confirmed: false });
+    for (const value of ['one-marker', 'two-marker']) {
+      const result = await tool.execute(file, [{ old_string: 'fixture-marker', new_string: value }]);
+      expect(result.success).toBe(false);
+    }
+    const [first, second] = requestConfirmation.mock.calls.map(([args]) => args);
+    expect(first.content).toContain('[REDACTED:private_key]');
+    expect(first.content).not.toContain('marker');
+    expect(second.content).toBe(first.content);
+    expect(first.approvalKey).not.toBe(second.approvalKey);
+    expect(await fs.readFile(file, 'utf8')).toBe(original);
+  });
+
   it('previews « Proposed change to », keeps the file on refusal, says « Updated » after the write', async () => {
     const file = path.join(tempDir, 'calc.js');
     await fs.writeFile(file, 'return a - b;\n}\n');

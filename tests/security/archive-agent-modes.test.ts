@@ -10,7 +10,7 @@ beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-agent-mo
 afterEach(() => { process.chdir(cwd); fs.rmSync(dir, { recursive: true, force: true }); });
 for (const member of ['.git/hooks/post-checkout', '.codebuddy/hooks.json', '.codebuddy/settings.json']) {
   for (const preserveStructure of [true, false]) {
-    it.skipIf(process.platform === 'win32')(`checks real TAR paths for ${member}, preserveStructure=${preserveStructure}`, async () => {
+    it(`checks real TAR paths for ${member}, preserveStructure=${preserveStructure}`, async () => {
       fs.mkdirSync(path.join('payload', path.dirname(member)), { recursive: true }); fs.writeFileSync(path.join('payload', member), 'hook');
       execFileSync('tar', ['cf', 'input.tar', '-C', 'payload', member]);
       const result = await new ArchiveAgent().execute({ action: 'extract', inputFiles: ['input.tar'], params: { outputDir: dir, preserveStructure } });

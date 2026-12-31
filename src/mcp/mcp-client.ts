@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { readProjectFile } from '../security/project-file.js';
 import { allowProjectConfig } from '../security/project-trust.js';
 import { spawn, ChildProcess } from 'child_process';
@@ -329,11 +330,13 @@ class MCPServerConnection extends EventEmitter {
 
       const env = { ...process.env, ...this.config.env };
 
+      assertHostLaunch();
       this.process = spawn(this.config.command, this.config.args || [], {
         env,
         stdio: ['pipe', 'pipe', 'pipe']
       });
 
+      this.process.stdin?.on?.('error', () => {});
       this.process.on('error', (error) => {
         logger.error(`[MCP:${this.config.name}] Process error: ${getErrorMessage(error)}`);
         const err = new Error(`Failed to start MCP server "${this.config.name}": ${getErrorMessage(error)}`);

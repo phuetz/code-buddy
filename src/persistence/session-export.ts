@@ -108,6 +108,11 @@ export interface ExportOptions {
   syntaxHighlight: boolean;
 }
 
+/** Object keys whose value is a secret whatever it looks like. */
+const SECRET_KEY = /pass(word|wd|phrase)|(?<!(?:^|[_-])(?:by|first[_-]?|com|sur))pass$|secret|token$|api[_-]?key|private[_-]?key|authorization|auth$|(?:^|[_-])auth[_-]|auth[_-]?(?:header|key|code|value|bearer|string|data)|credentials?$|cookie/i;
+/** Ordinary settings that the `auth_` rule above would hide. In doubt, hide. */
+const PLAIN_AUTH_KEY = /^auth[_-](?:type|mode|method|provider|status)$/i;
+
 // ============================================================================
 // Session Recorder
 // ============================================================================
@@ -300,6 +305,11 @@ export class SessionExporter {
     const processedSession = opts.redactSecrets
       ? this.redactSession(session)
       : session;
+
+    // A title given by the caller is not part of the session: screen it too.
+    if (opts.redactSecrets && opts.title) {
+      opts.title = getDataRedactionEngine().redact(opts.title).redacted;
+    }
 
     switch (opts.format) {
       case 'json':
@@ -622,21 +632,42 @@ export class SessionExporter {
   }
 
   /**
-   * Redact secrets from session
+   * Redact secrets from session. Returns a copy: the session given by the
+   * caller is left as it was.
    */
   private redactSession(session: ExportedSession): ExportedSession {
     const redactor = getDataRedactionEngine();
+    const scrub = (value: unknown, key = ''): unknown => {
+      // Counters such as `totalTokens` or `max_tokens` do not match and stay numbers.
+      if (SECRET_KEY.test(key) && !PLAIN_AUTH_KEY.test(key) && value !== null && value !== undefined && typeof value !== 'boolean') {
+        return '[REDACTED]';
+      }
+      if (typeof value === 'string') return redactor.redact(value).redacted;
+      if (Array.isArray(value)) return value.map(item => scrub(item));
+      if (value instanceof Date) return new Date(value);
+      if (value && typeof value === 'object') {
+        return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, scrub(item, name)]));
+      }
+      return value;
+    };
+    const record = <T>(value: T): T => scrub(value) as T;
 
     return {
       ...session,
+      metadata: { ...record(session.metadata), id: session.metadata.id },
       messages: session.messages.map(m => ({
         ...m,
         content: redactor.redact(m.content).redacted,
+        ...(m.toolCalls ? { toolCalls: m.toolCalls.map(tc => ({ ...tc, arguments: record(tc.arguments) })) } : {}),
+        ...(m.metadata ? { metadata: record(m.metadata) } : {}),
         toolResults: m.toolResults?.map(tr => ({
           ...tr,
           result: redactor.redact(tr.result).redacted,
         })),
       })),
+      ...(session.checkpoints
+        ? { checkpoints: session.checkpoints.map(cp => ({ ...cp, label: redactor.redact(cp.label).redacted })) }
+        : {}),
     };
   }
 

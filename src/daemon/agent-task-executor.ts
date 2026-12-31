@@ -1,3 +1,4 @@
+import { refuseTrackedSecretExecution } from '../security/tracked-secret-shell.js';
 /**
  * Real-agent autonomous executor (opt-in).
  *
@@ -247,6 +248,9 @@ export function createAgentTaskExecutor(opts: AgentTaskExecutorOptions = {}): Ta
     // the gate is skipped (the command is never executed).
     const gate = allowVerify ? task.verifyCommand?.trim() : undefined;
     if (gate) {
+      const refusal = await refuseTrackedSecretExecution(workspaceRoot);
+      if (refusal) return { ok: false, summary: 'Acceptance command refused', error: refusal.error };
+      if (signal?.aborted) return interrupted(task, started);
       const v = await doSpawn('sh', ['-c', gate], {
         cwd: workspaceRoot,
         env: childEnv(process.env),

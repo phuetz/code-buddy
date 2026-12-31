@@ -1,12 +1,13 @@
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ render: vi.fn(), run: vi.fn(), spawn: vi.fn() }));
-vi.mock('../../src/voice/speech-service.js', () => ({
+vi.mock('../../src/voice/speech-service.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/voice/speech-service.js')>(),
   speechContractEnabled: () => process.env.CODEBUDDY_VOICE_CONTRACT === 'true',
   renderSpeechFile: m.render,
 }));
@@ -41,7 +42,7 @@ beforeEach(() => {
   m.render.mockResolvedValue({ outputPath: missing('reply.wav') });
   m.run.mockResolvedValue(undefined);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.clearAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 
 describe('voice contract availability means an engine is really installed', () => {
   it('reports every surface unavailable when no engine is installed', async () => {
@@ -127,7 +128,7 @@ describe('Pocket receives a language token its CLI accepts', () => {
   });
 });
 
-describe('buddy speak --list-voices under the contract', () => {
+describe('buddy speak under the contract', () => {
   it('lists installed engines apart from absent ones', async () => {
     vi.stubEnv('CODEBUDDY_PIPER_BIN', executable('piper'));
     vi.stubEnv('CODEBUDDY_TTS_VOICE', voice());
@@ -138,5 +139,67 @@ describe('buddy speak --list-voices under the contract', () => {
     const output = log.mock.calls.map(call => call.join(' ')).join('\n');
     expect(output).toMatch(/\binstalled: piper(;|$)/m);
     expect(output).toMatch(/not installed: pocket, voicebox$/m);
+  });
+
+  it.each([
+    ['linux', 'wav', ['aplay', 'paplay']],
+    ['win32', 'mp3', ['mpv', 'ffplay']],
+    ['darwin', 'ogg', ['afplay', 'mpv']],
+  ] as const)('tries another player on %s and stops after success', async (platform, format, players) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+    const previous = process.exitCode;
+    process.exitCode = undefined;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const outputPath = join(dir, 'reply.' + format);
+    writeFileSync(outputPath, 'fixture');
+    m.render.mockResolvedValueOnce({ outputPath });
+    m.run.mockRejectedValueOnce(new Error('unavailable'));
+    try {
+      const program = new Command().exitOverride();
+      registerSpeakCommand(program);
+      await program.parseAsync(['node', 'buddy', 'speak', '--format', format, 'bonjour']);
+      expect(m.render).toHaveBeenCalledTimes(1);
+      expect(m.run.mock.calls.map(([command]) => command)).toEqual(players);
+      expect(m.run.mock.calls[0]?.[2].signal).toBe(m.run.mock.calls[1]?.[2].signal);
+      expect(process.exitCode).toBeUndefined();
+      expect(existsSync(outputPath)).toBe(false);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('reports failure and cleans up when all players fail', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const previous = process.exitCode;
+    process.exitCode = undefined;
+    const outputPath = join(dir, 'reply.ogg');
+    writeFileSync(outputPath, 'fixture');
+    m.render.mockResolvedValueOnce({ outputPath });
+    m.run.mockRejectedValue(new Error('unavailable'));
+    try {
+      const program = new Command().exitOverride();
+      registerSpeakCommand(program);
+      await program.parseAsync(['node', 'buddy', 'speak', '--format', 'ogg', 'bonjour']);
+      expect(m.run.mock.calls.map(([command]) => command)).toEqual(['play', 'mpv', 'ffplay']);
+      expect(process.exitCode).toBe(1);
+      expect(existsSync(outputPath)).toBe(false);
+    } finally {
+      process.exitCode = previous;
+    }
+  });
+
+  it('uses the Windows audio player for synthesized WAV files', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    const program = new Command().exitOverride();
+    registerSpeakCommand(program);
+
+    await program.parseAsync(['node', 'buddy', 'speak', 'bonjour']);
+
+    expect(m.run).toHaveBeenCalledWith(
+      'powershell.exe',
+      expect.arrayContaining(['-NoProfile', '-NonInteractive']),
+      expect.any(Object),
+    );
   });
 });

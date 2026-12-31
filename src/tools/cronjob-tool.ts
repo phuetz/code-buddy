@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 import { runInWorkspaceScope } from '../workspace/session-scope.js';
 import { scopedSessionDirectory, sessionReplacesHost } from '../workspace/workspace-isolation.js';
 import { buildCronJobSpec, type CronAddOptions } from '../commands/cron-cli/cron-job-spec.js';
@@ -192,6 +193,8 @@ async function getTargetJob(
 }
 
 export async function executeCronjobTool(input: CronjobToolInput): Promise<ToolResult> {
+  const refusal = importedHostRefusal();
+  if (refusal) return refusal;
   const action = parseAction(input.action);
   if (!action) {
     return {

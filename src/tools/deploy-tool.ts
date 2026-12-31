@@ -1,3 +1,4 @@
+import { previewLines } from './tool-preview.js';
 import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Deploy Tool
@@ -204,13 +205,13 @@ export class DeployTool {
         cwd: sessionDirectory(),
         timeout: 30_000,
       });
-      return { success: true, output: stdout };
+      return { success: true, output: previewLines(stdout).join('\n') };
     } catch (err: unknown) {
       const error = err as { message?: string; stderr?: string; code?: string };
       if (error.code === 'ENOENT') {
         return { success: false, error: `CLI tool '${cmd.binary}' not found.` };
       }
-      return { success: false, error: `Log fetch failed: ${error.stderr || error.message || String(err)}` };
+      return { success: false, error: `Log fetch failed: ${previewLines(error.stderr || error.message || String(err)).join('\n')}` };
     }
   }
 

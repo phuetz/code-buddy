@@ -19,7 +19,16 @@ vi.mock('child_process', () => ({
   },
 }));
 
+// The spawn mock also answers the Git inventory. Admission has its own tests.
+vi.mock('../../src/security/tracked-secret-shell.js', async original => ({
+  ...await original<typeof import('../../src/security/tracked-secret-shell.js')>(),
+  trackedSecretShellRefusal: async () => undefined,
+}));
+
 import { HooksBridge } from '../src/main/hooks/hooks-bridge';
+import { trustProjectFixtures } from '../../tests/helpers/project-trust.js';
+
+trustProjectFixtures();
 
 let workspace: string | undefined;
 
@@ -41,5 +50,15 @@ describe('hook environment at the process boundary', () => {
     expect(calls.env?.CODEBUDDY_HOOK_DRY_RUN).toBe('1');
     expect(calls.env).not.toHaveProperty('FIXTURE_HOOK_SECRET');
     expect(calls.env).not.toHaveProperty('OPENAI_API_KEY');
+  });
+
+  it('refuses the dry run in a workspace that is not approved', async () => {
+    vi.stubEnv('CODEBUDDY_TRUST_PROJECT', '');
+    workspace = mkdtempSync(join(tmpdir(), 'hook-spawn-env-'));
+    const bridge = new HooksBridge();
+    bridge.setWorkspace(workspace);
+    const result = await bridge.test({ type: 'command', command: 'node probe.js' });
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/Approve the workspace/) });
+    expect(calls.env).toBeUndefined();
   });
 });

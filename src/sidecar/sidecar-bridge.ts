@@ -118,6 +118,7 @@ export class SidecarBridge {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    this.process.stdin?.on?.('error', () => {});
     this.readline = createInterface({
       input: this.process.stdout!,
       crlfDelay: Infinity,

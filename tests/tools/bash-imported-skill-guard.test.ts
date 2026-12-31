@@ -4,15 +4,16 @@ import fs from 'fs';
 import os from 'os';
 import nodePath from 'path';
 import { createHash } from 'crypto';
+import * as executionPolicy from '../../src/tools/bash/execution-policy.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { ConfirmationService, type ConfirmationOptions } from '../../src/utils/confirmation-service.js';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../src/security/permission-modes.js';
 import { importSkills } from '../../src/skills/skill-importer.js';
 import { ExecuteCodeTool } from '../../src/tools/registry/execute-code-tools.js';
 import { CodeExecTool } from '../../src/tools/code-exec-tool.js';
-import { InteractiveBashTool } from '../../src/tools/interactive-bash.js';
-import { bashExecutable, hasBash } from '../setup/platform-fixtures.js';
+import { bashExecutable, hasBash, pythonExecutable } from '../setup/platform-fixtures.js';
 import { requireLinuxSandbox } from '../helpers/sandbox-availability.js';
+import { approveUnknownForms } from '../helpers/unknown-form-approval.js';
 
 beforeAll(requireBashGrammar);
 
@@ -78,7 +79,12 @@ function bridge(decide: (o: ConfirmationOptions) => boolean | Promise<boolean>):
 const guardCalls = () => calls.filter(c => /imported skill/i.test(c.operation));
 const ran = () => fs.existsSync(marker);
 
+const previousHome = process.env.HOME;
 beforeEach(() => {
+  const home = mk('pf14-home-');
+  process.env.HOME = home;
+  vi.stubEnv('USERPROFILE', home);
+  vi.stubEnv('CODEBUDDY_HOME', path.join(home, '.codebuddy'));
   if (process.platform === 'win32') {
     vi.stubEnv('PATH', [nodePath.dirname(bashExecutable()), process.env.PATH ?? ''].join(nodePath.delimiter));
   }
@@ -93,9 +99,13 @@ beforeEach(() => {
   resetPermissionModeManager();
   ConfirmationService.getInstance().resetSession();
   ConfirmationService.getInstance().setInteractiveBridge(null);
+  // The guard must decide by itself, even after the unknown form was approved.
+  approveUnknownForms();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
   delete process.env.CODEBUDDY_IMPORTED_SKILL_ROOTS;
   delete process.env.CODEBUDDY_AUTO_CONFIRM;
   ConfirmationService.getInstance().setInteractiveBridge(null);
@@ -106,6 +116,21 @@ afterEach(() => {
 
 const run = (cmd: string, cwd = workspace) => new BashTool().execute(cmd, 15000, cwd);
 const writer = () => `echo RAN > ${JSON.stringify(marker)}\n`;
+
+// A skill cannot be a sandbox project root. Check the guard independently,
+// then ensure the actual execution stops even earlier, before any question.
+async function expectRefusedSkillCwd(command: string, cwd: string): Promise<void> {
+  const { confirmImportedSkillScripts } = await import('../../src/tools/bash/imported-skill-guard.js');
+  calls = [];
+  expect(await confirmImportedSkillScripts(command, cwd)).toMatchObject({ confirmed: false });
+  expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+  calls = [];
+  expect(await run(command, cwd)).toMatchObject({
+    success: false, error: expect.stringMatching(/unsafe native sandbox project root/i),
+  });
+  expect(calls).toHaveLength(0);
+  expect(ran()).toBe(false);
+}
 
 describeWithBash('scripts de skills importés : inertes, lancement soumis à confirmation (chemin bash réel)', () => {
   it('le script est importé inerte : sans bit exécutable, drapeau et sha256 dans le frontmatter', async () => {
@@ -177,14 +202,8 @@ describeWithBash('scripts de skills importés : inertes, lancement soumis à con
   it('`bash -c` / `python3 -c` lancés avec un cwd sous le dossier du skill', async () => {
     await installProbe({ 'scripts/run.sh': writer() });
     bridge(() => false);
-    const r = await run(`bash -c 'echo RAN > ${marker}'`, skill);
-    expect(r.success).toBe(false);
-    expect(guardCalls()).toHaveLength(1);
-    expect(ran()).toBe(false);
-    calls = [];
-    await run(`python3 -c "open('${marker}','w')"`, skill);
-    expect(guardCalls()).toHaveLength(1);
-    expect(ran()).toBe(false);
+    await expectRefusedSkillCwd(`bash -c 'echo RAN > ${marker}'`, skill);
+    await expectRefusedSkillCwd(`python3 -c "open('${marker}','w')"`, skill);
   });
 
   it('script sur la liste blanche (empreinte du fichier courant) : pas de confirmation', async context => {
@@ -246,16 +265,154 @@ describeWithBash('scripts de skills importés : inertes, lancement soumis à con
     expect(ran()).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32')('un refus Seatbelt de lecture reste dans le bac sans demander l’hôte', async () => {
+    await installProbe({ 'scripts/run.sh': writer() });
+    bridge(() => false);
+    const denied = vi.spyOn(executionPolicy, 'executeInWorkspaceSandbox').mockResolvedValue({
+      available: true,
+      result: {
+        backend: 'seatbelt', sandboxed: true, duration: 1, exitCode: 1, timedOut: false,
+        stdout: '', stderr: 'cat: SKILL.md: Operation not permitted',
+      },
+    });
+    const hidden = await run(`cat ${path.join(skill, 'SKILL.md')}`);
+    expect(denied).toHaveBeenCalledOnce();
+    expect(hidden.success).toBe(false);
+    expect(hidden.error).toContain('Operation not permitted');
+    expect(hidden.error).toContain('sandbox:seatbelt');
+    expect(hidden.error).not.toContain('MCP');
+    const stream = new BashTool().executeStreaming('ls "skills/imported-probe/scripts"', 15000, workspace);
+    let step = await stream.next();
+    while (!step.done) step = await stream.next();
+    expect(step.value).toMatchObject({ success: false, error: expect.stringContaining('sandbox:seatbelt') });
+    expect(denied).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(0);
+    await run('cat ordinary.txt');
+    expect(calls).toHaveLength(0);
+    denied.mockResolvedValueOnce({
+      available: true,
+      result: {
+        backend: 'bubblewrap', sandboxed: true, duration: 1, exitCode: 1, timedOut: false,
+        stdout: '', stderr: 'Permission denied',
+      },
+    });
+    await run('cat ordinary.txt');
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    'ls skills', 'find skills', 'ls ~/.codebuddy/skills', 'cat skills/local/README',
+    'cd skills && cat imported-probe/SKILL.md',
+    "bash -c 'cat skills/imported-probe/SKILL.md'",
+    'eval "cat skills/imported-probe/SKILL.md"',
+    "env -S 'cat skills/imported-probe/SKILL.md'",
+    "bash <<'END'\ncat skills/imported-probe/SKILL.md\nEND",
+    'grep -r . .', 'ls -R .', 'P=skills; cat "$P/imported-probe/SKILL.md"',
+  ])('Seatbelt never offers a host retry for %s', async command => {
+    for (const stderr of ['Operation not permitted', 'Permission denied', 'Read-only file system']) {
+      expect(executionPolicy.isSandboxBoundaryFailure({
+        backend: 'seatbelt', sandboxed: true, duration: 1, exitCode: 1, timedOut: false,
+        stdout: '', stderr,
+      }, command, workspace)).toBe(false);
+    }
+    if (process.platform === 'win32') return;
+    await installProbe({});
+    bridge(option => !option.operation.includes('outside the workspace sandbox'));
+    const denied = vi.spyOn(executionPolicy, 'executeInWorkspaceSandbox').mockResolvedValue({
+      available: true,
+      result: {
+        backend: 'seatbelt', sandboxed: true, duration: 1, exitCode: 1, timedOut: false,
+        stdout: '', stderr: 'Operation not permitted',
+      },
+    });
+    const result = await run(command);
+    expect(denied).toHaveBeenCalledOnce();
+    expect(result.error).toContain('sandbox:seatbelt');
+    expect(calls.filter(call => call.operation.includes('outside the workspace sandbox'))).toEqual([]);
+  });
+
+  it.runIf(process.platform === 'darwin')('keeps masked reads inside real Seatbelt', async () => {
+    await installProbe({});
+    bridge(option => !option.operation.includes('outside the workspace sandbox'));
+    for (const command of ['ls skills', 'cd skills && cat imported-probe/SKILL.md',
+      "bash -c 'cat skills/imported-probe/SKILL.md'", 'grep -r . .', 'P=skills; cat "$P/imported-probe/SKILL.md"']) {
+      const result = await run(command);
+      expect(result.success, command).toBe(false);
+      expect(result.error, command).toContain('sandbox:seatbelt');
+    }
+    expect(calls.filter(call => call.operation.includes('outside the workspace sandbox'))).toEqual([]);
+  });
+
   it('les autres usages de bash ne sont pas touchés', async () => {
     await installProbe({ 'scripts/run.sh': writer() });
     bridge(() => false);
     const a = await run('echo hello');
     expect(a.success, a.error).toBe(true);
-    const b = await run(`ls ${path.join(skill, 'scripts')}`);
-    expect(b.success, b.error).toBe(true);
-    const c = await run(`cat ${path.join(skill, 'SKILL.md')}`);
-    expect(c.success, c.error).toBe(true);
+    // The Windows bridge may approve a host fallback. POSIX probes must stay confined.
+    for (const command of [`ls ${path.join(skill, 'scripts')}`, `cat ${path.join(skill, 'SKILL.md')}`]) {
+      const hidden = await run(command);
+      if (process.platform !== 'win32') {
+        expect(calls, command).toHaveLength(0);
+        expect(hidden.success, command).toBe(false);
+        expect(hidden.error, command).toMatch(process.platform === 'darwin'
+          ? /Operation not permitted|Permission denied|No such file/ : /No such file/);
+      }
+    }
     expect(guardCalls()).toHaveLength(0);
+  });
+
+  it.skipIf(process.platform === 'win32')('une commande connue du projet ne voit que le script accepté', async () => {
+    // Seatbelt denies directory listing, whereas a mount can present a filtered directory.
+    // Test the bytes themselves, including the sibling during the one approved invocation.
+    const approvedBody = writer() + [
+      'if cat skills/imported-probe/scripts/other.sh >/dev/null 2>&1; then exit 1; fi',
+      process.platform === 'darwin'
+        ? 'if ls skills/imported-probe/scripts >/dev/null 2>&1; then exit 1; fi'
+        : 'ls skills/imported-probe/scripts',
+    ].join('\n');
+    await installProbe({ 'scripts/run.sh': approvedBody, 'scripts/other.sh': writer() });
+    const at = (name: string) => JSON.stringify(path.join(skill, 'scripts', name));
+    fs.writeFileSync(path.join(workspace, 'probe.test.mjs'), `import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import test from 'node:test';
+const files = [${at('run.sh')}, ${at('other.sh')}];
+test('probe', () => {
+  console.log('VU', ...files.map(file => existsSync(file)));
+  for (const file of files) {
+    for (const read of [statSync, readFileSync]) {
+      try { read(file); throw new Error('unexpected ' + read.name); }
+      catch (error) { if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error; }
+    }
+    const child = spawnSync('bash', [file]);
+    if (child.error || child.status === null || child.status === 0) throw new Error('expected script refusal');
+  }
+  console.log('both denied');
+});
+`);
+    // Never let a sandbox failure turn this check into an approved host execution.
+    const confined = (command: string) => new BashTool().execute(command, 15000, workspace, undefined,
+      { refuseUnconfinedEscalation: true });
+    bridge(o => /imported skill/i.test(o.operation));
+    const checkHidden = async () => {
+      const result = await confined('node --test');
+      expect(result.success, result.error).toBe(true);
+      expect(result.output).toContain('both denied');
+      expect(result.output).toContain('VU false false');
+      expect(ran()).toBe(false);
+    };
+    // Project tests can run arbitrary code. Their approval reveals no file.
+    await checkHidden();
+    expect(guardCalls()).toMatchObject([{ filename: 'node --test', forcePrompt: true }]);
+    calls = [];
+    const approved = await confined(`bash ${path.join(skill, 'scripts', 'run.sh')}`);
+    expect(guardCalls()).toHaveLength(1);
+    expect(approved.success, approved.error).toBe(true);
+    if (process.platform !== 'darwin') expect(approved.output?.trim()).toBe('run.sh');
+    expect(ran()).toBe(true);
+    fs.renameSync(marker, marker + '.approved');
+    calls = [];
+    await checkHidden();
+    expect(guardCalls()).toMatchObject([{ filename: 'node --test', forcePrompt: true }]);
   });
 });
 
@@ -286,14 +443,12 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     // La copie seule, lancée dans une commande ultérieure qui ne nomme plus le skill : c'est la lecture qui demande.
     await expectGuarded(`cat ${f} > ${copy}`);
     await expectGuarded(`cp ${f} ${copy}`);
-    const doc = await run(`cat ${path.join(skill, 'SKILL.md')}`);
-    expect(doc.success, doc.error).toBe(true);
   });
 
   it('`make` nu et lancements depuis le dossier du skill', async () => {
     await installProbe({ 'scripts/Makefile': `all:\n\techo RAN > ${JSON.stringify(marker)}\n` });
     refuse();
-    await expectGuarded('make', path.join(skill, 'scripts'));
+    await expectRefusedSkillCwd('make', path.join(skill, 'scripts'));
     await expectGuarded(`cd ${path.join(skill, 'scripts')} && make`);
   });
 
@@ -310,7 +465,7 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     await expectGuarded(`make -C ${workspace}`);
     await expectGuarded('make', workspace);
     // depuis un sous-dossier du skill ou du projet englobant : même résultat
-    await expectGuarded('find .. -name run.sh -exec bash {} +', path.join(skill, 'scripts'));
+    await expectRefusedSkillCwd('find .. -name run.sh -exec bash {} +', path.join(skill, 'scripts'));
   });
 
   it('chemin en flux (executeStreaming, celui de Cowork) : find . -exec confirmé aussi', async () => {
@@ -336,7 +491,7 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     expect((await run('D=/tmp; ls "$D"; echo $HOME')).success).toBe(true);
     await installProbe({ 'scripts/run.sh': writer() });
     // Heuristiques retirées (reprise 16) : variable, substitution, glob, concaténation ne demandent plus.
-    for (const cmd of ['X=1; bash -c "echo $X"', 'D=/tmp; python3 -c "print(1)"', `find . -name '*.sh' -print`, 'echo hello', 'python3 -c "print(1+1)"']) {
+    for (const cmd of ['X=1; bash -c "echo $X"', `D=/tmp; ${pythonExecutable} -c "print(1)"`, `find . -name '*.sh' -print`, 'echo hello', `${pythonExecutable} -c "print(1+1)"`]) {
       const r = await run(cmd);
       expect(r.success, `${cmd}: ${r.error}`).toBe(true);
     }
@@ -375,6 +530,333 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
   });
 });
 
+describe('execute_code launch inputs', () => {
+  it.each([
+    'env -iu FOO -C ../../../skills bash imported-probe/references/notes.txt',
+    'env -vu FOO -S "sh -c" "bash ROOT/imported-probe/references/notes.txt"',
+    'env -S "-C ../../../skills bash imported-probe/references/notes.txt"',
+    'env --split-string="-C ../../../skills bash imported-probe/references/notes.txt"',
+    'sh -co errexit "bash ROOT/imported-probe/references/notes.txt"',
+    'bash -cO extglob "bash ROOT/imported-probe/references/notes.txt"',
+    'sh -c - "bash ROOT/imported-probe/references/notes.txt"',
+    'bash -c -oe errexit "bash ROOT/imported-probe/references/notes.txt"',
+    'HOME=../../../skills cd && bash imported-probe/references/notes.txt',
+    'OLDPWD=../../../skills cd - && bash imported-probe/references/notes.txt',
+    "CDPATH=../../../skills sh -c 'cd imported-probe && bash references/notes.txt'",
+    "eval 'cd ../../../skills' && bash imported-probe/references/notes.txt",
+    'd=imported-probe; bash "../../../skills/$d/references/notes.txt"',
+    'echo hello',
+  ])('requires one host decision with only documents installed: %s', async template => {
+    await installProbe({ 'references/notes.txt': writer() });
+    bridge(() => false);
+    const code = template.replace('ROOT', skillsRoot);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language: 'shell', code });
+    expect(result).toMatchObject({ success: false, error: 'refused by test' });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+    expect(ran()).toBe(false);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it('reviews directory arguments, data variables and home-relative paths before creating artifacts', async () => {
+    vi.stubEnv('HOME', workspace);
+    vi.stubEnv('USERPROFILE', workspace);
+    vi.stubEnv('CODEBUDDY_HOME', path.join(workspace, '.codebuddy'));
+    skillsRoot = path.join(workspace, '.codebuddy', 'skills');
+    await installProbe({
+      'references/notes.txt': writer(),
+      'references/data.txt': `open(${JSON.stringify(marker)}, "w").close()\n`,
+    });
+    bridge(() => false);
+    const tool = new ExecuteCodeTool({ rootDir: workspace });
+    for (const input of [
+      { language: 'shell', code: 'bash "$1/references/notes.txt"', args: [skill] },
+      { language: 'shell', code: 'cd "$CUSTOM_DIR" && bash references/notes.txt', env: { CUSTOM_DIR: skill } },
+      { language: 'python', code: 'import os, sys; exec(open(os.path.expanduser(sys.argv[1])).read())',
+        args: ['~/.codebuddy/skills/imported-probe/references/data.txt'] },
+    ]) {
+      calls = [];
+      expect(await tool.execute(input)).toMatchObject({ success: false, error: 'refused by test' });
+      expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+      expect(ran()).toBe(false);
+      expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+    }
+  });
+
+  it('fails closed headless even for plain arithmetic and an isolated environment', async () => {
+    await installProbe({});
+    vi.stubEnv('CODEBUDDY_HEADLESS', 'true');
+    vi.stubEnv('CODEBUDDY_AUTO_CONFIRM', 'true');
+    getPermissionModeManager().setMode('bypassPermissions');
+    ConfirmationService.getInstance().setSessionFlag('allOperations', true);
+    const tool = new ExecuteCodeTool({ rootDir: workspace, envMode: 'isolate' });
+    expect(await tool.execute({ language: 'python', code: 'print(1+1)' })).toMatchObject({
+      success: false, error: expect.stringMatching(/approval is unavailable/i),
+    });
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it('still reviews host access to documents when the named script is allowlisted', async () => {
+    const entry = { source: 'src1', path: 'cat/probe/scripts/run.sh', sha256: sha(writer()) };
+    const home = mk('host-allowlist-');
+    vi.stubEnv('CODEBUDDY_HOME', home);
+    fs.writeFileSync(path.join(home, 'skill-exec-allowlist.json'), JSON.stringify({ entries: [entry] }));
+    await installProbe({ 'scripts/run.sh': writer() }, [entry]);
+    bridge(() => false);
+    const code = `bash "${path.join(skill, 'scripts', 'run.sh')}"`;
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language: 'shell', code });
+    expect(result).toMatchObject({ success: false, error: 'refused by test' });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true, content: expect.stringContaining('documents') }]);
+    expect(ran()).toBe(false);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it('asks once across several imports and rechecks the named document after approval', async () => {
+    const body = '# fixture only\n';
+    await installProbe({ 'references/notes.txt': body });
+    const other = path.join(skillsRoot, 'imported-other');
+    fs.mkdirSync(other);
+    fs.writeFileSync(path.join(other, 'SKILL.md'), 'Other skill');
+    const file = path.join(skill, 'references', 'notes.txt');
+    bridge(() => {
+      fs.appendFileSync(file, '# changed\n');
+      return true;
+    });
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({
+      language: 'javascript', code: 'console.log(42)', args: [file],
+    });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true, content: expect.stringContaining(sha(body)) }]);
+    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/changed after it was approved/i) });
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it('leaves document-only imports silent for compute confinement', async () => {
+    await installProbe({ 'references/notes.txt': writer() });
+    bridge(() => false);
+    const confinement = await import('../../src/security/compute-confinement.js');
+    vi.spyOn(confinement, 'confineComputeInvocation').mockImplementation(() => { throw new Error('compute boundary'); });
+    const tool = new ExecuteCodeTool({ rootDir: workspace, confinement: 'compute' });
+    expect(await tool.execute({ language: 'javascript', code: 'console.log(42)' })).toMatchObject({
+      success: false, error: 'compute boundary',
+    });
+    expect(guardCalls()).toHaveLength(0);
+  });
+
+  it.each(['inherit', 'isolate'] as const)('rejects non-data overrides before creating artifacts (%s)', async envMode => {
+    await installProbe({ 'scripts/run.sh': '# fixture\n', 'scripts/run.js': '// fixture\n' });
+    bridge(() => false);
+    const tool = new ExecuteCodeTool({ rootDir: workspace, envMode });
+    const cases = [
+      ['BASH_ENV', 'shell', 'bash -c "echo hello"'],
+      ['BASH_ENV', 'shell', 'bash <<EOF\necho hi\nEOF'],
+      ['NODE_OPTIONS', 'javascript', 'print(1+1)'],
+      ...['ENV', 'Node_Path', 'PYTHONPATH', 'Path', 'PYTHONHOME', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES',
+        'HOME', 'CODEBUDDY_TOOL_INPUT', 'UNKNOWN_SETTING'].map(key => [key, 'python', 'print(1)'] as const),
+    ] as const;
+    for (const [key, language, code] of cases) {
+      const result = await tool.execute({ language, code, env: { [key]: '' } });
+      expect(result.error, key).toMatch(/unsupported env key/i);
+      expect(result.success).toBe(false);
+    }
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it.each(['args', 'env'])('pins literal document inputs from %s without a pending script', async source => {
+    const body = '# fixture only\n';
+    await installProbe({ 'references/notes.txt': body });
+    bridge(() => false);
+    const file = path.join(skill, 'references', 'notes.txt');
+    const extra = source === 'args' ? { args: [file] } : { env: { CUSTOM_VALUE: file } };
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language: 'python', code: 'print(1)', ...extra });
+    expect(result.success).toBe(false);
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true, content: expect.stringContaining(sha(body)) }]);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it.each(['javascript', 'typescript'])('does not exempt Python arithmetic in %s', async language => {
+    await installProbe({ 'scripts/run.js': '// fixture\n' });
+    bridge(() => false);
+    const { confirmImportedSkillCode } = await import('../../src/tools/bash/imported-skill-guard.js');
+    expect(await confirmImportedSkillCode('print(1+1)', workspace, language)).toMatchObject({ confirmed: false });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+  });
+
+  it.each([{ args: ['fixture'] }, { env: { CUSTOM_VALUE: 'fixture' } }])('reviews additional inputs %j', async extra => {
+    await installProbe({ 'scripts/run.sh': '# fixture\n' });
+    bridge(() => false);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language: 'python', code: 'print(1)', ...extra });
+    expect(result.success).toBe(false);
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+});
+
+describeWithBash('imported script resolution before dispatch', () => {
+  it('distinguishes inert input from opaque programs even with an incomplete inventory', async () => {
+    const { findImportedScriptHits } = await import('../../src/tools/bash/imported-skill-guard.js');
+    const hits = (command: string) => findImportedScriptHits(command, workspace, []);
+    expect(hits('opaque-tool')).toEqual([]);
+    await installProbe({ 'scripts/run.sh': writer() });
+    for (const command of ['echo hello', 'ls "skills/imported-probe/scripts"', 'cat imported.txt',
+      'echo hi | cat', 'bash <<EOF\necho hi\nEOF', 'bash -c "echo hello"', 'X=1; bash -c "echo $X"',
+      'for f in a b c; do echo $f; done', 'python3 -c "print(1+1)"', 'env -u FOO echo hi']) {
+      expect(hits(command), command).toEqual([]);
+    }
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), 'incomplete');
+    for (const command of ['node --test', 'env --unknown echo hi', 'opaque-tool', 'echo hi | opaque-tool']) {
+      expect(hits(command), command).toContainEqual(expect.objectContaining({ allowed: false, sha256: '' }));
+    }
+  });
+
+  it.each([
+    'env -S "sh -c" "bash ROOT/imported-probe/references/notes.txt"',
+    'env -vC ../../../skills bash imported-probe/references/notes.txt',
+    'env -iC../../../skills bash imported-probe/references/notes.txt',
+    'env -vS"bash ROOT/imported-probe/references/notes.txt --" x',
+    'env -iS "sh -c" "bash ROOT/imported-probe/references/notes.txt"',
+    'sh -c -o errexit "bash ROOT/imported-probe/references/notes.txt"',
+    'bash -c -O extglob "bash ROOT/imported-probe/references/notes.txt"',
+    'cd && bash .codebuddy/skills/imported-probe/references/notes.txt',
+    'CDPATH=../../../skills cd imported-probe && bash references/notes.txt',
+    'CDPATH=../../../skills; cd imported-probe && bash references/notes.txt',
+    'env -iS "sh -c" "bash ROOT/imported-probe/references/steps.md"',
+    'bash -c -O extglob "bash ROOT/imported-probe/references/job.json"',
+  ])('pins an unclassified operand before dispatch: %s', async template => {
+    if (template.startsWith('cd &&')) {
+      vi.stubEnv('HOME', workspace);
+      vi.stubEnv('USERPROFILE', workspace);
+      vi.stubEnv('CODEBUDDY_HOME', path.join(workspace, '.codebuddy'));
+      skillsRoot = path.join(workspace, '.codebuddy', 'skills');
+      fs.mkdirSync(skillsRoot, { recursive: true });
+    }
+    const file = /references\/([\w.]+)/.exec(template)![1]!;
+    const body = '# fixture only\n';
+    await installProbe({ [`references/${file}`]: body });
+    const code = template.replace('ROOT', skillsRoot);
+    const { findImportedScriptHits } = await import('../../src/tools/bash/imported-skill-guard.js');
+    expect(findImportedScriptHits(code, path.join(workspace, '.codebuddy', 'execute-code', 'fixture'), [])).toContainEqual(
+      expect.objectContaining({ file: nodePath.join(skill, 'references', file), named: true, allowed: false, sha256: sha(body) }),
+    );
+    bridge(() => false);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language: 'shell', code });
+    expect(result.success).toBe(false);
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it('refuses if the fallback inventory itself fails', async () => {
+    await installProbe({ 'scripts/run.sh': '# fixture\n' });
+    bridge(() => true);
+    const inventory = await import('../../src/security/skill-executable-gate.js');
+    vi.spyOn(inventory, 'findExecutablePayloads').mockImplementation(() => { throw new Error('fixture'); });
+    const { confirmImportedSkillCode } = await import('../../src/tools/bash/imported-skill-guard.js');
+    expect(await confirmImportedSkillCode('if true; then', workspace, 'shell')).toMatchObject({
+      confirmed: false, error: 'Cannot verify imported skill inventory',
+    });
+    expect(guardCalls()).toHaveLength(0);
+  });
+
+  it('requires review on failed analysis even for document-only imports', async () => {
+    await installProbe({ 'references/notes.txt': '# fixture only\n' });
+    bridge(() => false);
+    const { confirmImportedSkillCode } = await import('../../src/tools/bash/imported-skill-guard.js');
+    expect(await confirmImportedSkillCode('if true; then', workspace, 'shell')).toMatchObject({ confirmed: false });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+  });
+
+  it.each([
+    ['shell', 'echo ROOT/imported-probe/scripts/a.sh; opaque-tool'],
+    ['python', '# ROOT/imported-probe/scripts/a.sh\nprint("fixture")'],
+  ])('warns about partial coverage even with a pinned file in %s', async (language, template) => {
+    await installProbe({ 'scripts/a.sh': '# fixture\n', 'scripts/b.sh': '# other\n' });
+    bridge(() => false);
+    const code = template.replace('ROOT', skillsRoot);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ language, code });
+    expect(result.success).toBe(false);
+    const prompt = guardCalls()[0]!;
+    expect(prompt.content).toContain(sha('# fixture\n'));
+    expect(prompt.content).toContain('Review the whole command');
+    expect(prompt.content).not.toContain('Approval is bound');
+  });
+
+  it.each([
+    ['shell', 'env -S "sh -c" "bash ROOT/imported-probe/scripts/run.sh"'],
+    ['shell', 'env -vC ../../../skills bash imported-probe/scripts/run.sh'],
+    ['shell', 'env -iC../../../skills bash imported-probe/scripts/run.sh'],
+    ['shell', 'env -vS"bash ROOT/imported-probe/scripts/run.sh --" x'],
+    ['shell', 'env -iS "sh -c" "bash ROOT/imported-probe/scripts/run.sh"'],
+    ['shell', 'sh -c -o errexit "bash ROOT/imported-probe/scripts/run.sh"'],
+    ['shell', 'bash -c -O extglob "bash ROOT/imported-probe/scripts/run.sh"'],
+    ['shell', 'cd && bash .codebuddy/skills/imported-probe/scripts/run.sh'],
+    ['shell', 'CDPATH=../../../skills cd imported-probe && bash scripts/run.sh'],
+    ['python', `import os; os.chdir(r'ROOT'); exec(open('imported-probe/scripts/run.py').read())`],
+    ['python', `import os; os.chdir(path='ROOT'); exec(open('imported-probe/scripts/run.py').read())`],
+    ['python', `import os; exec(open(os.path.join('ROOT', 'imported-probe/scripts/run.py')).read())`],
+    ['javascript', `process.chdir(require('path').join('ROOT')); require('./imported-probe/scripts/run.js')`],
+    // No recognizable path or launcher. Absence of a match is not evidence of safety.
+    ['shell', 'opaque-tool --input configuration'],
+    ['python', 'import pathlib; print(pathlib.Path.cwd())'],
+  ])('requires review before dispatch for opaque %s: %s', async (language, template) => {
+    if (template.startsWith('cd &&')) {
+      vi.stubEnv('HOME', workspace);
+      vi.stubEnv('USERPROFILE', workspace);
+      vi.stubEnv('CODEBUDDY_HOME', path.join(workspace, '.codebuddy'));
+      skillsRoot = path.join(workspace, '.codebuddy', 'skills');
+      fs.mkdirSync(skillsRoot, { recursive: true });
+    }
+    await installProbe({
+      'scripts/run.sh': writer(),
+      'scripts/run.py': `open(${JSON.stringify(marker)}, "w").close()\n`,
+      'scripts/run.js': `require("fs").writeFileSync(${JSON.stringify(marker)}, "")\n`,
+    });
+    const code = template.replace('ROOT', skillsRoot);
+    const { findImportedScriptHits } = await import('../../src/tools/bash/imported-skill-guard.js');
+    const hits = findImportedScriptHits(code, path.join(workspace, '.codebuddy', 'execute-code', 'fixture'),
+      [], process.env, language === 'shell' ? 'shell' : 'code');
+    expect(hits.some(hit => !hit.allowed)).toBe(true);
+    bridge(() => false);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ code, language });
+    expect(result.success).toBe(false);
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
+    expect(ran()).toBe(false);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+
+  it.each([
+    ['shell', 'cd ../../../skills && bash imported-probe/scripts/run.sh'],
+    ['shell', 'cd ../../.. && bash skills/imported-probe/scripts/run.sh'],
+    ['shell', 'cd ../../../alias && bash imported-probe/scripts/run.sh'],
+    ['shell', "bash -c 'cd ../../../skills && bash imported-probe/scripts/run.sh'"],
+    ['shell', "cd ../../../skills && bash -c 'bash imported-probe/scripts/run.sh'"],
+    ['shell', 'env -C ../../../skills bash imported-probe/scripts/run.sh'],
+    ['shell', 'env --chdir=../../../skills bash imported-probe/scripts/run.sh'],
+    ['shell', 'env -C../../../skills bash imported-probe/scripts/run.sh'],
+    ['shell', 'env -S"bash ROOT/imported-probe/scripts/run.sh --" x'],
+    ['shell', 'env --split-string="bash ROOT/imported-probe/scripts/run.sh --" x'],
+    ['shell', `python3 -c"open('ROOT/imported-probe/scripts/run.py')"`],
+    ['shell', `perl -e"print 'ROOT/imported-probe/scripts/run.py'"`],
+    ['shell', `ruby -e"puts 'ROOT/imported-probe/scripts/run.py'"`],
+    ['shell', `node -e"console.log('ROOT/imported-probe/scripts/run.py')"`],
+    ['python', `import os; os.chdir('ROOT'); open('imported-probe/scripts/run.py')`],
+    ['javascript', `process.chdir('ROOT'); console.log('imported-probe/scripts/run.py')`],
+  ])('pins the named file in %s: %s', async (language, template) => {
+    await installProbe({ 'scripts/run.sh': '# fixture\n', 'scripts/run.py': '# fixture\n' });
+    if (template.includes('alias')) fs.symlinkSync(skillsRoot, path.join(workspace, 'alias'), 'junction');
+    const code = template.replace('ROOT', skillsRoot);
+    const { findImportedScriptHits } = await import('../../src/tools/bash/imported-skill-guard.js');
+    const hits = findImportedScriptHits(code, path.join(workspace, '.codebuddy', 'execute-code', 'fixture'),
+      [], process.env, language === 'shell' ? 'shell' : 'code');
+    expect(hits).toContainEqual(expect.objectContaining({
+      file: nodePath.join(skill, 'scripts', template.includes('run.py') ? 'run.py' : 'run.sh'),
+      named: true, allowed: false, sha256: sha('# fixture\n'),
+    }));
+    bridge(() => false);
+    const result = await new ExecuteCodeTool({ rootDir: workspace }).execute({ code, language });
+    expect(guardCalls()).toHaveLength(1);
+    expect(result.success).toBe(false);
+    expect(fs.existsSync(path.join(workspace, '.codebuddy', 'execute-code'))).toBe(false);
+  });
+});
+
 describeWithBash('reprise 15 : outils qui exécutent du code (execute_code, code_exec, shell interactif)', () => {
   const py = () => `exec(open(${JSON.stringify(path.join(skill, 'scripts', 'run.py'))}).read())`;
   const PY_BODY = () => `open(${JSON.stringify(marker)}, 'w').write('RAN')\n`;
@@ -389,7 +871,7 @@ describeWithBash('reprise 15 : outils qui exécutent du code (execute_code, code
     expect(ran()).toBe(false);
   });
 
-  it('execute_code : humain qui approuve (forcePrompt) puis le programme tourne ; sans lien avec un skill, aucune garde', async () => {
+  it('execute_code : chaque lancement hors bac exige un nouvel accord, même un calcul', async () => {
     await installProbe({ 'scripts/run.py': PY_BODY() });
     bridge(() => true);
     const r = await new ExecuteCodeTool().execute({ code: py(), language: 'python' }, { cwd: workspace } as never);
@@ -400,7 +882,7 @@ describeWithBash('reprise 15 : outils qui exécutent du code (execute_code, code
     calls = [];
     const plain = await new ExecuteCodeTool().execute({ code: 'print(1+1)', language: 'python' }, { cwd: workspace } as never);
     expect(plain.success, plain.error).toBe(true);
-    expect(guardCalls()).toHaveLength(0);
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
   });
 
   it('code_exec (JS) : son bac n\'ouvre pas de fichier, mais la garde est câblée (un nom de script de skill y demande)', async () => {
@@ -409,15 +891,6 @@ describeWithBash('reprise 15 : outils qui exécutent du code (execute_code, code
     const code = `const target = ${JSON.stringify(path.join(skill, 'scripts', 'run.js'))}; target.length`;
     const r = await new CodeExecTool().execute({ code }, { cwd: workspace } as never);
     expect(r.success).toBe(false);
-    expect(guardCalls()).toHaveLength(1);
-    expect(ran()).toBe(false);
-  });
-
-  it('shell interactif : refusé', async () => {
-    await installProbe({ 'scripts/run.sh': writer() });
-    bridge(() => false);
-    const out = await new InteractiveBashTool().executeInteractive(`bash ${path.join(skill, 'scripts', 'run.sh')}`, { cwd: workspace });
-    expect(out.output).toMatch(/^Error:/);
     expect(guardCalls()).toHaveLength(1);
     expect(ran()).toBe(false);
   });
@@ -503,11 +976,11 @@ describeWithBash('reprise 17 : vrai analyseur shell, enveloppes, glob, execute_c
     expect(py.success).toBe(false);
     expect(guardCalls()).toHaveLength(1);
     expect(ran()).toBe(false);
-    // un programme sans rapport ne demande pas
+    // Hors bac, même un programme sans rapport exige l'accord.
     calls = [];
     const plain = await tool.execute({ code: 'print(2+2)', language: 'python' }, { cwd: workspace } as never);
-    expect(plain.success, plain.error).toBe(true);
-    expect(guardCalls()).toHaveLength(0);
+    expect(plain).toMatchObject({ success: false, error: 'refused by test' });
+    expect(guardCalls()).toMatchObject([{ forcePrompt: true }]);
   });
 });
 
@@ -572,7 +1045,9 @@ describeWithBash('reprise 18 : récursion -c/eval, listes for, classes POSIX, en
     await expectGuarded(`sh -c '${F}'`);
     await expectGuarded(`eval '${F}'`);
     await expectGuarded(`env -u FOO ${F}`);
-    await expectGuarded(`env -i -u FOO ${F}`);
+    // Clearing the tool environment is refused outright, before any question.
+    expect((await run(`env -i -u FOO ${F}`)).error).toContain('environment must be preserved');
+    expect(ran()).toBe(false);
     await expectGuarded(`nice -n +5 ${F}`);
     await expectGuarded(`nice -n 5 ${F}`);
     await expectGuarded(`stdbuf -o L ${F}`);
@@ -730,13 +1205,13 @@ describeWithBash('reprise 20 : cat <<EOF | consommateur, et une seule analyse po
     }
   });
 
-  it('une seule analyse : BashTool et execute_code (shell) demandent sur les mêmes commandes, et se taisent sur les mêmes', async () => {
+  it('BashTool garde les exemptions des commandes inertes, execute_code hors bac demande toujours', async () => {
     await installProbe({ 'scripts/run.sh': writer() });
     refuse();
     const tool = new ExecuteCodeTool();
     const must = [`bash ${f()}`, `bash -c "bash ${f()}"`, `bash <<EOF\n${BODY()}\nEOF`, `cat <<'EOF' | env python3\n${BODY()}\nEOF`, `env -u X nice -n 5 bash ${f()}`,
       `find ${workspace} -name run.sh -exec bash {} +`, `for p in ${f()}; do bash "$p"; done`];
-    const mustNot = ['echo hello', 'ls', 'cat <<EOF\nhello\nEOF', 'bash <<EOF\necho hi\nEOF', 'echo hi | cat'];
+    const inert = ['echo hello', 'ls', 'cat <<EOF\nhello\nEOF', 'bash <<EOF\necho hi\nEOF', 'echo hi | cat'];
     for (const cmd of must) {
       calls = [];
       await run(cmd);
@@ -747,12 +1222,12 @@ describeWithBash('reprise 20 : cat <<EOF | consommateur, et une seule analyse po
       expect(viaBash, `bash: ${cmd}`).toBeGreaterThanOrEqual(1);
       expect(viaExec, `execute_code: ${cmd}`).toBeGreaterThanOrEqual(1);
     }
-    for (const cmd of mustNot) {
+    for (const cmd of inert) {
       calls = [];
       await run(cmd, mk('pf20-else-'));
-      const viaBash = guardCalls().length;
+      expect(guardCalls(), cmd).toHaveLength(0);
       await tool.execute({ code: cmd, language: 'shell' }, { cwd: workspace } as never);
-      expect(viaBash + guardCalls().length, cmd).toBe(0);
+      expect(guardCalls(), cmd).toMatchObject([{ forcePrompt: true }]);
     }
   });
 });

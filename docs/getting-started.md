@@ -461,6 +461,12 @@ you can decide what to resume without opening every session.
 
 ### Choose a working profile
 
+Keep a separate profile and project checkout on each machine. Do not share a
+live `.codebuddy/` directory, conversation journal or story files across
+machines on a NAS. Two Linux hosts can report the same PID namespace number.
+One host may then mistake a running writer on the other for a dead process
+and take over its journal or story.
+
 Export `CODEBUDDY_HOME` from your shell before starting Code Buddy. The launch
 environment selects the profile. The `.env` of a project you approved with
 `buddy trust` can still supply ordinary application settings. The CLI resolves a relative profile path from its launch

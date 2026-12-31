@@ -1,7 +1,9 @@
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { spawn } from 'child_process';
 import { EventEmitter } from 'events';
 import path from 'path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { getTurnOrigin } from '../security/turn-origin.js';
 import { randomUUID } from 'node:crypto';
 import type { RemoteApprovalService } from '../security/remote-approval.js';
 import { checkDeclarativePermission } from '../security/declarative-rules.js';
@@ -42,6 +44,7 @@ export interface ConfirmationOptions {
    * policy denials still win. Use for one-shot, externally visible effects.
    */
   forcePrompt?: boolean;
+  localTerminalOnly?: boolean;
   /** A tool policy explicitly requires approval. Convenience allows cannot
    * replace it; an exact, unchanged session grant may still be reused.
    */
@@ -134,6 +137,23 @@ export class ConfirmationService extends EventEmitter {
   private scopedSessionApprovals = new Set<string>();
   /** Operations already refused because no approval UI exists (headless / no TTY). */
   private noInteractiveRefusals = new Set<string>();
+  // A scoped reviewer never becomes a session grant, even if it returns dontAskAgain.
+  private readonly actionReviewer = new AsyncLocalStorage<(
+    options: ConfirmationOptions, type: ConfirmationOperationType,
+  ) => Promise<ConfirmationResult | undefined>>();
+
+  withActionReviewer<T>(
+    review: (options: ConfirmationOptions, type: ConfirmationOperationType) => Promise<ConfirmationResult | undefined>,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    let active = true;
+    return this.actionReviewer.run(async (options, type) => active ? review(options, type) : undefined,
+      async () => {
+        try { return await run(); }
+        finally { active = false; }
+      });
+  }
+
   private readonly approvalContext = new AsyncLocalStorage<string>();
 
   // Dry-run mode - preview changes without applying
@@ -515,7 +535,14 @@ export class ConfirmationService extends EventEmitter {
     }
 
     const isSelfImprovement = capability === 'self_improvement';
-    const forcePrompt = options.forcePrompt === true;
+    const forcePrompt = options.forcePrompt === true || options.localTerminalOnly === true;
+    if (options.localTerminalOnly && (!process.stdin.isTTY || !process.stdout.isTTY ||
+        !this.listenerCount('confirmation-requested') || getTurnOrigin() || this.approvalContext.getStore() !== undefined ||
+        this.mcpApprovalBridge || this.interactiveBridge || process.env.NO_TTY || process.env.CODEBUDDY_TOOL_SUBPROCESS ||
+        process.env.CODEBUDDY_HEADLESS === 'true' || process.env.CODEBUDDY_HEADLESS_ONESHOT === 'true' ||
+        process.env.CODEBUDDY_AUTONOMY_EXECUTOR === 'agent' || process.env.CODEBUDDY_SELF_IMPROVEMENT === 'true')) {
+      return this.auditGate('no-interactive-terminal', true, options, { confirmed: false });
+    }
     const requiresDecision = forcePrompt || options.policyRequiresApproval === true;
 
     // SECURITY (CC18 hardening): an explicit permission-mode denial — e.g. `plan`
@@ -578,7 +605,17 @@ export class ConfirmationService extends EventEmitter {
       });
     }
 
-    if (!isSelfImprovement && !requiresDecision && process.env.CODEBUDDY_AUTO_CONFIRM === 'true') {
+    // An integrator can supply the human channel for one ordinary action.
+    // Always check policy, permission mode and declarative denials first.
+    const reviewer = this.actionReviewer.getStore();
+    if (reviewer && !isSelfImprovement && !forcePrompt && !earlyModeDecision.pathBoundary &&
+        operationType !== 'bash' && (operationType !== 'file' || getWorkspaceIsolation().isWorkspaceWrite(options.filename))) {
+      const decision = await reviewer(options, operationType);
+      if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
+      if (decision) return this.auditGate('approval-callback', false, options, decision);
+    }
+
+    if (!isSelfImprovement && !requiresDecision && process.env.CODEBUDDY_AUTO_CONFIRM === 'true' && !isPermissionBypassDisabled()) {
       return this.auditGate('auto-confirm-env', false, options, { confirmed: true });
     }
 
@@ -620,6 +657,7 @@ export class ConfirmationService extends EventEmitter {
       !isSelfImprovement &&
       !forcePrompt &&
       allowLegacyFlags &&
+      !isPermissionBypassDisabled() &&
       !requiresDecision &&
       !isLargeChange &&
       (operationType !== 'file' || getWorkspaceIsolation().isWorkspaceWrite(options.filename)) && (
@@ -654,9 +692,9 @@ export class ConfirmationService extends EventEmitter {
         if (options.approvalKey) {
           this.scopedSessionApprovals.add(this.scopedApprovalKey(options.approvalKey));
         } else if (operationType === 'file') {
-          this.sessionFlags.fileOperations = true;
+          this.setSessionFlag('fileOperations', true);
         } else if (operationType === 'bash') {
-          this.sessionFlags.bashCommands = true;
+          this.setSessionFlag('bashCommands', true);
         }
       }
       return this.auditGate('mcp-elicitation', false, options, bridged);
@@ -671,9 +709,9 @@ export class ConfirmationService extends EventEmitter {
         if (options.approvalKey) {
           this.scopedSessionApprovals.add(this.scopedApprovalKey(options.approvalKey));
         } else if (operationType === 'file') {
-          this.sessionFlags.fileOperations = true;
+          this.setSessionFlag('fileOperations', true);
         } else if (operationType === 'bash') {
-          this.sessionFlags.bashCommands = true;
+          this.setSessionFlag('bashCommands', true);
         }
       }
       return this.auditGate('interactive-bridge', false, options, bridged);
@@ -681,7 +719,7 @@ export class ConfirmationService extends EventEmitter {
 
     // Mobile PWA WebSocket bridge: only when an approval-capable tools socket
     // is present. null = no such client, fall through to Telegram / TTY.
-    if (this.wsApprovalBridge) {
+    if (!options.localTerminalOnly && this.wsApprovalBridge) {
       const bridged = await this.wsApprovalBridge(options);
       if (!this.isReviewActive(options, generation)) return this.inactiveReview(options, generation);
       if (bridged) {
@@ -752,9 +790,9 @@ export class ConfirmationService extends EventEmitter {
       // Set the legacy broad flag only for callers that did not provide an
       // exact scope. New execution paths must always provide approvalKey.
       } else if (operationType === 'file') {
-        this.sessionFlags.fileOperations = true;
+        this.setSessionFlag('fileOperations', true);
       } else if (operationType === 'bash') {
-        this.sessionFlags.bashCommands = true;
+        this.setSessionFlag('bashCommands', true);
       }
       // Could also set allOperations for global skip
     }
@@ -887,11 +925,14 @@ export class ConfirmationService extends EventEmitter {
   }
 
   getSessionFlags() {
+    if (isPermissionBypassDisabled()) {
+      return { fileOperations: false, bashCommands: false, allOperations: false };
+    }
     return { ...this.sessionFlags };
   }
 
   setSessionFlag(flagType: 'fileOperations' | 'bashCommands' | 'allOperations', value: boolean) {
-    this.sessionFlags[flagType] = value;
+    this.sessionFlags[flagType] = value && !isPermissionBypassDisabled();
   }
 
   /**

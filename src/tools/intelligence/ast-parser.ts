@@ -7,11 +7,13 @@
  * Inspired by hurry-mode's AST parsing capabilities.
  */
 
+import type * as TS from 'typescript';
+import { createRequire } from 'node:module';
+import { cleanPreviewValue, maskKeyLines } from '../tool-preview.js';
 import * as path from "path";
 import { UnifiedVfsRouter } from "../../services/vfs/unified-vfs-router.js";
 import {
   SupportedLanguage,
-  SymbolVisibility,
   CodeSymbol,
   ImportInfo,
   ImportSpecifier,
@@ -22,6 +24,115 @@ import {
   ParameterInfo,
 } from "./types.js";
 import { getErrorMessage } from "../../types/index.js";
+
+// Run the symbol patterns only on structural text. Keep UTF-16 offsets and
+// newlines until ranges have been recorded, then collapse each run to one sign.
+function blank(text: string, sign = ' '): string {
+  return text.replace(/[^\r\n]/g, sign);
+}
+
+// Each string owns its delimiter. Inside a replacement field, quotes start
+// new strings, even if they match the outer delimiter (PEP 701).
+function pythonStringEnd(text: string, start: number, depth = 0): number {
+  if (depth >= 32) return text.length;
+  const quote = text.charAt(start);
+  const close = text.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
+  const prefix = /(?:^|\W)([ft]r?|r[ft])$/i.exec(text.slice(Math.max(0, start - 3), start))?.[1];
+  let i = start + close.length;
+  // A format specifier is literal text again, with its own nested fields.
+  const fields: number[] = [];
+  while (i < text.length) {
+    const ch = text.charAt(i);
+    const level = fields.length - 1;
+    const nesting = fields[level];
+    if (nesting !== undefined && nesting >= 0) {
+      if (ch === '"' || ch === "'") { i = pythonStringEnd(text, i, depth + 1); continue; }
+      if (ch === '#') {
+        while (i < text.length && !/[\r\n]/.test(text.charAt(i))) i++;
+        continue;
+      }
+      if (ch === '}' && nesting === 0) fields.pop();
+      else if (ch === ':' && nesting === 0) fields[level] = -1;
+      else if ('([{'.includes(ch)) fields[level] = nesting + 1;
+      else if (')]}'.includes(ch)) fields[level] = nesting - 1;
+    } else if (level >= 0 && ch === '}') {
+      fields.pop();
+    } else if (prefix && level < 0 && ch === '{' && text[i + 1] === '{') {
+      // Closing braces outside fields are ordinary text already.
+      i++;
+    } else if (prefix && ch === '{') {
+      if (fields.length >= 32) return text.length;
+      fields.push(0);
+    } else if (text.startsWith(close, i)) {
+      return i + close.length;
+    } else if (close.length === 1 && /[\r\n]/.test(ch)) {
+      return i;
+    } else if (ch === '\\' && !/[{}]/.test(text.charAt(i + 1))) {
+      i += text.startsWith('\r\n', i + 1) ? 2 : 1;
+    }
+    i++;
+  }
+  return text.length;
+}
+
+function maskDelimited(text: string, language: SupportedLanguage): string {
+  const opening = language === 'python' ? /#|"""|'''|"|'/g
+    : language === 'rust' ? /\/\/|\/\*|b?r#*"|"|'(?![a-zA-Z_]\w*\b(?!'))/g
+      : /\/\/|\/\*|`|"|'/g;
+  const parts: string[] = [];
+  let from = 0;
+  let match;
+  while ((match = opening.exec(text))) {
+    const token = match[0];
+    const start = match.index;
+    parts.push(text.slice(from, start));
+    let end = opening.lastIndex;
+    const comment = token === '#' || token.startsWith('/');
+    if (token === '/*') {
+      let depth = 1;
+      while (depth && end < text.length) {
+        if (text.startsWith('*/', end)) { depth--; end += 2; }
+        else if (language === 'rust' && text.startsWith('/*', end)) { depth++; end += 2; }
+        else end++;
+      }
+    } else if (comment) {
+      while (end < text.length && !/[\r\n]/.test(text[end]!)) end++;
+    } else if (language === 'python') {
+      end = pythonStringEnd(text, start);
+    } else {
+      const raw = language === 'rust' && token.endsWith('"') && token !== '"';
+      const close = raw ? '"' + token.slice(token.indexOf('r') + 1, -1) : token;
+      const line = close.length === 1 && language === 'go' && close !== '`';
+      while (end < text.length) {
+        if (line && /[\r\n]/.test(text[end]!)) break;
+        if (text.startsWith(close, end)) { end += close.length; break; }
+        if (!raw && close !== '`' && text[end] === '\\') {
+          end++;
+          if (text.startsWith('\r\n', end)) end++;
+        }
+        end++;
+      }
+    }
+    parts.push(blank(text.slice(start, end), comment ? ' ' : '…'));
+    opening.lastIndex = from = end;
+  }
+  return (parts.join('') + text.slice(from))
+    .replace(/(?<![\w$])(?:\.\d|\d)[\w.]*(?:[+-]\d[\d_]*)?/g, value => blank(value, '…'));
+}
+
+function cleanParseResult(result: ASTParseResult): ASTParseResult {
+  function visit(node: object): void {
+    const fields = node as Record<string, unknown>;
+    for (const [key, value] of Object.entries(fields)) {
+      if (typeof value === 'string') {
+        const compact = key === 'filePath' ? value : value.replace(/…[…\s]*…/g, '…');
+        fields[key] = cleanPreviewValue(compact);
+      } else if (value && typeof value === 'object') visit(value);
+    }
+  }
+  visit(result);
+  return result;
+}
 
 /**
  * Language detection by file extension
@@ -44,137 +155,13 @@ const EXTENSION_TO_LANGUAGE: Record<string, SupportedLanguage> = {
   ".hpp": "cpp",
 };
 
-/**
- * Language-specific parsing patterns
- */
-interface LanguagePatterns {
-  classPattern: RegExp;
-  functionPattern: RegExp;
-  methodPattern: RegExp;
-  interfacePattern: RegExp;
-  typePattern: RegExp;
-  enumPattern: RegExp;
-  variablePattern: RegExp;
-  constantPattern: RegExp;
-  importPattern: RegExp;
-  exportPattern: RegExp;
-  commentPatterns: {
-    single: RegExp;
-    multiStart: RegExp;
-    multiEnd: RegExp;
-    docstring?: RegExp;
-  };
-}
-
-const NEVER_MATCH_PATTERN = /$^/g;
-
-/**
- * TypeScript/JavaScript patterns
- */
-const TS_JS_PATTERNS: LanguagePatterns = {
-  classPattern:
-    /(?:export\s+)?(?:abstract\s+)?class\s+(\w+)(?:<[^>]*>)?(?:\s+extends\s+(\w+)(?:<[^>]*>)?)?(?:\s+implements\s+([^{]+))?/g,
-  functionPattern:
-    /(?:export\s+)?(?:async\s+)?function\s*(\*?)\s*(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*:\s*([^{=]+))?/g,
-  methodPattern:
-    /(?:(?:public|private|protected|static|async|readonly)\s+)*(\w+)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*:\s*([^{;]+))?/g,
-  interfacePattern:
-    /(?:export\s+)?interface\s+(\w+)(?:<[^>]*>)?(?:\s+extends\s+([^{]+))?/g,
-  typePattern:
-    /(?:export\s+)?type\s+(\w+)(?:<[^>]*>)?\s*=/g,
-  enumPattern:
-    /(?:export\s+)?(?:const\s+)?enum\s+(\w+)/g,
-  variablePattern:
-    /(?:export\s+)?(?:const|let|var)\s+(\w+)(?:\s*:\s*([^=]+))?\s*=/g,
-  constantPattern:
-    /(?:export\s+)?const\s+(\w+)(?:\s*:\s*([^=]+))?\s*=\s*([^;]+)/g,
-  importPattern:
-    /import\s+(?:type\s+)?(?:(\w+)\s*,?\s*)?(?:\{([^}]*)\}\s*)?(?:\*\s+as\s+(\w+)\s*)?from\s+['"]([^'"]+)['"]/g,
-  exportPattern:
-    /export\s+(?:default\s+)?(?:(?:type|interface|class|function|const|let|var|enum)\s+)?(\w+)?(?:\s*(?:,\s*\{([^}]*)\}))?(?:\s+from\s+['"]([^'"]+)['"])?/g,
-  commentPatterns: {
-    single: /\/\/.*/g,
-    multiStart: /\/\*/,
-    multiEnd: /\*\//,
-    docstring: /\/\*\*[\s\S]*?\*\//g,
-  },
+// Index only names and simple headers outside the compiler languages.
+// Stop at a new line rather than guessing where a broken declaration ends.
+const headers = {
+  python: /^[ \t]*(?:async[ \t]+)?(def|class)[ \t]+(\w+)|^([A-Za-z_]\w*)(?=[ \t]*(?::[ \t]*TypeAlias)?[ \t]*=[ \t]*(?:TypeVar|Union|Optional|List|Dict|Tuple|Callable)\b)|^([A-Z][A-Z0-9_]*)[ \t]*(?::[ \t]*([^=;#\r\n]+))?[ \t]*=(?!=)/gm,
+  go: /^[ \t]*(func|type|const)[ \t]+(?:\([^()\n]*\)[ \t]+)?(\w+)/gm,
+  rust: /(?:^|[;\]])[ \t]*(?:pub(?:\(\w+\))?[ \t]+)?(?:async[ \t]+)?(fn|struct|type|enum|const)[ \t]+(\w+)/gm,
 };
-
-/**
- * Python patterns
- */
-const PYTHON_PATTERNS: LanguagePatterns = {
-  classPattern:
-    /class\s+(\w+)(?:\s*\(([^)]*)\))?:/g,
-  functionPattern:
-    /(?:async\s+)?def\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*([^:]+))?:/g,
-  methodPattern:
-    /(?:async\s+)?def\s+(\w+)\s*\(([^)]*)\)(?:\s*->\s*([^:]+))?:/g,
-  interfacePattern: NEVER_MATCH_PATTERN, // No interfaces in Python
-  typePattern:
-    /(\w+)(?:\s*:\s*TypeAlias)?\s*=\s*(?:TypeVar|Union|Optional|List|Dict|Tuple|Callable)/g,
-  enumPattern:
-    /class\s+(\w+)\s*\(\s*(?:Enum|IntEnum|Flag|IntFlag)\s*\)/g,
-  variablePattern:
-    /^(\w+)(?:\s*:\s*([^=]+))?\s*=/gm,
-  constantPattern:
-    /^([A-Z][A-Z0-9_]*)\s*(?::\s*([^=]+))?\s*=/gm,
-  importPattern:
-    /(?:from\s+(\S+)\s+)?import\s+([^#\n]+)/g,
-  exportPattern: NEVER_MATCH_PATTERN, // Python uses __all__
-  commentPatterns: {
-    single: /#.*/g,
-    multiStart: /'''/,
-    multiEnd: /'''/,
-    docstring: /"""[\s\S]*?"""|'''[\s\S]*?'''/g,
-  },
-};
-
-/**
- * Go patterns
- */
-const GO_PATTERNS: LanguagePatterns = {
-  classPattern:
-    /type\s+(\w+)\s+struct\s*\{/g,
-  functionPattern:
-    /func\s+(?:\((\w+)\s+\*?(\w+)\)\s+)?(\w+)\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)(?:\s*\(?([^{)]+)\)?)?/g,
-  methodPattern:
-    /func\s+\((\w+)\s+\*?(\w+)\)\s+(\w+)\s*\(([^)]*)\)(?:\s*\(?([^{)]+)\)?)?/g,
-  interfacePattern:
-    /type\s+(\w+)\s+interface\s*\{/g,
-  typePattern:
-    /type\s+(\w+)\s+/g,
-  enumPattern: NEVER_MATCH_PATTERN, // Go uses const blocks
-  variablePattern:
-    /(?:var|const)\s+(\w+)(?:\s+(\w+))?\s*=/g,
-  constantPattern:
-    /const\s+(\w+)(?:\s+(\w+))?\s*=/g,
-  importPattern:
-    /import\s+(?:\(\s*)?"([^"]+)"(?:\s*\))?/g,
-  exportPattern: NEVER_MATCH_PATTERN, // Go uses capitalization
-  commentPatterns: {
-    single: /\/\/.*/g,
-    multiStart: /\/\*/,
-    multiEnd: /\*\//,
-  },
-};
-
-/**
- * Get patterns for a language
- */
-function getPatternsForLanguage(language: SupportedLanguage): LanguagePatterns {
-  switch (language) {
-    case "typescript":
-    case "javascript":
-      return TS_JS_PATTERNS;
-    case "python":
-      return PYTHON_PATTERNS;
-    case "go":
-      return GO_PATTERNS;
-    default:
-      return TS_JS_PATTERNS;
-  }
-}
 
 /**
  * AST Parser Tool
@@ -213,7 +200,7 @@ export class ASTParser {
     try {
       content = await this.vfs.readFile(filePath, "utf-8");
     } catch (error) {
-      return {
+      return cleanParseResult({
         filePath,
         language,
         symbols: [],
@@ -222,7 +209,7 @@ export class ASTParser {
         errors: [{ message: getErrorMessage(error), severity: "error" }],
         parseTime: Date.now() - startTime,
         metadata: { lineCount: 0, hasErrors: true },
-      };
+      });
     }
 
     // Parse content
@@ -252,8 +239,10 @@ export class ASTParser {
   ): ASTParseResult {
     const startTime = Date.now();
     const detectedLanguage = language || this.detectLanguage(filePath);
-    const patterns = getPatternsForLanguage(detectedLanguage);
     const lines = content.split("\n");
+    // Omit private definitions before indexing and keep source offsets stable.
+    const masked = maskKeyLines(lines);
+    content = lines.map((line, i) => line === masked[i] ? line : ' '.repeat(line.length)).join('\n');
 
     const symbols: CodeSymbol[] = [];
     const imports: ImportInfo[] = [];
@@ -261,26 +250,17 @@ export class ASTParser {
     const errors: ParseError[] = [];
 
     try {
-      // Extract symbols based on language
-      symbols.push(...this.extractClasses(content, filePath, detectedLanguage, patterns));
-      symbols.push(...this.extractFunctions(content, filePath, detectedLanguage, patterns));
-      symbols.push(...this.extractInterfaces(content, filePath, detectedLanguage, patterns));
-      symbols.push(...this.extractTypes(content, filePath, detectedLanguage, patterns));
-      symbols.push(...this.extractEnums(content, filePath, detectedLanguage, patterns));
-      symbols.push(...this.extractVariables(content, filePath, detectedLanguage, patterns));
-
-      // Extract imports and exports
-      imports.push(...this.extractImports(content, detectedLanguage, patterns));
-      exports.push(...this.extractExports(content, detectedLanguage, patterns));
-
-      // Build parent-child relationships
-      this.buildSymbolHierarchy(symbols, content);
-
-    } catch (error) {
-      errors.push({ message: getErrorMessage(error), severity: "error" });
+      if (detectedLanguage === 'python' || detectedLanguage === 'go' || detectedLanguage === 'rust') {
+        content = this.indexHeaders(content, filePath, detectedLanguage, symbols, imports);
+      } else {
+        content = this.indexScript(content, filePath, detectedLanguage, symbols, imports, exports);
+      }
+    } catch {
+      // Parser exceptions may quote the input.
+      errors.push({ message: 'Cannot index source', severity: "error" });
     }
 
-    return {
+    return cleanParseResult({
       filePath,
       language: detectedLanguage,
       symbols,
@@ -293,7 +273,7 @@ export class ASTParser {
         hasErrors: errors.length > 0,
         complexity: this.calculateComplexity(content),
       },
-    };
+    });
   }
 
   /**
@@ -304,512 +284,200 @@ export class ASTParser {
     return EXTENSION_TO_LANGUAGE[ext] || "unknown";
   }
 
-  private execGlobal(regex: RegExp, content: string): RegExpExecArray | null {
-    const match = regex.exec(content);
-    if (match && match[0].length === 0) {
-      regex.lastIndex = match.index + 1;
-    }
-    return match;
-  }
-
-  /**
-   * Extract class symbols
-   */
-  private extractClasses(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-    const regex = new RegExp(patterns.classPattern.source, patterns.classPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const name = match[1];
-      if (name === undefined) continue;
-      const range = this.getRange(content, match.index, match[0].length);
-      const visibility = this.inferVisibility(content, match.index, language);
-
-      symbols.push({
-        id: this.createId("class"),
-        name,
-        type: "class",
-        language,
-        filePath,
-        range,
-        signature: (match[0].split("{")[0] ?? match[0]).trim(),
-        visibility,
-        scope: "module",
-        metadata: {
-          extends: match[2] || undefined,
-          implements: match[3]?.split(",").map((s: string) => s.trim()).filter(Boolean) || [],
-        },
-      });
-    }
-
-    return symbols;
-  }
-
-  /**
-   * Extract function symbols
-   */
-  private extractFunctions(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-    const regex = new RegExp(patterns.functionPattern.source, patterns.functionPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const range = this.getRange(content, match.index, match[0].length);
-      const visibility = this.inferVisibility(content, match.index, language);
-
-      // Parse parameters
-      let name: string | undefined;
-      let paramsStr: string;
-      let returnType: string | undefined;
-
-      if (language === "go") {
-        // Go: func (receiver) name(params) returnType
-        name = match[3] || match[1];
-        paramsStr = match[4] || "";
-        returnType = match[5]?.trim();
-      } else if (language === "python") {
-        // Python: def name(params) -> returnType:
-        name = match[1];
-        paramsStr = match[2] || "";
-        returnType = match[3]?.trim();
+  private indexScript(
+    text: string, filePath: string, language: SupportedLanguage,
+    symbols: CodeSymbol[], imports: ImportInfo[], exports: ExportInfo[],
+  ): string {
+    const ts = createRequire(import.meta.url)('typescript') as typeof TS;
+    const source = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, false);
+    // Copy only tokens the parser recognized. Never copy trivia or skipped input.
+    const output = blank(text).split('');
+    function render(node: TS.Node, parent?: TS.Node): void {
+      if (ts.isJSDoc(node) || ts.isDecorator(node)) return;
+      const hidden = ts.isLiteralExpression(node) || ts.isTemplateExpression(node) || ts.isTemplateLiteralTypeNode(node)
+        || ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)
+        || (parent && ts.isParameter(parent) && parent.initializer === node)
+        || (parent && ts.isBindingElement(parent) && parent.initializer === node);
+      if (!hidden && node.kind > ts.SyntaxKind.LastToken) {
+        for (const child of node.getChildren(source)) render(child, node);
       } else {
-        // TypeScript/JavaScript: function name(params): returnType
-        name = match[2] || match[1];
-        paramsStr = match[3] || "";
-        returnType = match[4]?.trim();
+        for (let i = node.getStart(source); i < node.end; i++) {
+          if (output[i] === ' ') output[i] = hidden ? '…' : text[i]!;
+        }
       }
-
-      if (name === undefined) continue;
-
-      const parameters = this.parseParameters(paramsStr, language);
-
-      symbols.push({
-        id: this.createId("function"),
-        name,
-        type: "function",
-        language,
-        filePath,
-        range,
-        visibility,
-        scope: "module",
-        signature: ((match[0].split("{")[0] ?? match[0]).split(":")[0] ?? match[0]).trim(),
-        parameters,
-        returnType,
-        metadata: {
-          isAsync: match[0].includes("async"),
-          isGenerator: match[0].includes("*") || match[1] === "*",
-        },
-      });
     }
-
-    return symbols;
+    render(source);
+    const safe = output.join('');
+    const read = (node: TS.Node) => safe.slice(node.getStart(source), node.end).trim();
+    const position = (offset: number) => {
+      const { line, character } = source.getLineAndCharacterOfPosition(offset);
+      return { line: line + 1, column: character, offset };
+    };
+    const rangeOf = (node: TS.Node, end = node.end) => ({ start: position(node.getStart(source)), end: position(end) });
+    const add = (node: TS.Node, name: string, type: CodeSymbol['type'], end = node.end, owner?: CodeSymbol) => {
+      const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined;
+      const has = (kind: TS.SyntaxKind) => modifiers?.some(m => m.kind === kind);
+      const exported = has(ts.SyntaxKind.ExportKeyword);
+      const range = rangeOf(node, end);
+      const symbol: CodeSymbol = {
+        id: this.createId(type), type, name, filePath, language, range, metadata: {},
+        visibility: has(ts.SyntaxKind.PrivateKeyword) ? 'private' : has(ts.SyntaxKind.ProtectedKeyword) ? 'protected'
+          : owner || exported || type === 'interface' ? 'public' : 'internal',
+        scope: owner ? 'class' : 'module', parentId: owner?.id,
+      };
+      owner?.children?.push(symbol.id);
+      if (exported) exports.push({ name, range, isDefault: !!has(ts.SyntaxKind.DefaultKeyword), isReExport: false });
+      symbols.push(symbol);
+      return symbol;
+    };
+    const callable = (node: TS.FunctionDeclaration | TS.MethodDeclaration | TS.MethodSignature, owner?: CodeSymbol) => {
+      if (!node.name || !ts.isIdentifier(node.name)) return;
+      const end = ('body' in node && node.body ? node.body.getStart(source) : node.end);
+      const symbol = add(node, read(node.name), ts.isFunctionDeclaration(node) ? 'function' : 'method', end, owner);
+      if (owner && symbol.type === 'function') symbol.scope = 'function';
+      symbol.signature = safe.slice(node.getStart(source), end).trim().replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/;$/, '');
+      symbol.parameters = node.parameters.map(p => ({
+        name: read(p.name), type: p.type && read(p.type), defaultValue: p.initializer && '…',
+        isOptional: !!(p.questionToken || p.initializer), isRest: !!p.dotDotDotToken,
+      }));
+      symbol.returnType = node.type && read(node.type);
+      symbol.metadata = {
+        isAsync: !!node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword),
+        isGenerator: 'asteriskToken' in node && !!node.asteriskToken,
+      };
+      if ('body' in node && node.body) {
+        for (const child of node.body.statements) {
+          if (!ts.isFunctionDeclaration(child)) continue;
+          symbol.children ??= [];
+          callable(child, symbol);
+        }
+      }
+    };
+    for (const node of source.statements) {
+      if (ts.isImportDeclaration(node)) {
+        const clause = node.importClause;
+        const bindings = clause?.namedBindings;
+        const specifiers: ImportSpecifier[] = [];
+        if (clause?.name) specifiers.push({ name: read(clause.name), isDefault: true, isNamespace: false });
+        if (bindings && ts.isNamespaceImport(bindings)) {
+          specifiers.push({ name: read(bindings.name), isDefault: false, isNamespace: true });
+        } else if (bindings) {
+          for (const item of bindings.elements) specifiers.push({
+            name: read(item.propertyName ?? item.name), alias: item.propertyName && read(item.name),
+            isDefault: false, isNamespace: false,
+          });
+        }
+        imports.push({ source: '…', specifiers, isTypeOnly: !!clause?.isTypeOnly, isDynamic: false, range: rangeOf(node) });
+      } else if (ts.isExportDeclaration(node)) {
+        const info = { range: rangeOf(node), isReExport: !!node.moduleSpecifier, source: node.moduleSpecifier && '…' };
+        const clause = node.exportClause;
+        if (clause && ts.isNamedExports(clause)) {
+          for (const item of clause.elements) exports.push({
+            ...info, name: read(item.name), localName: read(item.propertyName ?? item.name), isDefault: item.name.text === 'default',
+          });
+        } else exports.push({ ...info, name: clause ? read(clause.name) : '*', isDefault: false });
+      } else if (ts.isFunctionDeclaration(node)) callable(node);
+      else if ((ts.isClassDeclaration(node) || ts.isInterfaceDeclaration(node)) && node.name) {
+        const end = node.members.pos - 1;
+        const owner = add(node, read(node.name), ts.isClassDeclaration(node) ? 'class' : 'interface', end);
+        owner.signature = safe.slice(node.getStart(source), end).trim();
+        owner.children = [];
+        for (const clause of node.heritageClauses ?? []) {
+          const names = clause.types.map(read);
+          if (clause.token === ts.SyntaxKind.ImplementsKeyword) owner.metadata.implements = names;
+          else owner.metadata.extends = ts.isClassDeclaration(node) ? names[0] : names;
+        }
+        for (const member of node.members) if (ts.isMethodDeclaration(member) || ts.isMethodSignature(member)) callable(member, owner);
+      } else if (ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node)) {
+        add(node, read(node.name), ts.isEnumDeclaration(node) ? 'enum' : 'type');
+      } else if (ts.isVariableStatement(node) && (node.declarationList.flags & ts.NodeFlags.Const)) {
+        for (const decl of node.declarationList.declarations) {
+          if (!ts.isIdentifier(decl.name)) continue;
+          const symbol = add(node, read(decl.name), 'constant', decl.end);
+          symbol.range = rangeOf(decl);
+          symbol.metadata.valueType = decl.type && read(decl.type);
+        }
+      }
+    }
+    return safe;
   }
 
-  /**
-   * Extract interface symbols
-   */
-  private extractInterfaces(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-    const regex = new RegExp(patterns.interfacePattern.source, patterns.interfacePattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const name = match[1];
-      if (name === undefined) continue;
-      const range = this.getRange(content, match.index, match[0].length);
-
-      symbols.push({
-        id: this.createId("interface"),
-        name,
-        type: "interface",
-        language,
-        filePath,
-        range,
-        visibility: "public",
-        scope: "module",
-        signature: (match[0].split("{")[0] ?? match[0]).trim(),
-        metadata: {
-          extends: match[2]?.split(",").map((s: string) => s.trim()).filter(Boolean) || [],
-        },
-      });
+  private indexHeaders(
+    text: string, filePath: string, language: keyof typeof headers, symbols: CodeSymbol[], imports: ImportInfo[],
+  ): string {
+    const safe = maskDelimited(text, language);
+    for (const match of safe.matchAll(headers[language])) {
+      const [, keyword, id, alias, constant, valueType] = match;
+      const name = id ?? alias ?? constant!;
+      const start = match.index + match[0].search(/\w/);
+      const offset = match.index + match[0].length;
+      const newline = safe.indexOf('\n', offset);
+      const end = newline < 0 ? safe.length : newline;
+      const line = safe.slice(offset, end).trim();
+      // Decide from the whole source line, independently of the mask and its offsets within a header.
+      const original = text.slice(text.lastIndexOf('\n', start - 1) + 1, end);
+      const plain = !/['"`#]|\/[/*]/.test(original);
+      const type = alias ? 'type' : keyword === 'def' || keyword === 'func' || keyword === 'fn' ? 'function'
+        : keyword === 'class' || keyword === 'struct' || /^struct\b/.test(line) ? 'class'
+        : keyword === 'enum' ? 'enum' : keyword === 'type' ? (/^interface\b/.test(line) ? 'interface' : 'type') : 'constant';
+      const symbol: CodeSymbol = {
+        id: this.createId(type), name, type, language, filePath, scope: 'module',
+        range: this.getRange(safe, start, offset - start),
+        visibility: language === 'go' ? (/^[A-Z]/.test(name) ? 'public' : 'private')
+          : language === 'python' ? (name.startsWith('__') ? 'private' : name.startsWith('_') ? 'protected' : 'public')
+            : match[0].includes('pub ') ? 'public' : 'internal',
+        metadata: { valueType: plain && /^[\w.…]+$/.test(line) ? valueType?.trim() : undefined },
+      };
+      symbols.push(symbol);
+      if (type === 'class' || type === 'interface') symbol.signature = safe.slice(start, offset);
+      if (plain && keyword === 'class' && line.startsWith('(')) {
+        const base = /^\(([\w.]+)\)/.exec(line)?.[1];
+        symbol.metadata.extends = base;
+        symbol.signature += '(' + (base ?? '…') + ')';
+      }
+      if (type !== 'function') continue;
+      symbol.parameters = [];
+      symbol.signature = keyword + ' ' + name + '(…)';
+      symbol.metadata.isAsync = match[0].includes('async ');
+      // Only a flat, complete list is eligible. No guessing at nested
+      // expressions, comparisons, strings, or the end of a multiline header.
+      if (!plain || !(language === 'python' ? /\)\s*(?:->[^:]+)?:/ : /[{;]/).test(line)) continue;
+      const params = /^\(([^()]*)\)/.exec(line);
+      if (!params || /[<>!]|==|:=/.test(params[1]!)) continue;
+      const open = safe.indexOf('(', offset);
+      if (/[[\]{}]/.test(params[1]!) && params[1]!.includes(',')) continue;
+      const parts = params[1]!.split(',').map(p => p.trim()).filter(Boolean);
+      const parameters: ParameterInfo[] = [];
+      const declarations: string[] = [];
+      for (const part of parts) {
+        const parsed = language === 'go' ? /^(\w+)\s+(.+)$/.exec(part)
+          : /^(\*{0,2}\w+)(?:\s*:\s*([^=]+?))?(?:\s*(=)\s*[\w…]+)?$/.exec(part);
+        if (!parsed) break;
+        const [, param, annotation, init] = parsed;
+        declarations.push(part.split('=')[0]!.trim() + (init ? ' = …' : ''));
+        if (param !== 'self') parameters.push({
+          name: param!, type: annotation?.trim(), isRest: param!.startsWith('*'), isOptional: !!init, defaultValue: init && '…',
+        });
+      }
+      if (declarations.length !== parts.length) continue;
+      symbol.parameters = parameters;
+      const tail = line.slice(params[0].length).trim();
+      symbol.returnType = (language === 'go' ? tail.split('{')[0] : /^->\s*([^:{;]+)/.exec(tail)?.[1])?.trim() || undefined;
+      symbol.signature = safe.slice(start, offset) + '(' + declarations.join(', ') + ')' +
+        (symbol.returnType ? (language === 'go' ? ' ' : ' -> ') + symbol.returnType : '');
+      symbol.range = this.getRange(safe, start, open - start + params[0].length);
     }
-
-    return symbols;
-  }
-
-  /**
-   * Extract type alias symbols
-   */
-  private extractTypes(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-    const regex = new RegExp(patterns.typePattern.source, patterns.typePattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const name = match[1];
-      if (name === undefined) continue;
-      const range = this.getRange(content, match.index, match[0].length);
-
-      symbols.push({
-        id: this.createId("type"),
-        name,
-        type: "type",
-        language,
-        filePath,
-        range,
-        visibility: this.inferVisibility(content, match.index, language),
-        scope: "module",
-        metadata: {},
-      });
-    }
-
-    return symbols;
-  }
-
-  /**
-   * Extract enum symbols
-   */
-  private extractEnums(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-    const regex = new RegExp(patterns.enumPattern.source, patterns.enumPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const name = match[1];
-      if (name === undefined) continue;
-      const range = this.getRange(content, match.index, match[0].length);
-
-      symbols.push({
-        id: this.createId("enum"),
-        name,
-        type: "enum",
-        language,
-        filePath,
-        range,
-        visibility: this.inferVisibility(content, match.index, language),
-        scope: "module",
-        metadata: {},
-      });
-    }
-
-    return symbols;
-  }
-
-  /**
-   * Extract variable and constant symbols
-   */
-  private extractVariables(
-    content: string,
-    filePath: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): CodeSymbol[] {
-    const symbols: CodeSymbol[] = [];
-
-    // Extract constants
-    const constRegex = new RegExp(patterns.constantPattern.source, patterns.constantPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(constRegex, content)) !== null) {
-      // Skip if inside a function/class body (simple heuristic)
-      const beforeMatch = content.slice(0, match.index);
-      const openBraces = (beforeMatch.match(/\{/g) || []).length;
-      const closeBraces = (beforeMatch.match(/\}/g) || []).length;
-      if (openBraces > closeBraces) continue;
-
-      const name = match[1];
-      if (name === undefined) continue;
-
-      const range = this.getRange(content, match.index, match[0].length);
-
-      symbols.push({
-        id: this.createId("constant"),
-        name,
-        type: "constant",
-        language,
-        filePath,
-        range,
-        visibility: this.inferVisibility(content, match.index, language),
-        scope: "module",
-        metadata: {
-          valueType: match[2]?.trim(),
-        },
-      });
-    }
-
-    return symbols;
-  }
-
-  /**
-   * Extract imports
-   */
-  private extractImports(
-    content: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): ImportInfo[] {
-    const imports: ImportInfo[] = [];
-    const regex = new RegExp(patterns.importPattern.source, patterns.importPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const range = this.getRange(content, match.index, match[0].length);
+    const pattern = language === 'python' ? /^[ \t]*(?:from\s+(\S+)\s+)?import[ \t]+([^\n]+)/gm : /^\s*import\s+\(?\s*(…+)/gm;
+    for (const match of safe.matchAll(pattern)) {
       const specifiers: ImportSpecifier[] = [];
-
-      if (language === "python") {
-        // Python: from X import a, b, c or import X
-        const source = match[1] || match[2]?.split(",")[0]?.trim() || "";
-        const items = match[2]?.split(",").map((s: string) => s.trim()) || [];
-
-        for (const item of items) {
-          const [name, alias] = item.split(/\s+as\s+/);
-          if (name) {
-            specifiers.push({
-              name: name.trim(),
-              alias: alias?.trim(),
-              isDefault: false,
-              isNamespace: false,
-            });
-          }
-        }
-
-        imports.push({
-          source,
-          specifiers,
-          isTypeOnly: false,
-          isDynamic: false,
-          range,
-        });
-      } else if (language === "go") {
-        // Go: import "package"
-        const source = match[1];
-        if (source === undefined) continue;
-        imports.push({
-          source,
-          specifiers: [],
-          isTypeOnly: false,
-          isDynamic: false,
-          range,
-        });
-      } else {
-        // TypeScript/JavaScript
-        const source = match[4];
-        if (source === undefined) continue;
-        const isTypeOnly = match[0].includes("import type");
-
-        // Default import
-        if (match[1]) {
-          specifiers.push({
-            name: match[1],
-            isDefault: true,
-            isNamespace: false,
-          });
-        }
-
-        // Named imports
-        if (match[2]) {
-          const named = match[2].split(",");
-          for (const item of named) {
-            const [name, alias] = item.trim().split(/\s+as\s+/);
-            if (name) {
-              specifiers.push({
-                name: name.trim(),
-                alias: alias?.trim(),
-                isDefault: false,
-                isNamespace: false,
-              });
-            }
-          }
-        }
-
-        // Namespace import
-        if (match[3]) {
-          specifiers.push({
-            name: match[3],
-            isDefault: false,
-            isNamespace: true,
-          });
-        }
-
-        imports.push({
-          source,
-          specifiers,
-          isTypeOnly,
-          isDynamic: false,
-          range,
-        });
+      for (const item of match[2]?.split(',') ?? []) {
+        const [name, alias] = item.trim().split(/\s+as\s+/);
+        if (name) specifiers.push({ name, alias, isDefault: false, isNamespace: false });
       }
+      imports.push({ source: match[1] ?? specifiers[0]?.name ?? '…', specifiers, isTypeOnly: false, isDynamic: false,
+        range: this.getRange(safe, match.index, match[0].length) });
     }
-
-    return imports;
-  }
-
-  /**
-   * Extract exports
-   */
-  private extractExports(
-    content: string,
-    language: SupportedLanguage,
-    patterns: LanguagePatterns
-  ): ExportInfo[] {
-    const exports: ExportInfo[] = [];
-
-    if (language === "python" || language === "go") {
-      // Python/Go don't have explicit export syntax
-      return exports;
-    }
-
-    const regex = new RegExp(patterns.exportPattern.source, patterns.exportPattern.flags);
-    let match;
-
-    while ((match = this.execGlobal(regex, content)) !== null) {
-      const range = this.getRange(content, match.index, match[0].length);
-      const isDefault = match[0].includes("default");
-
-      if (match[1]) {
-        exports.push({
-          name: match[1],
-          isDefault,
-          isReExport: !!match[3],
-          source: match[3],
-          range,
-        });
-      }
-
-      // Named exports in braces
-      if (match[2]) {
-        const named = match[2].split(",");
-        for (const item of named) {
-          const [name, alias] = item.trim().split(/\s+as\s+/);
-          if (name) {
-            exports.push({
-              name: alias?.trim() || name.trim(),
-              localName: name.trim(),
-              isDefault: false,
-              isReExport: !!match[3],
-              source: match[3],
-              range,
-            });
-          }
-        }
-      }
-    }
-
-    return exports;
-  }
-
-  /**
-   * Parse parameter string into structured info
-   */
-  private parseParameters(paramsStr: string, language: SupportedLanguage): ParameterInfo[] {
-    const params: ParameterInfo[] = [];
-    if (!paramsStr.trim()) return params;
-
-    // Simple parsing - split by comma and extract info
-    const paramParts = this.splitParameters(paramsStr);
-
-    for (const part of paramParts) {
-      const trimmed = part.trim();
-      if (!trimmed) continue;
-
-      // Skip 'self' in Python
-      if (language === "python" && trimmed === "self") continue;
-
-      const isRest = trimmed.startsWith("...");
-      const isOptional = trimmed.includes("?") || trimmed.includes("=");
-
-      let name: string;
-      let type: string | undefined;
-      let defaultValue: string | undefined;
-
-      if (language === "python") {
-        // Python: name: type = default
-        const [nameType, defVal] = trimmed.split("=");
-        const [n, t] = (nameType ?? trimmed).split(":");
-        name = (n ?? "").trim();
-        type = t?.trim();
-        defaultValue = defVal?.trim();
-      } else if (language === "go") {
-        // Go: name type
-        const parts = trimmed.split(/\s+/);
-        name = parts[0] ?? "";
-        type = parts.slice(1).join(" ");
-      } else {
-        // TypeScript: name?: type = default
-        const cleaned = trimmed.replace("...", "");
-        const [nameType, defVal] = cleaned.split("=");
-        const [n, t] = (nameType ?? cleaned).split(":");
-        name = (n ?? "").replace("?", "").trim();
-        type = t?.trim();
-        defaultValue = defVal?.trim();
-      }
-
-      params.push({
-        name,
-        type,
-        defaultValue,
-        isOptional,
-        isRest,
-      });
-    }
-
-    return params;
-  }
-
-  /**
-   * Split parameters handling nested brackets
-   */
-  private splitParameters(paramsStr: string): string[] {
-    const params: string[] = [];
-    let current = "";
-    let depth = 0;
-
-    for (const char of paramsStr) {
-      if (char === "(" || char === "[" || char === "{" || char === "<") {
-        depth++;
-        current += char;
-      } else if (char === ")" || char === "]" || char === "}" || char === ">") {
-        depth--;
-        current += char;
-      } else if (char === "," && depth === 0) {
-        params.push(current);
-        current = "";
-      } else {
-        current += char;
-      }
-    }
-
-    if (current.trim()) {
-      params.push(current);
-    }
-
-    return params;
+    return safe;
   }
 
   /**
@@ -832,95 +500,6 @@ export class ASTParser {
       start: { line: startLine, column: startColumn, offset },
       end: { line: endLine, column: endColumn, offset: offset + length },
     };
-  }
-
-  /**
-   * Infer symbol visibility
-   */
-  private inferVisibility(
-    content: string,
-    offset: number,
-    language: SupportedLanguage
-  ): SymbolVisibility {
-    const prefix = content.slice(Math.max(0, offset - 30), offset);
-
-    if (language === "go") {
-      // Go uses capitalization
-      const nameMatch = content.slice(offset).match(/(?:func\s+(?:\([^)]+\)\s+)?|type\s+|const\s+|var\s+)([A-Za-z])/);
-      const goName = nameMatch?.[1];
-      if (goName !== undefined && /^[A-Z]/.test(goName)) {
-        return "public";
-      }
-      return "private";
-    }
-
-    if (language === "python") {
-      // Python uses underscore prefix convention
-      const nameMatch = content.slice(offset).match(/(?:def\s+|class\s+)(_*\w)/);
-      const pyName = nameMatch?.[1];
-      if (pyName !== undefined) {
-        if (pyName.startsWith("__")) return "private";
-        if (pyName.startsWith("_")) return "protected";
-      }
-      return "public";
-    }
-
-    // TypeScript/JavaScript
-    if (prefix.includes("private")) return "private";
-    if (prefix.includes("protected")) return "protected";
-    if (prefix.includes("export")) return "public";
-
-    return "internal";
-  }
-
-  /**
-   * Build symbol hierarchy (parent-child relationships)
-   */
-  private buildSymbolHierarchy(symbols: CodeSymbol[], content: string): void {
-    // Sort symbols by position
-    const sorted = [...symbols].sort(
-      (a, b) => (a.range.start.offset || 0) - (b.range.start.offset || 0)
-    );
-
-    // Find class/interface bodies and assign children
-    for (const symbol of sorted) {
-      if (symbol.type === "class" || symbol.type === "interface") {
-        // Find the closing brace for this symbol
-        const startOffset = symbol.range.start.offset || 0;
-        let braceCount = 0;
-        let foundOpen = false;
-        let endOffset = startOffset;
-
-        for (let i = startOffset; i < content.length; i++) {
-          if (content[i] === "{") {
-            braceCount++;
-            foundOpen = true;
-          } else if (content[i] === "}") {
-            braceCount--;
-            if (foundOpen && braceCount === 0) {
-              endOffset = i;
-              break;
-            }
-          }
-        }
-
-        // Find symbols within this range
-        const children: string[] = [];
-        for (const child of sorted) {
-          if (child.id === symbol.id) continue;
-          const childOffset = child.range.start.offset || 0;
-          if (childOffset > startOffset && childOffset < endOffset) {
-            children.push(child.id);
-            child.parentId = symbol.id;
-            child.scope = "class";
-            if (child.type === "function") {
-              child.type = "method";
-            }
-          }
-        }
-        symbol.children = children;
-      }
-    }
   }
 
   /**

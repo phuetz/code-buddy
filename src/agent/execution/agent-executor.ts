@@ -38,6 +38,7 @@ import {
 import { getImplementationTestLock } from "../../security/implementation-test-lock.js";
 import { ChatEntry, StreamingChunk } from "../types.js";
 import type { ToolResult } from '../../types/index.js';
+import type { LessonItem } from '../lessons-tracker.js';
 import { ActionRefusalGuard } from '../../security/action-decision.js';
 import { appendDesktopObservation, desktopScreenshot } from './desktop-observation.js';
 import { ToolHandler, normalizeHallucinatedLocalToolCall } from "../tool-handler.js";
@@ -56,6 +57,7 @@ import {
   compactTurnMessagesInPlace,
   injectInitialContext,
   injectNextRoundContext,
+  lessonErrorQuery,
   runJitContextDiscovery,
   sanitizeAssistantOutput,
 } from "./context-pipeline.js";
@@ -661,10 +663,12 @@ export type ExecutorEvent = StreamingChunk;
  * (processUserMessageStream) execution modes.
  */
 export class AgentExecutor {
+  private readonly failedTools = new Set<string>();
   private sessionHandoffTurnSeen = false;
   private economizerSession: string | undefined;
 
   resetSessionHandoff(): void {
+    this.failedTools.clear();
     this.sessionHandoffTurnSeen = false;
     this.economizerSession = undefined;
   }
@@ -1558,9 +1562,15 @@ export class AgentExecutor {
       tokenCount: inputTokens,
     };
 
+    const retirement = process.env.CODEBUDDY_LESSON_RETIREMENT_REVIEW === 'true' &&
+      !isolatedSharedHost && (!surface || surface === 'cli' || surface === 'cowork') && !readOnlySelfInspection &&
+      !relationshipSafety && !conversationOnlyMemory
+      ? await import('../lesson-retirement.js').then(m => m.openLessonRetirement(turnCwd)).catch(() => undefined)
+      : undefined;
     const economizer = economizerEnabled() ? beginEconomizerTurn(turnCwd, this.economizerSession ??= newEconomizerSession(), usd => {
       this.config.recordSessionCost(0, 0, { promptTokens: 0, completionTokens: 0, reportedCostUsd: usd });
     }) : undefined;
+    if (economizer && retirement) economizer.review = retirement;
     const economizerContext = includeSessionHandoff ? economizer?.initialContext() : null;
     if (economizerContext) messages.push({ role: 'system', content: economizerContext });
     for (const notice of economizer?.takeNotices() ?? []) yield { type: 'content', content: `\n${notice}\n` };
@@ -1620,7 +1630,23 @@ export class AgentExecutor {
       }
       return events;
     };
+    const recallErrors = process.env.CODEBUDDY_LESSON_ERROR_RECALL === 'true' &&
+      !isolatedSharedHost && !readOnlySelfInspection && !relationshipSafety && !conversationOnlyMemory;
+    const reliability = process.env.CODEBUDDY_TOOL_RELIABILITY_RANKING === 'true' &&
+      !isolatedSharedHost && (!surface || surface === 'cli' || surface === 'cowork') && !readOnlySelfInspection && !relationshipSafety && !conversationOnlyMemory
+      ? await import('./tool-reliability.js').then(m => m.openToolReliability(turnCwd)).catch(() => undefined)
+      : undefined;
+    const hints = process.env.CODEBUDDY_CAPABILITY_HINTS === 'true' &&
+      !isolatedSharedHost && (!surface || surface === 'cli' || surface === 'cowork') && !readOnlySelfInspection &&
+      !relationshipSafety && !conversationOnlyMemory
+      ? await import('./capability-hints.js').then(m => new m.CapabilityHints()).catch(() => undefined)
+      : undefined;
+    const seenProblems = recallErrors ? new Set<string>() : undefined;
+    let pendingLessonQuery: string | undefined;
     const promotedTools = new Set<string>();
+    let observeSelection: ReturnType<ToolSelectionStrategy['observeSelection']> | undefined;
+    const discovered = !isolatedSharedHost && process.env.CODEBUDDY_TOOL_SELECTION_FEEDBACK === 'true'
+      ? new Set<string>() : undefined;
     // One guard per task: warnings/stops never leak into the next user turn.
     const loopGuard = new ToolLoopGuard(loadToolLoopGuardOptions());
     const actionRefusals = new ActionRefusalGuard();
@@ -1847,6 +1873,7 @@ export class AgentExecutor {
         if (this.deps.client.isAnthropicNative?.() && messages[0]?.role === 'system') {
           selectionOpts = { ...selectionOpts, stableSession: messages[0] };
         }
+        if (reliability) selectionOpts.reliability = reliability.scores;
         const selectionPromise = this.deps.toolSelectionStrategy.selectToolsForQuery(
           turnQueryText,
           selectionOpts,
@@ -1859,8 +1886,17 @@ export class AgentExecutor {
           ...fileMentionContextBlocks,
           ...jitContextBlocks,
         ];
+        const lessonRunId = (retirement || process.env.CODEBUDDY_LESSON_OUTCOMES === 'true') &&
+          !isolatedSharedHost && !readOnlySelfInspection && !relationshipSafety && !conversationOnlyMemory
+          ? this.deps.toolHandler.getRunId?.() : undefined;
+        let presentedLessons: readonly LessonItem[] | undefined;
+        const onPresented = lessonRunId ? (items: readonly LessonItem[]) => {
+          presentedLessons = items;
+        } : undefined;
         const contextPromise = toolRounds === 0
           ? injectInitialContext(contextBlocks, {
+              ...(onPresented && { onPresented }),
+              ...(retirement && { includeLesson: retirement.include }),
               message: turnQueryText,
               introspectionText: introspectionTextForTurn,
               cwd: turnCwd,
@@ -1886,6 +1922,9 @@ export class AgentExecutor {
                 : {}),
             })
           : injectNextRoundContext(contextBlocks, {
+              ...(onPresented && { onPresented }),
+              ...(retirement && { includeLesson: retirement.include }),
+              ...(pendingLessonQuery ? { lessonQuery: pendingLessonQuery } : {}),
               message: turnQueryText,
               introspectionText: introspectionTextForTurn,
               cwd: turnCwd,
@@ -1894,6 +1933,7 @@ export class AgentExecutor {
               isolatedSharedHost,
             });
 
+        pendingLessonQuery = undefined;
         const [rebuiltSystemPrompt, selectionResult] = await Promise.all([
           rebuiltSystemPromptPromise,
           selectionPromise,
@@ -2049,6 +2089,13 @@ export class AgentExecutor {
           // is re-added to every round of the turn, after the persisted slice.
           turnBlocks.push({ role: 'system', content: turnLocationContext });
         }
+        if (hints) {
+          try {
+            const hint = hints.suggest(turnQueryText, tools.map(t => t.function.name), selectionResult.selection?.scores,
+              activeModelName, this.deps.toolSelectionStrategy.getConfig().allowedToolNames);
+            if (hint) turnBlocks.push({ role: 'system', content: '<interaction_context ephemeral="true"><capability_hint>' + hint + '</capability_hint></interaction_context>' });
+          } catch { logger.debug('Capability hints unavailable'); }
+        }
         const schemaTokens = countSchemaTokens(tools);
         const turnBlockTokens = countBatch(turnBlocks);
         const requestBlockTokens = countBatch(requestBlocks);
@@ -2158,6 +2205,19 @@ export class AgentExecutor {
         const targetIsLocal = this.deps.client.isEffectiveTargetLocal?.() ?? isLocalLlmProvider();
         if (targetIsLocal) yield { type: 'prompt_progress', promptProgress: { inputTokens } };
         const progress = startHeadlessPromptProgress({ inputTokens, targetIsLocal });
+        if (lessonRunId && presentedLessons?.length) {
+          try {
+            const conversationId = retirement ? this.deps.toolHandler.getConversationSessionId?.() : undefined;
+            const observe = await getActiveRunStore()?.lessonObserver(lessonRunId, turnCwd, retirement, conversationId);
+            observe?.(presentedLessons);
+          } catch { logger.debug('Lesson presentation tracking unavailable'); }
+        }
+        if (discovered && !observeSelection) {
+          observeSelection = this.deps.toolSelectionStrategy.observeSelection(tools);
+        }
+        // A search hit can still be filtered out or have no model-facing schema.
+        const rediscovered = discovered?.size
+          ? new Set(tools.map(tool => tool.function.name).filter(name => discovered.has(name))) : undefined;
         const streamFactory = () => {
           const requestAbort = new AbortController();
           const parentSignal = abortController?.signal;
@@ -2702,6 +2762,7 @@ export class AgentExecutor {
               if (!toolCall || !outcome) continue;
 
               if (outcome.blockedContent) {
+                observeSelection?.(toolCall.function.name, 'refused', false);
                 if (actionRefusals.observe({ success: false, actionDecision: {
                   outcome: 'deny', source: 'pre-tool-hook', scope: toolCall.id,
                   reason: outcome.blockedContent,
@@ -2770,6 +2831,13 @@ export class AgentExecutor {
             // decision is applied at the batch boundary so tool_call/tool_result
             // pairs are never split.
             economizer?.observe(toolCall.function.name, toolCall.function.arguments || '{}', result);
+            if (observeSelection) {
+              const name = toolCall.function.name;
+              const outcomeKind = result.actionDecision && result.actionDecision.outcome !== 'allow'
+                ? 'refused' : result.success ? 'success'
+                  : /^(Unknown tool:|Tool ".*" not found in registry)/.test(result.error ?? '') ? 'unknown' : 'failed';
+              observeSelection(name, outcomeKind, rediscovered?.has(name) === true);
+            }
             if (actionRefusals.observe(result)) actionRefusalsStopped = true;
             const loopDecision = loopGuard.observe({
               name: toolCall.function.name,
@@ -2777,6 +2845,20 @@ export class AgentExecutor {
               result,
             });
             if (loopDecision.action !== 'none') pendingLoopDecisions.push(loopDecision);
+
+            if (seenProblems && !result.success && (!result.actionDecision || result.actionDecision.outcome === 'allow')) {
+              const error = result.error || result.output;
+              if (typeof error === 'string' && error.trim()) {
+                const query = await lessonErrorQuery(toolCall.function.name, error);
+                if (query && !seenProblems.has(query)) {
+                  seenProblems.add(query);
+                  const { canUseProjectLearning } = await import('../../utils/headless-project-state.js');
+                  if (await canUseProjectLearning(turnCwd)) {
+                    pendingLessonQuery = pendingLessonQuery ? pendingLessonQuery + ' ' + query : query;
+                  }
+                }
+              }
+            }
 
             // Exploration without production (same files re-read, nothing written).
             const stagnationDecision = stagnation.observe({
@@ -2800,6 +2882,9 @@ export class AgentExecutor {
                 try {
                   const added = await this.deps.toolSelectionStrategy.expandCachedTools(names);
                   for (const name of names) promotedTools.add(name);
+                  if (discovered && Array.isArray(discoveredNames)) {
+                    for (const name of discoveredNames) discovered.add(name);
+                  }
                   logger.debug('tool selection expanded after tool result', {
                     source: toolCall.function.name,
                     names,
@@ -2817,10 +2902,21 @@ export class AgentExecutor {
             // --- User hooks: PostToolUse / PostToolUseFailure (streaming path) ---
             await runPostToolUseHook(process.cwd(), toolCall, result);
             // --- Per-tool metrics (streaming path, DeepWiki gap #3) ---
+            const cancelledForMetrics = !result.success && (abortController?.signal.aborted ||
+              /^(?:(?:command )?aborted by user\b|\[?(?:operation )?cancelled by user\b|(?:Tool ".*" was )?not executed: the turn was cancelled)/i.test(result.error ?? ''));
+            const refused = result.actionDecision && result.actionDecision.outcome !== 'allow';
+            if ((reliability || hints) && !cancelledForMetrics && !refused && outcome.result &&
+                tools.some(t => t.function.name === toolCall.function.name) &&
+                !/^(Unknown tool:|Tool ".*" not found in registry)/.test(result.error ?? '')) {
+              reliability?.record(toolCall.function.name, result.success, Date.now() - _streamToolStartMs);
+              hints?.observe(toolCall.function.name, result.success, toolRounds);
+            }
             await recordToolMetric(
               toolCall.function.name,
               result.success,
               Date.now() - _streamToolStartMs,
+              cancelledForMetrics || refused ? null : this.failedTools,
+              turnCwd,
             );
             // Phase (d).2 — fleet broadcast on completion (opt-in).
             emitFleetToolCompleted(toolCall, result, Date.now() - _streamToolStartMs);
@@ -3070,7 +3166,12 @@ export class AgentExecutor {
             } as CodeBuddyMessage);
             await this.deps.checkpointSession?.(history);
             emittedToolResultIds.add(toolCall.id);
-            yield { type: "tool_result", toolCall, toolResult: visibleToolResult };
+            // Display side only: history keeps the call, verification reads its paths.
+            yield {
+              type: "tool_result",
+              toolCall: relationshipSafety ? relationshipSafeToolCallsForDisplay([toolCall])[0]! : toolCall,
+              toolResult: visibleToolResult,
+            };
 
             // --- Auto-commit after file-modifying tools (streaming path) ---
             if (result?.success) {

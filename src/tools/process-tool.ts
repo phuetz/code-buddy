@@ -5,6 +5,8 @@
  * Manages both OS processes (via ps) and tracked managed processes (from BashTool).
  */
 
+import { cleanPreviewValue, keyLineMasker } from './tool-preview.js';
+import { StringDecoder } from 'node:string_decoder';
 import { execSync } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import type { ToolResult } from '../types/index.js';
@@ -229,22 +231,43 @@ export class ProcessTool {
       startedAt: new Date(),
     };
 
-    proc.stdout?.on('data', (data: Buffer) => {
-      const lines = data.toString().split('\n').filter(l => l.length > 0);
-      managed.stdoutLines.push(...lines);
-      // Trim buffer
-      if (managed.stdoutLines.length > this.maxBufferLines) {
-        managed.stdoutLines.splice(0, managed.stdoutLines.length - this.maxBufferLines);
-      }
-    });
+    proc.stdin?.on?.('error', () => logger.debug('Managed process closed stdin', { pid }));
 
-    proc.stderr?.on('data', (data: Buffer) => {
-      const lines = data.toString().split('\n').filter(l => l.length > 0);
-      managed.stderrLines.push(...lines);
-      if (managed.stderrLines.length > this.maxBufferLines) {
-        managed.stderrLines.splice(0, managed.stderrLines.length - this.maxBufferLines);
-      }
-    });
+    // Mask complete lines before eviction. Each stream has its own decoder
+    // and key state, retained even if the user clears the visible history.
+    const capture = (stream: typeof proc.stdout, lines: string[]) => {
+      const decoder = new StringDecoder('utf8');
+      const mask = keyLineMasker();
+      let pending = '';
+      let omitted = false;
+      const add = (line: string) => {
+        const safe = mask(line);
+        if (omitted || line.length > 65536) lines.push('[Long line omitted]');
+        else if (line) lines.push(cleanPreviewValue(safe));
+        omitted = false;
+      };
+      stream?.on('data', (data: Buffer) => {
+        const parts = (pending + decoder.write(data)).split('\n');
+        pending = parts.pop() ?? '';
+        for (const part of parts) add(part);
+        if (pending.length > 65536) {
+          // Bound unterminated output. Retain the last partial fence so a
+          // chunk boundary inside the header cannot expose subsequent rows.
+          const fence = Math.max(pending.lastIndexOf('-----BEGIN'), pending.lastIndexOf('-----END'));
+          const cut = fence >= pending.length - 128 ? fence : pending.length - 10;
+          mask(pending.slice(0, cut));
+          pending = pending.slice(cut);
+          omitted = true;
+        }
+        if (lines.length > this.maxBufferLines) lines.splice(0, lines.length - this.maxBufferLines);
+      });
+      stream?.on('end', () => {
+        add(pending + decoder.end());
+        if (lines.length > this.maxBufferLines) lines.shift();
+      });
+    };
+    capture(proc.stdout, managed.stdoutLines);
+    capture(proc.stderr, managed.stderrLines);
 
     proc.on('exit', (code) => {
       logger.debug(`Managed process ${pid} exited with code ${code}`);

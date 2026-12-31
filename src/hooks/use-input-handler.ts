@@ -1,11 +1,10 @@
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { useTerminalInput } from './use-terminal-input.js';
+import { captureInstruction } from "../config/codebuddyrules-capture.js";
 import { inkControlsEnabled } from '../ui/ink-audit.js';
 import { formatLocalPromptActivity } from '../cli/headless-prompt-progress.js';
 import { useState, useMemo, useEffect, useRef } from "react";
 import { useApp, useStdin } from "ink";
-import { promises as fsPromises } from "fs";
-import path from "path";
-import * as yaml from 'js-yaml';
 import type { CodeBuddyAgent, ChatEntry } from "../agent/codebuddy-agent.js";
 import { ConfirmationService } from "../utils/confirmation-service.js";
 import { getPermissionModeManager } from "../security/permission-modes.js";
@@ -134,37 +133,8 @@ export function useInputHandler({
    * Save instruction to .codebuddyrules file (Standard # capture)
    */
   const saveInstructionToCodeBuddyRules = async (instruction: string): Promise<string> => {
-    const codebuddyrulesPath = path.join(process.cwd(), '.codebuddyrules');
-
     try {
-      let rules: { instructions?: string[] } = {};
-
-      // Load existing rules if file exists
-      const exists = await fsPromises.access(codebuddyrulesPath).then(() => true).catch(() => false);
-      if (exists) {
-        const content = await fsPromises.readFile(codebuddyrulesPath, 'utf-8');
-        try {
-          rules = yaml.load(content) as { instructions?: string[] } || {};
-        } catch {
-          // If parsing fails, treat existing content as raw
-          rules = { instructions: [] };
-        }
-      }
-
-      // Ensure instructions array exists
-      if (!rules.instructions) {
-        rules.instructions = [];
-      }
-
-      // Add the new instruction if not already present
-      if (!rules.instructions.includes(instruction)) {
-        rules.instructions.push(instruction);
-      }
-
-      // Write back to file
-      await fsPromises.writeFile(codebuddyrulesPath, yaml.dump(rules, { lineWidth: -1 }));
-
-      return `Instruction saved to .codebuddyrules:\n  "${instruction}"`;
+      return await captureInstruction(process.cwd(), instruction);
     } catch (error) {
       return `Failed to save instruction: ${getErrorMessage(error)}`;
     }
@@ -382,6 +352,7 @@ export function useInputHandler({
     // Handle shift+tab to toggle auto-edit mode
     if (key.shift && key.tab) {
       const newAutoEditState = !autoEditEnabled;
+      if (newAutoEditState && isPermissionBypassDisabled()) return true;
       setAutoEditEnabled(newAutoEditState);
 
       const confirmationService = ConfirmationService.getInstance();
@@ -477,7 +448,8 @@ export function useInputHandler({
             logger.debug('Failed to run user model dialectic inference', { error: String(err) });
           });
       }
-      process.exit(0);
+      if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') exitApp();
+      else process.exit(0);
       return;
     }
 
@@ -674,6 +646,7 @@ export function useInputHandler({
 
   const handleDirectCommand = async (input: string): Promise<boolean> => {
     const context: ClientCommandContext = {
+      exitApp,
       agent,
       chatHistory,
       setChatHistory,

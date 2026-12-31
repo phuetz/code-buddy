@@ -5,6 +5,7 @@ import type { Command } from 'commander';
 import {
   buildAgenticCodingEditProposalProducerDispatch,
   deriveAgenticCodingProposalLoopArtifacts,
+  deriveAgenticCodingProposalLoopArtifactBundlePaths,
   persistRunArtifact,
   renderAgenticCodingRunReport,
   runAgenticCodingCell,
@@ -29,8 +30,10 @@ import {
   type AgenticCodingRunOptions,
   type AgenticCodingRunReport,
 } from '../../agent/autonomous/agentic-coding-runner.js';
-import { getCheckpointPath } from '../../agent/autonomous/checkpoint-manager.js';
+import { checkpointExists, getCheckpointPath, loadCheckpoint } from '../../agent/autonomous/checkpoint-manager.js';
 import type { FleetDispatchProfile } from '../../fleet/dispatch-profile.js';
+import { foldPathCase } from '../../security/path-comparison.js';
+import { rootForms } from '../../security/protected-project-paths.js';
 import { executePeerChain } from '../../tools/peer-chain-tool.js';
 import type { ToolResult } from '../../types/index.js';
 
@@ -105,6 +108,8 @@ const AUTONOMOUS_CODE_PRESET_DEFAULTS: Record<AutonomousCodePreset, AutonomousCo
   },
 };
 
+// A runtime fallback only. Persisting it would hide an explicit choice of the same value.
+const DEFAULT_VERIFICATION_TIMEOUT_MS = 120000;
 const DEFAULT_OVERNIGHT_SUPERVISION_SLEEP_MS = 30000;
 const DEFAULT_OVERNIGHT_SUPERVISION_CYCLES = 961;
 const DEFAULT_OVERNIGHT_SUPERVISION_MAX_STALLED_CYCLES = 3;
@@ -487,6 +492,12 @@ function parseRecoveryNonNegativeInteger(value: unknown, fieldName: string): num
   return value;
 }
 
+// Only a flag on this invocation may raise a limit. Zero is a real ceiling.
+function savedLimit(...values: (number | undefined)[]): number | undefined {
+  const limits = values.filter(value => value !== undefined);
+  return limits.length ? Math.min(...limits) : undefined;
+}
+
 function summarizeAutonomyBudgets(runOptions: {
   maxCostUsd?: number;
   maxIterations?: number;
@@ -775,12 +786,12 @@ function buildSupervisionFleetSnapshot(
 }
 
 async function appendSupervisionCycleEvent(
-  filePath: string,
+  filePath: string | undefined,
   event: AutonomousCodeSupervisionEvent,
-): Promise<string> {
+): Promise<void> {
+  if (!filePath) return;
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   await fs.appendFile(filePath, `${JSON.stringify(event)}\n`, 'utf8');
-  return filePath;
 }
 
 function parseSupervisionEvent(value: unknown, index: number): AutonomousCodeSupervisionEvent {
@@ -1379,11 +1390,11 @@ function buildSupervisionRecoveryArtifact(input: {
   );
   const lastCycle = input.supervision.cycles[input.supervision.cycles.length - 1];
   const actions: AutonomousCodeSupervisionRecoveryAction[] = [
-    {
+    ...(artifacts.supervisionEventsPath ? [{
       path: artifacts.supervisionEventsPath,
       reason: 'Inspect the per-cycle audit trail before changing the run profile.',
-      type: 'inspect_supervision_events',
-    },
+      type: 'inspect_supervision_events' as const,
+    }] : []),
     {
       command: buildOvernightAuditCommand(input.sourceManifestPath),
       reason: 'Recalculate readiness and completion from the persisted manifest before resuming.',
@@ -1456,9 +1467,10 @@ function buildSupervisionRecoveryArtifact(input: {
 }
 
 async function writeSupervisionRecoveryArtifact(
-  filePath: string,
+  filePath: string | undefined,
   input: Parameters<typeof buildSupervisionRecoveryArtifact>[0],
 ): Promise<string | undefined> {
+  if (!filePath) return undefined;
   const recovery = buildSupervisionRecoveryArtifact(input);
   if (!recovery) {
     return undefined;
@@ -1704,9 +1716,7 @@ function resolveManifestArtifactPath(manifestPath: string, value: unknown): stri
     return undefined;
   }
 
-  return path.isAbsolute(value)
-    ? value
-    : path.resolve(path.dirname(manifestPath), value);
+  return path.resolve(path.dirname(manifestPath), value);
 }
 
 function readManifestExecutionProfile(
@@ -1960,11 +1970,11 @@ async function writeOvernightManifest(
     executionProfile: input.executionProfile,
     runId: input.runId ?? null,
     checkpointPath: input.checkpointPath ?? null,
-    resumeCommand: input.runId
+    resumeCommand: input.runId && input.checkpointPath
       ? buildOvernightResumeCommand(manifestPath, input.executionProfile)
       : null,
     auditCommand: buildOvernightAuditCommand(manifestPath, overnightReadiness.ready),
-    superviseCommand: input.runId
+    superviseCommand: input.runId && input.checkpointPath
       ? buildOvernightSuperviseCommand(
         manifestPath,
         supervisionRequestedCycles,
@@ -2084,15 +2094,15 @@ export function registerAutonomousCodeCommand(program: Command): void {
     .description('Run a guarded Agentic Coding Cell task contract')
     .option('--task-file <path>', 'path to an Agentic Coding Cell JSON task contract')
     .option('--audit-overnight-manifest <path>', 'audit an overnight manifest without running another supervision cycle')
-    .option('--resume <runId>', 'resume a run from a checkpoint state')
-    .option('--resume-from-manifest <path>', 'resume a run from an overnight manifest and reuse its diagnostic artifact paths')
-    .option('--run-id <runId>', 'unique run identifier for checkpointing')
+    .option('--resume <runId>', 'resume a checkpoint (edits require --apply-edits, saved checks --run-verification)')
+    .option('--resume-from-manifest <path>', 'resume a run from an overnight manifest (pass --apply-edits to replay saved edits)')
+    .option('--run-id <runId>', 'run identifier (only --apply-edits saves a checkpoint)')
     .option('--edit-proposal-file <path>', 'path to a controlled edit proposal JSON file')
     .option('--edit-proposal-producer-dispatch-file <path>', 'write a data-only dispatch artifact for a future edit-proposal producer')
     .option('--edit-proposal-review-file <path>', 'write a compact review snapshot for a controlled edit proposal')
     .option('--generate-edit-proposal-file <path>', 'run the data-only edit-proposal producer and write a controlled proposal JSON file')
-    .option('--preview-edits', 'preview declared scoped edit operations without writing files')
-    .option('--apply-edits', 'apply declared scoped edit operations after preflight passes')
+    .option('--preview-edits', 'preview scoped edits without applying them unless --apply-edits is set (diagnostics may be written)')
+    .option('--apply-edits', 'authorize scoped edits after preflight for this invocation, including all supervision cycles')
     .option('--require-preview', 'require a successful scoped edit preview before applying edits')
     .option('--proposal-prompt-file <path>', 'write a constrained prompt for producing an edit proposal JSON file')
     .option('--proposal-loop-file <path>', 'write a Cowork proposal loop packet with prompts, artifacts, and commands')
@@ -2109,7 +2119,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
     .option('--require-fleet-collaboration', 'fail generated proposals unless Fleet collaboration completed at least one peer call')
     .option('--require-overnight-completion', 'fail supervised overnight runs unless the minimum window and Fleet proof actually completed')
     .option('--require-overnight-readiness', 'fail supervised overnight runs unless the window and required Fleet proof are ready')
-    .option('--recover-from-supervision <path>', 'resume watchdog supervision from a supervision-recovery.json handoff')
+    .option('--recover-from-supervision <path>', 'resume watchdog supervision from a supervision-recovery.json handoff (edits require --apply-edits)')
     .option('--workflow-builder-prompt-file <path>', 'write a constrained prompt for designing a workflow canvas')
     .option('--workflow-builder-proposal-file <path>', 'path to a controlled workflow builder proposal JSON file')
     .option('--workflow-builder-proposal-canvas-file <path>', 'write a canvas JSON artifact from a validated workflow builder proposal')
@@ -2120,7 +2130,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
     .option('--verification-timeout-ms <ms>', 'timeout per verification command')
     .option('--autonomy-preset <name>', 'budget preset for autonomous runs: standard or overnight')
     .option('--overnight-manifest-file <path>', 'write an overnight run manifest with checkpoint, artifacts, and resume command')
-    .option('--supervise-from-manifest <path>', 'run repeated bounded resume cycles from an overnight manifest')
+    .option('--supervise-from-manifest <path>', 'run bounded cycles from an overnight manifest (edits require --apply-edits)')
     .option('--supervise-cycles <count>', 'maximum supervision cycles when using --supervise-from-manifest')
     .option('--supervision-fleet-triage-file <path>', 'write a Fleet triage handoff JSON when recoverable supervision stops with Fleet enabled')
     .option('--supervision-fleet-triage-result-file <path>', 'write the attempted Fleet triage result JSON for recoverable supervision stops')
@@ -2133,6 +2143,13 @@ export function registerAutonomousCodeCommand(program: Command): void {
     .option('--max-iterations <count>', 'maximum self-correction iterations')
     .option('--report-file <path>', 'write the JSON report to a file')
     .option('--json', 'output JSON')
+    .addHelpText('after', [
+      '',
+      'If a manifest enables edits or verification, resume, supervision and recovery stop unless you choose',
+      '--apply-edits, --preview-edits or --run-verification. Checks may have side effects.',
+      'Preparing a proposal alone is also allowed for a checks-only profile.',
+      'Supervision and recovery can update the manifest summary and supervision logs.',
+    ].join('\n'))
     .action(async (options: AutonomousCodeOptions) => {
       try {
         const { loadProjectEnv } = await import('../../security/project-env.js');
@@ -2256,34 +2273,62 @@ export function registerAutonomousCodeCommand(program: Command): void {
 
         const autonomyPreset = parseAutonomyPreset(options.autonomyPreset ?? resumeManifest?.autonomyPreset);
         const presetDefaults = AUTONOMOUS_CODE_PRESET_DEFAULTS[autonomyPreset];
-        const manifestBudgetDefaults = resumeManifest?.autonomyBudgets ?? {};
+        // A separate manifest can add limits but cannot hide the one next to the checkpoint.
+        // Never import permissions or output destinations from an implicit manifest.
+        const readAdjacent = async (id: string) => {
+          const file = path.join(path.dirname(getCheckpointPath(id)), 'overnight-manifest.json');
+          if (file === resumeManifest?.filePath) return undefined;
+          const saved = await readOvernightManifest(file).catch((error: unknown) => {
+            if (readErrorCode(error) === 'ENOENT') return undefined;
+            throw new Error(`Invalid adjacent overnight manifest: ${error instanceof Error ? error.message : String(error)}`);
+          });
+          if (saved && saved.runId !== id) {
+            throw new Error('The adjacent overnight manifest does not match the requested runId');
+          }
+          return saved;
+        };
+        const adjacent = effectiveResume ? await readAdjacent(effectiveResume) : undefined;
+        const manifests = [resumeManifest, adjacent].filter(manifest => manifest !== undefined);
         const effectiveRunId = options.runId
           ?? effectiveResume
           ?? (autonomyPreset === 'overnight' ? createOvernightRunId() : undefined);
-        const effectiveEditProposalProducerDispatchFile =
-          options.editProposalProducerDispatchFile ?? manifestExecutionProfile.editProposalProducerDispatchFile;
+        const checkpoint = effectiveResume ? await loadCheckpoint(effectiveResume) : null;
+        if (checkpoint && checkpoint.runId !== effectiveResume) {
+          throw new Error('The checkpoint runId does not match the requested run.');
+        }
+        const savedOptions = checkpoint?.options;
+        const terminal = checkpoint?.step === 'verified' || checkpoint?.step === 'blocked';
+        // No checkpoint or manifest can grant permission for this invocation.
+        const explicitAction = options.previewEdits || options.runVerification;
+        // A preview or a proposal alone runs no saved check, and so does less than the saved run.
+        const runsNoCheck = effectiveResume && !options.applyEdits
+          && (options.previewEdits || options.generateEditProposalFile);
+        const executionOptions = effectiveResume ? {
+          ...options,
+          applyEdits: options.applyEdits === true,
+          runVerification: options.runVerification ?? (runsNoCheck ? false : manifestExecutionProfile.runVerification),
+        } : options;
         const runOptions: AgenticCodingRunOptions = {
-          applyEdits: options.applyEdits ?? manifestExecutionProfile.applyEdits,
+          applyEdits: executionOptions.applyEdits,
           approvalDecisionFile: options.approvalDecisionFile ?? manifestExecutionProfile.approvalDecisionFile,
           editProposalFile: options.editProposalFile ?? manifestExecutionProfile.editProposalFile,
           previewEdits: options.previewEdits ?? manifestExecutionProfile.previewEdits,
           requireApproval: options.requireApproval ?? manifestExecutionProfile.requireApproval,
           requirePreview: options.requirePreview ?? manifestExecutionProfile.requirePreview,
-          runVerification: options.runVerification ?? manifestExecutionProfile.runVerification,
+          runVerification: terminal ? options.runVerification : executionOptions.runVerification,
           taskFile: options.taskFile,
           verificationTimeoutMs: parseTimeout(options.verificationTimeoutMs)
-            ?? manifestBudgetDefaults.verificationTimeoutMs
-            ?? presetDefaults.verificationTimeoutMs
-            ?? 120000,
+            ?? savedLimit(savedOptions?.verificationTimeoutMs, ...manifests.map(manifest => manifest.autonomyBudgets.verificationTimeoutMs))
+            ?? presetDefaults.verificationTimeoutMs,
           workflowBuilderProposalFile:
             options.workflowBuilderProposalFile ?? manifestExecutionProfile.workflowBuilderProposalFile,
           resume: effectiveResume,
           runId: effectiveRunId,
           maxCostUsd: parseNonNegativeNumberOption(options.maxCostUsd, '--max-cost-usd')
-            ?? manifestBudgetDefaults.maxCostUsd
+            ?? savedLimit(savedOptions?.maxCostUsd, ...manifests.map(manifest => manifest.autonomyBudgets.maxCostUsd))
             ?? presetDefaults.maxCostUsd,
           maxIterations: parsePositiveIntegerOption(options.maxIterations, '--max-iterations')
-            ?? manifestBudgetDefaults.maxIterations
+            ?? savedLimit(savedOptions?.maxIterations, ...manifests.map(manifest => manifest.autonomyBudgets.maxIterations))
             ?? presetDefaults.maxIterations,
         };
         let fleetCollaborationProof: AutonomousCodeRequiredFleetCollaborationProof | undefined;
@@ -2295,11 +2340,101 @@ export function registerAutonomousCodeCommand(program: Command): void {
           }
           fleetCollaborationProof = await assertRequiredFleetCollaborationFromFile(producerTracePath);
         }
+        // Preparing a proposal runs no check, so it needs no permission for them.
+        const savedActions = [
+          manifestExecutionProfile.applyEdits && 'apply edits',
+          manifestExecutionProfile.runVerification
+            && (manifestExecutionProfile.applyEdits || !options.generateEditProposalFile)
+            && 'run the saved verification commands',
+        ].filter(Boolean);
+        if (options.applyEdits !== true && savedActions.length > 0 && !explicitAction) {
+          throw new Error(`The saved profile would ${savedActions.join(' and ')} for run ${effectiveResume}. `
+            + 'Add --apply-edits to authorize this call to write, --preview-edits to inspect the edits, '
+            + 'or --run-verification to run only the checks.');
+        }
+        const autonomyBudgets = summarizeAutonomyBudgets({
+          ...runOptions, verificationTimeoutMs: runOptions.verificationTimeoutMs ?? DEFAULT_VERIFICATION_TIMEOUT_MS,
+        });
+        const statePath = effectiveRunId ? getCheckpointPath(effectiveRunId) : undefined;
+        // Match the runner's protection of an existing checkpoint under a reused ID.
+        // A damaged checkpoint has no options to compare: a resume cannot use it, only keep it.
+        const occupiedDestination = !runOptions.applyEdits && effectiveRunId && effectiveRunId !== effectiveResume
+          && await checkpointExists(effectiveRunId);
+        // A separate destination contributes protected files only, never budgets or permissions.
+        const destination = occupiedDestination && effectiveRunId ? await readAdjacent(effectiveRunId) : undefined;
+        const unreadRun = (effectiveResume && !checkpoint) || occupiedDestination;
+        const runArtifactDir = statePath ? path.dirname(statePath) : undefined;
+        // A call that does less than the saved run must not replace its files or
+        // take away its permissions. Distinct outputs can still be requested.
+        // The manifest may be elsewhere, or older than the last call that wrote edits.
+        const savedProfiles = [...manifests.map(manifest => manifest.executionProfile), savedOptions];
+        const keepSavedRun = Boolean(unreadRun) || (!runOptions.applyEdits && savedProfiles.some(profile =>
+          profile?.applyEdits || (profile?.runVerification && !runOptions.runVerification)));
+        // Stored commands repeat output flags. While preserving a run, only a distinct
+        // destination requests a copy. Compare both spellings, including directory aliases.
+        const outputKeys = (file: string) => rootForms(file).map(form => foldPathCase(form));
+        const bundleFiles = (dir: string) => Object.values(deriveAgenticCodingProposalLoopArtifactBundlePaths(dir));
+        const protectedManifests = destination ? [...manifests, destination] : [...manifests];
+        // A named manifest can be the only inventory of a run stored outside its directory.
+        // Consult it for protected paths only, never for permissions, budgets or actions.
+        const namedManifest = keepSavedRun && options.overnightManifestFile
+          ? await readOvernightManifest(options.overnightManifestFile).catch((error: unknown) => {
+            if (readErrorCode(error) === 'ENOENT') return undefined;
+            throw new Error('Choose a new manifest destination to preserve the saved run.', { cause: error });
+          }) : undefined;
+        if (namedManifest) {
+          if (namedManifest.runId !== effectiveRunId && namedManifest.runId !== effectiveResume) {
+            throw new Error('The named overnight manifest belongs to another run. Choose a new destination.');
+          }
+          protectedManifests.push(namedManifest);
+        }
+        const replayedPaths = new Set(keepSavedRun ? [
+          ...protectedManifests.flatMap(manifest => [
+            manifest.filePath, ...Object.values(manifest.artifacts), manifest.executionProfile.editProposalProducerDispatchFile,
+            ...(manifest.artifacts.proposalLoopArtifactsPath
+              ? bundleFiles(path.dirname(manifest.artifacts.proposalLoopArtifactsPath)) : []),
+          ]),
+          ...Object.values(supervisionRecoverySource?.artifacts ?? {}),
+          supervisionRecoverySource?.filePath,
+          ...[statePath, effectiveResume ? getCheckpointPath(effectiveResume) : undefined]
+            .flatMap(file => file ? [file, file + '.bak'] : []),
+        ].flatMap(file => file ? outputKeys(file) : []) : []);
+        const newOutput = (file?: string): string | undefined => {
+          if (!file || (replayedPaths.size && outputKeys(file).some(key => replayedPaths.has(key)))) return undefined;
+          return path.resolve(file);
+        };
+        if (keepSavedRun) {
+          options = { ...options };
+          for (const key of [
+            'approvalFile', 'editProposalReviewFile', 'approvalDecisionPromptFile', 'proposalPromptFile',
+            'proposalLoopFile', 'proposalLoopCanvasFile', 'proposalLoopNextActionFile', 'proposalLoopCoworkImportFile',
+            'proposalLoopCoworkImportCheckFile', 'proposalLoopCoworkWorkspaceFile', 'workflowFile',
+            'workflowBuilderPromptFile', 'workflowBuilderProposalCanvasFile',
+          ] as const) options[key] = newOutput(options[key]);
+          const dir = newOutput(options.proposalLoopArtifactsDir);
+          options.proposalLoopArtifactsDir = dir && bundleFiles(dir).every(file => newOutput(file)) ? dir : undefined;
+          const proposal = options.generateEditProposalFile;
+          if (proposal && (!newOutput(proposal)
+            || !newOutput(path.join(path.dirname(proposal), 'edit-proposal-producer-trace.json')))) {
+            throw new Error('Choose a new proposal and trace destination to preserve the saved run.');
+          }
+        }
+        if (options.proposalLoopCoworkImportCheckFile && !options.proposalLoopCoworkImportFile) {
+          throw new Error('--proposal-loop-cowork-import-check-file requires --proposal-loop-cowork-import-file');
+        }
+        if (options.proposalLoopCoworkWorkspaceFile && !options.proposalLoopCoworkImportFile) {
+          throw new Error('--proposal-loop-cowork-workspace-file requires --proposal-loop-cowork-import-file');
+        }
+        const newManifestFile = newOutput(options.overnightManifestFile);
+        const effectiveEditProposalProducerDispatchFile = newOutput(options.editProposalProducerDispatchFile)
+          ?? (keepSavedRun ? undefined : manifestExecutionProfile.editProposalProducerDispatchFile);
         const supervisionExecutionProfile = buildOvernightExecutionProfile(
-          options,
+          executionOptions,
           undefined,
           manifestExecutionProfile,
         );
+        // A handoff restarts the saved run: a preview must not take its permissions away.
+        const recoveryExecutionProfile = keepSavedRun ? manifestExecutionProfile : supervisionExecutionProfile;
         if (supervisorManifestFile && options.requireOvernightReadiness) {
           assertOvernightReadiness(buildOvernightReadiness({
             executionProfile: supervisionExecutionProfile,
@@ -2308,18 +2443,20 @@ export function registerAutonomousCodeCommand(program: Command): void {
             sleepMs: supervisionSleepMs,
           }));
         }
-        const autonomyBudgets = summarizeAutonomyBudgets(runOptions);
-        const checkpointPath = effectiveRunId ? getCheckpointPath(effectiveRunId) : undefined;
-        const runArtifactDir = checkpointPath ? path.dirname(checkpointPath) : undefined;
+        // The journal, the recovery handoff and the Fleet triage go with the manifest:
+        // adding a cycle to only one of them would break the proof of the saved run.
+        const resolveSupervisionFile = (named: string | undefined, saved: string): string | undefined =>
+          named ? newOutput(named) : keepSavedRun ? undefined : path.resolve(saved);
         const supervisionEventsPath = supervisorManifestFile
-          ? path.resolve(
-            options.supervisionEventsFile
-              ?? supervisionRecoverySource?.artifacts.supervisionEventsPath
+          ? resolveSupervisionFile(
+            options.supervisionEventsFile,
+            supervisionRecoverySource?.artifacts.supervisionEventsPath
               ?? resumeManifest?.artifacts.supervisionEventsPath
               ?? path.join(path.dirname(supervisorManifestFile), 'supervision-events.jsonl'),
           )
           : undefined;
-        const supervisionRecoveryFile = supervisorManifestFile
+        // Known even when it is not written: the default paths and the triage refer to it.
+        const recoveryHandoffPath = supervisorManifestFile
           ? path.resolve(
             options.supervisionRecoveryFile
               ?? supervisionRecoverySource?.filePath
@@ -2327,22 +2464,29 @@ export function registerAutonomousCodeCommand(program: Command): void {
               ?? path.join(path.dirname(supervisorManifestFile), 'supervision-recovery.json'),
           )
           : undefined;
-        const supervisionFleetTriageFile = supervisorManifestFile && supervisionRecoveryFile
-          ? path.resolve(
-            options.supervisionFleetTriageFile
-              ?? supervisionRecoverySource?.artifacts.supervisionFleetTriagePath
+        const supervisionRecoveryFile = recoveryHandoffPath
+          ? resolveSupervisionFile(options.supervisionRecoveryFile, recoveryHandoffPath)
+          : undefined;
+        const supervisionFleetTriageFile = recoveryHandoffPath
+          ? resolveSupervisionFile(
+            options.supervisionFleetTriageFile,
+            supervisionRecoverySource?.artifacts.supervisionFleetTriagePath
               ?? resumeManifest?.artifacts.supervisionFleetTriagePath
-              ?? path.join(path.dirname(supervisionRecoveryFile), 'supervision-fleet-triage.json'),
+              ?? path.join(path.dirname(recoveryHandoffPath), 'supervision-fleet-triage.json'),
           )
           : undefined;
-        const supervisionFleetTriageResultFile = supervisorManifestFile && supervisionRecoveryFile
-          ? path.resolve(
-            options.supervisionFleetTriageResultFile
-              ?? supervisionRecoverySource?.artifacts.supervisionFleetTriageResultPath
+        const supervisionFleetTriageResultFile = recoveryHandoffPath
+          ? resolveSupervisionFile(
+            options.supervisionFleetTriageResultFile,
+            supervisionRecoverySource?.artifacts.supervisionFleetTriageResultPath
               ?? resumeManifest?.artifacts.supervisionFleetTriageResultPath
-              ?? path.join(path.dirname(supervisionRecoveryFile), 'supervision-fleet-triage-result.json'),
+              ?? path.join(path.dirname(recoveryHandoffPath), 'supervision-fleet-triage-result.json'),
           )
           : undefined;
+        if (supervisionFleetTriageResultFile && !supervisionFleetTriageFile) {
+          throw new Error('--supervision-fleet-triage-result-file also requires --supervision-fleet-triage-file '
+            + 'when this call keeps the files of the saved run');
+        }
 
         let report: AgenticCodingRunReport | undefined;
         let supervisionFleetTriagePath: string | undefined;
@@ -2362,9 +2506,6 @@ export function registerAutonomousCodeCommand(program: Command): void {
           stoppedReason: supervisionStoppedReason,
         });
         if (supervisorManifestFile) {
-          if (!supervisionEventsPath) {
-            throw new Error('internal error: supervision events path was not resolved');
-          }
           let previousProgressSignature: string | undefined;
           let stalledCycles = 0;
           let consecutiveErrorCycles = 0;
@@ -2481,15 +2622,12 @@ export function registerAutonomousCodeCommand(program: Command): void {
 
           if (!report) {
             const supervision = buildSupervisionSummary(supervisorManifestFile);
-            if (!supervisionRecoveryFile) {
-              throw new Error('internal error: supervision recovery path was not resolved');
-            }
             supervisionRecoveryPath = await writeSupervisionRecoveryArtifact(supervisionRecoveryFile, {
               artifactPaths: {
                 supervisionEventsPath,
                 supervisionRecoveryPath: supervisionRecoveryFile,
               },
-              executionProfile: supervisionExecutionProfile,
+              executionProfile: recoveryExecutionProfile,
               overnightReadiness: buildOvernightReadiness({
                 executionProfile: supervisionExecutionProfile,
                 fleetCollaborationProof,
@@ -2501,19 +2639,24 @@ export function registerAutonomousCodeCommand(program: Command): void {
               sourceManifestPath: supervisorManifestFile,
               supervision,
             });
-            await writeOvernightManifestSupervisionSummary(supervisorManifestFile, {
-              artifactPaths: {
-                supervisionEventsPath,
-                supervisionRecoveryPath,
-              },
-              supervision,
-            });
+            if (!keepSavedRun) {
+              await writeOvernightManifestSupervisionSummary(supervisorManifestFile, {
+                artifactPaths: {
+                  supervisionEventsPath,
+                  supervisionRecoveryPath,
+                },
+                supervision,
+              });
+            }
             throw new Error(
               `supervision failed before producing a report: ${lastSupervisionError ?? 'unknown cycle error'}`,
             );
           }
         } else {
-          report = await runAgenticCodingCell(runOptions);
+          // The proposal does not exist yet: this first pass only prepares its request.
+          report = await runAgenticCodingCell(options.generateEditProposalFile
+            ? { ...runOptions, applyEdits: false, runVerification: false }
+            : runOptions);
         }
         const supervisionSummary: AutonomousCodeSupervisionSummary | undefined = supervisorManifestFile
           ? buildSupervisionSummary(supervisorManifestFile)
@@ -2540,7 +2683,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
             editProposalProducerDispatchPath = resolvedDispatchFile;
           }
           const { generateEditProposalWithTrace } = await import('../../agent/autonomous/edit-proposal-producer.js');
-          const generated = await generateEditProposalWithTrace(dispatch);
+          const generated = await generateEditProposalWithTrace(dispatch, undefined, report.contract?.allowedPaths);
           editProposalProducerTracePath = path.join(proposalDir, 'edit-proposal-producer-trace.json');
           await fs.mkdir(proposalDir, { recursive: true });
           await persistRunArtifact(editProposalProducerTracePath, `${JSON.stringify(generated.trace, null, 2)}\n`);
@@ -2562,11 +2705,11 @@ export function registerAutonomousCodeCommand(program: Command): void {
             : undefined;
         }
 
-        const reportFile = options.reportFile
-          ?? resumeManifest?.artifacts.reportPath
-          ?? (autonomyPreset === 'overnight' && runArtifactDir
-            ? path.join(runArtifactDir, 'report.json')
-            : undefined);
+        const savedArtifact = (name: string, file: string): string | undefined => keepSavedRun ? undefined
+          : resumeManifest?.artifacts[name]
+            ?? (autonomyPreset === 'overnight' && runArtifactDir ? path.join(runArtifactDir, file) : undefined);
+        const reportFile = newOutput(options.reportFile)
+          ?? savedArtifact('reportPath', 'report.json');
         const reportPath = reportFile
           ? await writeAgenticCodingRunReport(report, reportFile)
           : undefined;
@@ -2599,18 +2742,12 @@ export function registerAutonomousCodeCommand(program: Command): void {
         const proposalLoopCoworkImportPath = options.proposalLoopCoworkImportFile
           ? await writeAgenticCodingProposalLoopCoworkImport(report, options.proposalLoopCoworkImportFile)
           : undefined;
-        if (options.proposalLoopCoworkImportCheckFile && !proposalLoopCoworkImportPath) {
-          throw new Error('--proposal-loop-cowork-import-check-file requires --proposal-loop-cowork-import-file');
-        }
         const proposalLoopCoworkImportCheckPath = options.proposalLoopCoworkImportCheckFile && proposalLoopCoworkImportPath
           ? await writeAgenticCodingProposalLoopCoworkImportCheck(
             proposalLoopCoworkImportPath,
             options.proposalLoopCoworkImportCheckFile,
           )
           : undefined;
-        if (options.proposalLoopCoworkWorkspaceFile && !proposalLoopCoworkImportPath) {
-          throw new Error('--proposal-loop-cowork-workspace-file requires --proposal-loop-cowork-import-file');
-        }
         const proposalLoopCoworkWorkspacePath = options.proposalLoopCoworkWorkspaceFile && proposalLoopCoworkImportPath
           ? await writeAgenticCodingProposalLoopCoworkWorkspace(
             proposalLoopCoworkImportPath,
@@ -2631,24 +2768,18 @@ export function registerAutonomousCodeCommand(program: Command): void {
             options.workflowBuilderProposalCanvasFile,
           )
           : undefined;
-        const workflowProgressFile = options.workflowProgressFile
-          ?? resumeManifest?.artifacts.workflowProgressPath
-          ?? (autonomyPreset === 'overnight' && runArtifactDir
-            ? path.join(runArtifactDir, 'workflow-progress.json')
-            : undefined);
+        const workflowProgressFile = newOutput(options.workflowProgressFile)
+          ?? savedArtifact('workflowProgressPath', 'workflow-progress.json');
         const workflowProgressPath = workflowProgressFile
           ? await writeAgenticCodingWorkflowProgressSnapshot(report, workflowProgressFile)
           : undefined;
-        const workflowEventsFile = options.workflowEventsFile
-          ?? resumeManifest?.artifacts.workflowEventsPath
-          ?? (autonomyPreset === 'overnight' && runArtifactDir
-            ? path.join(runArtifactDir, 'workflow-events.json')
-            : undefined);
+        const workflowEventsFile = newOutput(options.workflowEventsFile)
+          ?? savedArtifact('workflowEventsPath', 'workflow-events.json');
         const workflowEventsPath = workflowEventsFile
           ? await writeAgenticCodingWorkflowEventsSnapshot(report, workflowEventsFile)
           : undefined;
         const overnightExecutionProfile = buildOvernightExecutionProfile(
-          options,
+          executionOptions,
           generatedEditProposalPath,
           manifestExecutionProfile,
         );
@@ -2659,7 +2790,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
           sleepMs: supervisionSummary?.sleepMs ?? DEFAULT_OVERNIGHT_SUPERVISION_SLEEP_MS,
           supervision: supervisionSummary,
         });
-        if (supervisorManifestFile && supervisionSummary && supervisionRecoveryFile) {
+        if (supervisorManifestFile && supervisionSummary && recoveryHandoffPath) {
           const supervisionFleet = buildSupervisionFleetSnapshot(report);
           const recoveryArtifactPaths = {
             editProposalProducerDispatchPath,
@@ -2675,7 +2806,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
             artifactPaths: recoveryArtifactPaths,
             fleet: supervisionFleet,
             overnightReadiness,
-            recoveryPath: supervisionRecoveryFile,
+            recoveryPath: recoveryHandoffPath,
             runId: effectiveRunId,
             sourceManifestPath: supervisorManifestFile,
             supervision: supervisionSummary,
@@ -2699,7 +2830,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
               supervisionFleetTriagePath,
               supervisionFleetTriageResultPath,
             },
-            executionProfile: overnightExecutionProfile,
+            executionProfile: keepSavedRun ? recoveryExecutionProfile : overnightExecutionProfile,
             fleet: supervisionFleet,
             overnightReadiness,
             runId: effectiveRunId,
@@ -2707,15 +2838,22 @@ export function registerAutonomousCodeCommand(program: Command): void {
             supervision: supervisionSummary,
           });
         }
+        // Overnight diagnostics can exist without any resumable state.
+        const checkpointPath = effectiveRunId && (effectiveResume || runOptions.applyEdits)
+          && await loadCheckpoint(effectiveRunId) ? statePath : undefined;
         const overnightManifestPath = await (async (): Promise<string | undefined> => {
           const manifestPath = getOvernightManifestPath(
             options,
             autonomyPreset,
-            checkpointPath,
+            statePath,
             effectiveResumeManifestFile,
           );
           if (!manifestPath) {
             return undefined;
+          }
+
+          if (keepSavedRun && !newManifestFile) {
+            return namedManifest?.filePath ?? resumeManifest?.filePath ?? adjacent?.filePath;
           }
 
           return writeOvernightManifest(manifestPath, {
@@ -2745,7 +2883,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
               workflowPath,
               workflowProgressPath,
             },
-            autonomyBudgets,
+            autonomyBudgets: summarizeAutonomyBudgets(runOptions),
             autonomyPreset,
             checkpointPath,
             executionProfile: overnightExecutionProfile,
@@ -2805,12 +2943,14 @@ export function registerAutonomousCodeCommand(program: Command): void {
           + `maxCostUsd=${autonomyBudgets.maxCostUsd ?? 'default'}, `
           + `verificationTimeoutMs=${autonomyBudgets.verificationTimeoutMs ?? 'default'})`,
         );
-        if (effectiveRunId) {
+        if (checkpointPath) {
           console.log(`Resume run ID: ${effectiveRunId}`);
           console.log(`Checkpoint path: ${checkpointPath}`);
         }
         if (overnightManifestPath) {
-          console.log(`Overnight manifest written: ${overnightManifestPath}`);
+          console.log(keepSavedRun && !newManifestFile
+            ? `Overnight manifest kept unchanged: ${overnightManifestPath}`
+            : `Overnight manifest written: ${overnightManifestPath}`);
         }
         if (supervisionSummary) {
           console.log(
@@ -2820,7 +2960,9 @@ export function registerAutonomousCodeCommand(program: Command): void {
           if (supervisionRecoverySource) {
             console.log(`Supervision recovery source: ${supervisionRecoverySource.filePath}`);
           }
-          console.log(`Supervision events: ${supervisionEventsPath}`);
+          if (supervisionEventsPath) {
+            console.log(`Supervision events: ${supervisionEventsPath}`);
+          }
           if (supervisionFleetTriagePath) {
             console.log(`Supervision Fleet triage: ${supervisionFleetTriagePath}`);
           }

@@ -473,6 +473,10 @@ export class SQLAgent extends SpecializedAgent {
         } finally { insert.free(); }
       }
       db.run('PRAGMA trusted_schema = OFF; PRAGMA query_only = ON');
+      // sql.js prepare() silently ignores the tail. Let SQLite parse delimiters and comments.
+      if (query.includes(';') && Array.from(db.iterateStatements(query)).length !== 1) {
+        throw new Error('Exactly one SQL statement is required');
+      }
       const statement = db.prepare(query);
       try {
         const columns = statement.getColumnNames();

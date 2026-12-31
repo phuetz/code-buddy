@@ -1,10 +1,13 @@
+import { hookCommandRefusal, hookContextNames, spawnHook } from './hook-process.js';
+import { interpretHookOutput, isStrictHook } from './hook-output.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { spawn, SpawnOptions } from 'child_process';
+import type { SpawnOptions } from 'child_process';
 import { EventEmitter } from 'events';
 import { logger } from '../utils/logger.js';
-import { loadHookConfig, canExecuteLoadedHook, inheritHookSource, buildHookEnv } from './project-hook-config.js';
+import { loadHookConfig, canExecuteLoadedHook, inheritHookSource, buildHookEnv, hookShell } from './project-hook-config.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 
 export type HookType =
@@ -41,6 +44,7 @@ export interface HookResult {
   output?: string;
   error?: string;
   exitCode?: number;
+  blocked?: boolean;
   skipped?: boolean;
   timedOut?: boolean;
 }
@@ -134,13 +138,14 @@ export class HookSystem extends EventEmitter {
         continue;
       }
 
-      const result = await this.executeHook(hook, context);
+      const result: HookResult = await this.executeHook(hook, context)
+        .catch(() => ({ success: false, error: 'Failed to execute hook' }));
       results.push(result);
 
       this.emit('hook-executed', { type, hook, result, context });
 
       // Stop execution if hook failed and continueOnError is false
-      if (!result.success && !hook.continueOnError) {
+      if (!result.success && (result.blocked || isStrictHook() || !hook.continueOnError)) {
         this.emit('hook-failed', { type, hook, result, context });
         break;
       }
@@ -153,18 +158,25 @@ export class HookSystem extends EventEmitter {
    * Execute a single hook
    */
   private async executeHook(hook: Hook, context: HookContext): Promise<HookResult> {
+    const hookInput = { file: context.file, files: context.files, command: context.command };
+    const refusal = await hookCommandRefusal(this.workingDirectory, hook.command,
+      { pattern: /(?<!\$)\{(\w+)\}/g, names: hookContextNames, values: context, hookInput });
+    if (refusal) return { success: false, blocked: true, error: refusal };
     return new Promise((resolve) => {
-      // Replace placeholders in command
-      let command = this.interpolateCommand(hook.command, context);
+      const windows = process.platform === 'win32';
+      const shell = windows ? hookShell(hook.command) : undefined;
 
       const timeout = hook.timeout || this.globalTimeout;
       let timedOut = false;
 
       const spawnOptions: SpawnOptions = {
         cwd: this.workingDirectory,
-        shell: true,
+        shell: !windows,
+        ...shell?.options,
+        windowsHide: true,
         env: {
           ...buildHookEnv(),
+          HOOK_INPUT: JSON.stringify(hookInput),
           GROK_HOOK_TYPE: hook.type,
           GROK_FILE: context.file || '',
           GROK_FILES: (context.files || []).join(':'),
@@ -172,14 +184,15 @@ export class HookSystem extends EventEmitter {
         }
       };
 
-      const child = spawn(command, [], spawnOptions);
+      const child = spawnHook(shell?.executable ?? hook.command, shell?.args ?? [], spawnOptions);
 
       let stdout = '';
       let stderr = '';
 
-      const timeoutId = setTimeout(() => {
+      const timeoutId = setTimeout(async () => {
         timedOut = true;
-        child.kill('SIGTERM');
+        await stopTimedOutChild(child);
+        resolve({ success: false, timedOut: true, error: `Hook timed out after ${timeout}ms` });
       }, timeout);
 
       child.stdout?.on('data', (data) => {
@@ -193,14 +206,13 @@ export class HookSystem extends EventEmitter {
       child.on('close', (code) => {
         clearTimeout(timeoutId);
 
-        if (timedOut) {
-          resolve({
-            success: false,
-            error: `Hook timed out after ${timeout}ms`,
-            timedOut: true,
-            exitCode: code || undefined
-          });
-        } else if (code === 0) {
+        if (timedOut) return;
+        if (code === 0) {
+          const decision = interpretHookOutput(stdout);
+          if (!decision.allowed) {
+            resolve({ success: false, blocked: true, error: decision.feedback });
+            return;
+          }
           resolve({
             success: true,
             output: stdout.trim() || undefined,
@@ -211,12 +223,14 @@ export class HookSystem extends EventEmitter {
             success: false,
             output: stdout.trim() || undefined,
             error: stderr.trim() || `Hook exited with code ${code}`,
+            blocked: code === 2,
             exitCode: code || undefined
           });
         }
       });
 
       child.on('error', (error) => {
+        if (timedOut) return;
         clearTimeout(timeoutId);
         resolve({
           success: false,
@@ -224,39 +238,6 @@ export class HookSystem extends EventEmitter {
         });
       });
     });
-  }
-
-  /**
-   * Interpolate placeholders in hook command
-   * SECURITY: All values are escaped to prevent command injection
-   */
-  private interpolateCommand(command: string, context: HookContext): string {
-    let result = command;
-
-    // Replace {file} with the file path (escaped)
-    if (context.file) {
-      result = result.replace(/\{file\}/g, this.escapeShellArg(context.file));
-    }
-
-    // Replace {files} with space-separated file list (each escaped)
-    if (context.files) {
-      const escapedFiles = context.files.map(f => this.escapeShellArg(f)).join(' ');
-      result = result.replace(/\{files\}/g, escapedFiles);
-    }
-
-    // Replace {command} with the command (escaped)
-    if (context.command) {
-      result = result.replace(/\{command\}/g, this.escapeShellArg(context.command));
-    }
-
-    // Replace any other context variables (all escaped)
-    for (const [key, value] of Object.entries(context)) {
-      if (typeof value === 'string' && key !== 'file' && key !== 'files' && key !== 'command') {
-        result = result.replace(new RegExp(`\\{${key}\\}`, 'g'), this.escapeShellArg(value));
-      }
-    }
-
-    return result;
   }
 
   /**
@@ -381,11 +362,11 @@ export class HookSystem extends EventEmitter {
         },
         {
           type: 'on-file-change',
-          command: 'prettier --write {file}',
+          command: 'node .codebuddy/hooks/format.cjs',
           enabled: false,
           timeout: 10000,
           continueOnError: true,
-          description: 'Format file with Prettier on change'
+          description: 'Format the changed file. Write this script first, see docs/hooks.md'
         },
         {
           type: 'on-session-start',
@@ -402,14 +383,6 @@ export class HookSystem extends EventEmitter {
     this.reload();
 
     return configPath;
-  }
-
-  /**
-   * Escape shell special characters for safe interpolation
-   */
-  private escapeShellArg(arg: string): string {
-    // Escape special shell characters
-    return arg.replace(/(["\s'$`\\!])/g, '\\$1');
   }
 
   /**

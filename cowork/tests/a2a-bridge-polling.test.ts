@@ -5,6 +5,11 @@ import * as fs from 'fs/promises';
 
 const tmpDir = path.join(os.tmpdir(), `cowork-a2a-polling-${Date.now()}`);
 
+// Keep the real URL policy and transport wrapper, without depending on external DNS.
+vi.mock('node:dns/promises', () => ({
+  lookup: async () => [{ address: [192, 0, 2, 1].join('.'), family: 4 }],
+}));
+
 vi.mock('electron', () => ({
   app: {
     isReady: () => true,
@@ -70,17 +75,63 @@ describe('A2ABridge — task polling (GAP 1)', () => {
     vi.useRealTimers();
   });
 
-  async function bootstrapBridge(events: ServerEvent[]) {
+  async function bootstrapBridge(events: ServerEvent[], streaming = false) {
     const bridge = new A2ABridge((e) => events.push(e));
     // First seed the registry by mocking a discover+add flow
     const { fn } = makeFetchMock({
-      '/.well-known/agent.json': () => jsonResponse(cardBody),
+      '/.well-known/agent.json': () => jsonResponse({ ...cardBody, capabilities: { streaming } }),
     });
     global.fetch = fn as unknown as typeof fetch;
     const added = await bridge.add(AGENT_URL);
     expect(added.success).toBe(true);
     return { bridge, agentId: added.agent!.id };
   }
+
+  it('refuses redirects through the production model transport', async () => {
+    const { bridge, agentId } = await bootstrapBridge([]);
+    const { fn, calls } = makeFetchMock({
+      '/tasks/send': () => new Response(null, { status: 302 }),
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await expect(bridge.invoke(agentId, 'test')).resolves.toMatchObject({
+      success: false, error: expect.stringMatching(/redirect refused/i),
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.init?.redirect).toBe('manual');
+  });
+
+  it('expires after persistent network errors and stops polling', async () => {
+    vi.useFakeTimers();
+    const events: ServerEvent[] = [];
+    const { bridge, agentId } = await bootstrapBridge(events);
+    const { fn } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'offline', status: { status: 'working' } }),
+      '/tasks/offline': async () => { throw new Error('offline'); },
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    await vi.advanceTimersByTimeAsync(602_000);
+    expect(events.at(-1)).toMatchObject({ payload: { status: 'failed', error: 'Polling timeout (10 min)' } });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a poll resolving after timeout', async () => {
+    vi.useFakeTimers();
+    const { bridge, agentId } = await bootstrapBridge([]);
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const { fn } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'slow', status: { status: 'working' } }),
+      '/tasks/slow': () => pending,
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    await vi.advanceTimersByTimeAsync(602_000);
+    finish(jsonResponse({ status: { status: 'completed' } }));
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await bridge.listTasks())[0]?.status).toBe('failed');
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
 
   it('emits a single update for an immediately-completed task', async () => {
     const events: ServerEvent[] = [];
@@ -178,6 +229,113 @@ describe('A2ABridge — task polling (GAP 1)', () => {
 
     const updates = events.filter((e) => e.type === 'a2a.task.update');
     expect(updates[updates.length - 1].payload.status).toBe('canceled');
+  });
+
+  it.each(['cancel', 'remove'] as const)('ignores a pending SSE read after %s', async (action) => {
+    const events: ServerEvent[] = [];
+    const { bridge, agentId } = await bootstrapBridge(events, true);
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { stream = controller; },
+    }));
+    // Simulate a transport that ignores cancellation and still completes its read.
+    const reader = response.body!.getReader();
+    vi.spyOn(reader, 'cancel').mockResolvedValue(undefined);
+    vi.spyOn(response.body!, 'getReader').mockReturnValue(reader);
+    const { fn } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'late', status: { status: 'submitted' } }),
+      '/tasks/late/stream': () => response,
+      '/tasks/late/cancel': () => jsonResponse({ ok: true }),
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    const send = (status: string) => stream.enqueue(
+      new TextEncoder().encode(`data: ${JSON.stringify({ status: { status } })}\n\n`)
+    );
+    send('working');
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ payload: { status: 'working' } }));
+    const stopped = action === 'cancel' ? await bridge.cancelTask(agentId, 'late') : await bridge.remove(agentId);
+    expect(stopped.success).toBe(true);
+    const count = events.length;
+    send('completed');
+    stream.close();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect((await bridge.listTasks())[0]?.status).toBe(action === 'cancel' ? 'canceled' : 'working');
+    expect(events).toHaveLength(count);
+  });
+
+  it.each(['eof', 'null', 'undefined'] as const)('polls after a nonterminal stream ends with %s', async reason => {
+    vi.useFakeTimers();
+    const { bridge, agentId } = await bootstrapBridge([], true);
+    const { fn } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'lost', status: { status: 'working' } }),
+      '/tasks/lost/stream': () => {
+        if (reason !== 'eof') return Promise.reject(reason === 'null' ? null : undefined);
+        return new Response('data: {"status":{"status":"working"}}\n\n');
+      },
+      '/tasks/lost': () => jsonResponse({ status: { status: 'completed' } }),
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    await vi.advanceTimersByTimeAsync(4100);
+    expect((await bridge.listTasks())[0]?.status).toBe('completed');
+    expect(fn).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops monitoring before a slow, unsuccessful cancellation returns', async () => {
+    vi.useFakeTimers();
+    const { bridge, agentId } = await bootstrapBridge([], true);
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) { stream = controller; }, cancel,
+    }));
+    const { fn, calls } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'slow', status: { status: 'working' } }),
+      '/tasks/slow/stream': () => response,
+      '/tasks/slow/cancel': () => pending,
+      '/tasks/slow': () => jsonResponse({ status: { status: 'completed' } }),
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    await vi.advanceTimersByTimeAsync(1);
+    const request = bridge.cancelTask(agentId, 'slow');
+    await vi.advanceTimersByTimeAsync(1);
+    stream.error(new Error('stream disconnected'));
+    await vi.advanceTimersByTimeAsync(2100);
+    finish(jsonResponse({}, 503));
+    expect((await request).success).toBe(false);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect.soft(calls.filter(call => call.url.endsWith('/tasks/slow'))).toHaveLength(0);
+    expect.soft(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+    expect((await bridge.listTasks())[0]?.status).not.toBe('canceled');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('releases the reader on a terminal event without polling', async () => {
+    vi.useFakeTimers();
+    const { bridge, agentId } = await bootstrapBridge([], true);
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"status":{"status":"completed"}}\n\n'));
+      }, cancel,
+    }));
+    const { fn } = makeFetchMock({
+      '/tasks/send': () => jsonResponse({ id: 'end', status: { status: 'working' } }),
+      '/tasks/end/stream': () => response,
+    });
+    global.fetch = fn as unknown as typeof fetch;
+    await bridge.invoke(agentId, 'test');
+    await vi.advanceTimersByTimeAsync(4100);
+    expect((await bridge.listTasks())[0]?.status).toBe('completed');
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(response.body?.locked).toBe(false);
+    expect(fn).toHaveBeenCalledTimes(2);
   });
 
   it('falls back to polling when SSE stream returns non-OK', async () => {

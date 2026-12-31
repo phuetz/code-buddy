@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -177,6 +177,48 @@ describe('extension_forge', () => {
     );
     expect(fs.readFileSync(skillPath, 'utf-8')).toContain('Run targeted tests');
     expect(getSkillRegistry().get('authored-release-check')?.sourcePath).toBe(skillPath);
+  });
+
+  it.each(['accepted', 'refused', 'shutdown'])('checks the final workspace skill after a concurrent reload (%s)', async outcome => {
+    const cwd = tempDir();
+    const workspacePath = path.join(cwd, '.codebuddy', 'skills');
+    const managedPath = path.join(cwd, 'managed');
+    const registry = getSkillRegistry({ workspacePath, managedPath, bundledPath: '', watchEnabled: false });
+    const name = 'authored-release-check';
+    const file = path.join(workspacePath, name, 'SKILL.md');
+    const first = Promise.withResolvers<string>();
+    const second = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementationOnce(() => first.promise);
+    try {
+      const completed = vi.fn();
+      const creation = createExtensionForgeTool().execute({
+        kind: 'skill', name: 'release-check', description: 'Release checklist', body: 'Run focused tests.',
+      }, { cwd }).then(result => { completed(); return result; });
+      const original = fs.readFileSync(file, 'utf8');
+      if (outcome === 'refused') {
+        fs.mkdirSync(managedPath);
+        fs.writeFileSync(path.join(managedPath, 'other.skill.md'), original);
+        fs.writeFileSync(file, original + '\neval("test")\n');
+      }
+      read.mockImplementationOnce(() => { started.resolve(); return second.promise; });
+      const reload = registry.reloadAll();
+      await started.promise;
+      first.resolve(original);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect.soft(completed).not.toHaveBeenCalled();
+      if (outcome === 'shutdown') registry.shutdown();
+      second.resolve(original);
+      if (outcome === 'shutdown') await expect(reload).rejects.toMatchObject({ name: 'AbortError' });
+      else await reload;
+      const result = await creation;
+      expect(result.success).toBe(outcome === 'accepted');
+      if (outcome === 'accepted') expect(registry.get(name)?.sourcePath).toBe(file);
+      if (outcome === 'refused') expect(registry.get(name)?.tier).toBe('managed');
+      if (outcome === 'shutdown') expect(registry.list()).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
   });
 
   it('rejects a skill that tries to override instructions and exfiltrate secrets', async () => {

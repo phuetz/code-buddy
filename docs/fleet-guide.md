@@ -1615,7 +1615,7 @@ and saves the request+response artifact.
 - [`CHANGELOG.md`](../CHANGELOG.md) — release notes per phase
 - [Tool harness](tool-harness.md) — agent execution and tool architecture
 - [`docs/security.md`](security.md) — permission modes, scopes,
-  Guardian Agent
+  confirmation gate
 - [`docs/configuration.md`](configuration.md) — full env var reference
 - [`docs/fleet-rooms.md`](fleet-rooms.md) — persistent signed messages between members (opt-in)
 - `src/fleet/peer-chat-bridge.ts` — bridge implementation

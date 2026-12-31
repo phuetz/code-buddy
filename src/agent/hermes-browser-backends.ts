@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { checkAutomaticNetwork } from '../providers/model-egress.js';
 /**
  * Browser backend readiness for the native Hermes-inspired profile.
@@ -656,6 +657,7 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
   try {
     checkAutomaticNetwork('Browserbase', env);
     const { Stagehand } = await importOptionalPeer(STAGEHAND_PEER, () => import('@browserbasehq/stagehand'));
+    assertHostLaunch();
     stagehand = new Stagehand({
       env: 'BROWSERBASE',
       apiKey,
@@ -674,6 +676,7 @@ async function runBrowserbaseSmoke(now: () => Date, env: NodeJS.ProcessEnv): Pro
       page?: unknown;
     };
 
+    assertHostLaunch();
     await stagehand.init();
     const page = resolveStagehandActivePage(stagehand as {
       page?: unknown;
@@ -905,6 +908,7 @@ async function runLocalPlaywrightSmoke(
 
   try {
     const playwright = await import('playwright');
+    assertHostLaunch();
     browser = await playwright.chromium.launch({ headless: true });
     context = await browser.newContext();
     const artifactDir = await createBrowserSmokeArtifactDir(options.artifactsDir);

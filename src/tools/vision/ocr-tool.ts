@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../../security/imported-skill-host.js';
 /**
  * Optical Character Recognition (OCR) Tool
  *
@@ -32,6 +33,7 @@ export class OcrTool {
     try {
       this.isInitializing = true;
       logger.debug(`Initializing OCR worker for language: ${language}`);
+      assertHostLaunch();
       const creating = createWorker(language);
       let creationTimedOut = false;
       void creating.then(async (created) => {

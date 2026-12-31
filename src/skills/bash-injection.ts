@@ -1,3 +1,4 @@
+import { importedHostRefusal } from '../security/imported-skill-host.js';
 /**
  * Skill Bash Injection (CC11)
  *
@@ -66,6 +67,7 @@ function warnOnce(sourcePath: string | undefined, reason: string): void {
  */
 export function resolveBashInjections(content: string, cwd?: string, sourcePath?: string): string {
   if (!hasBashInjections(content)) return content;
+  if (importedHostRefusal()) return content.replace(BASH_INJECTION_REGEX, '<!-- bash blocked -->');
   if (!isTrustedSource(sourcePath)) {
     warnOnce(sourcePath, 'source is not approved. Add its folder to "folders" in ~/.codebuddy/trusted-folders.json, then restart Code Buddy.');
     return content.replace(BASH_INJECTION_REGEX, '<!-- bash blocked -->');
@@ -99,6 +101,7 @@ export function resolveBashInjections(content: string, cwd?: string, sourcePath?
         warnOnce(sourcePath, confined.error);
         return '<!-- bash blocked -->';
       }
+      if (importedHostRefusal()) return '<!-- bash blocked -->';
       const output = execFileSync(confined.file, confined.args, {
         timeout: BASH_INJECTION_TIMEOUT,
         cwd: workingDir,

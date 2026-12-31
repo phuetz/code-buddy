@@ -2,6 +2,7 @@
  * Tests for AgentState module
  */
 
+import * as managedSettings from '../../src/config/managed-settings.js';
 import { AgentState, DEFAULT_AGENT_CONFIG, YOLO_CONFIG } from "../../src/agent/agent-state";
 
 // Mock all dependencies
@@ -76,6 +77,31 @@ describe("AgentState", () => {
   });
 
   describe("Configuration", () => {
+    it('rejects managed activation including its limits, but accepts separate limits', () => {
+      const policy = jest.spyOn(managedSettings, 'isPermissionBypassDisabled').mockReturnValue(true);
+      try {
+        process.env.YOLO_MODE = 'true';
+        const managed = new AgentState({ yoloMode: true });
+        expect(managed.isYoloModeEnabled()).toBe(false);
+        managed.dispose();
+        const updated = jest.fn();
+        const changed = jest.fn();
+        state.on('config:updated', updated);
+        state.on('yolo:changed', changed);
+        state.updateConfig({ yoloMode: true, sessionCostLimit: 5 });
+        expect(state.getConfig()).toEqual(DEFAULT_AGENT_CONFIG);
+        expect(updated).not.toHaveBeenCalled();
+        state.setYoloMode(true);
+        expect(changed).not.toHaveBeenCalled();
+        expect(state.isYoloModeEnabled()).toBe(false);
+        state.updateConfig({ sessionCostLimit: 5 });
+        expect(updated).toHaveBeenCalledOnce();
+        expect(state.getSessionCostLimit()).toBe(5);
+      } finally {
+        policy.mockRestore();
+      }
+    });
+
     it("should use default configuration", () => {
       const config = state.getConfig();
       expect(config.maxToolRounds).toBe(DEFAULT_AGENT_CONFIG.maxToolRounds);

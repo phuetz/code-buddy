@@ -291,6 +291,7 @@ export class CodeContextBuilder {
     const dependencies: ContextualDependency[] = [];
 
     for (const imp of imports) {
+      if (imp.source === '…') continue; // A hidden module name is not a dependency.
       const type = this.categorizeDependency(imp.source);
       const symbols = imp.specifiers?.map((s) => s.name || s.alias || '') || [];
 

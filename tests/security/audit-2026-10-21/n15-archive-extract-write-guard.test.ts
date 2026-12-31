@@ -8,16 +8,14 @@
  * `create_file`), et un membre sous un lien de dossier existant sortait du
  * workspace. Banc : l'outil d'archive réel, adm-zip réel.
  */
+import { directoryLink } from '../../setup/platform-fixtures.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import AdmZip from 'adm-zip';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ArchiveTool } from '../../../src/tools/archive-tool.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../../src/workspace/workspace-isolation.js';
-import { makeTmpDir, removeTestDir, repoScratchRoot } from '../../helpers/tmp.js';
-
-const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+import { makeTmpDir, removeTestDir } from '../../helpers/tmp.js';
 
 describe('audit n° 15 — extraction zip sous la porte d’écriture', () => {
   let base: string;
@@ -27,7 +25,7 @@ describe('audit n° 15 — extraction zip sous la porte d’écriture', () => {
 
   beforeEach(() => {
     previousCwd = process.cwd();
-    base = makeTmpDir('cb-audit-n15-', repoScratchRoot(REPO_ROOT));
+    base = makeTmpDir('cb-audit-n15-');
     ws = path.join(base, 'ws');
     outside = path.join(base, 'dehors');
     fs.mkdirSync(path.join(ws, '.git'), { recursive: true });
@@ -59,11 +57,10 @@ describe('audit n° 15 — extraction zip sous la porte d’écriture', () => {
     expect(result.success).toBe(false);
   });
 
-  it.skipIf(process.platform === 'win32')('ne suit pas un lien de dossier qui sort du workspace', async () => {
-    // Windows : créer un lien symbolique exige un privilège que la CI n'a pas.
-    fs.mkdirSync(path.join(ws, 'ex'));
+  it('ne suit pas un lien de dossier qui sort du workspace', async () => {
+      fs.mkdirSync(path.join(ws, 'ex'));
     fs.mkdirSync(path.join(outside, 'dir2'));
-    fs.symlinkSync('../../dehors/dir2', path.join(ws, 'ex', 'sub'));
+    fs.symlinkSync(path.join(outside, 'dir2'), path.join(ws, 'ex', 'sub'), directoryLink);
     const zip = new AdmZip();
     zip.addFile('sub/fuite.txt', Buffer.from('factice\n'));
     zip.writeZip(path.join(ws, 'pkg.zip'));

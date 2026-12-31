@@ -7,6 +7,8 @@
  * rolled back (atomic).
  */
 
+import { editPreview, previewPrefix } from './tool-preview.js';
+import { buildToolApprovalKey } from '../security/tool-policy/approval-scope.js';
 import * as path from 'path';
 import { ToolResult } from '../types/index.js';
 import { ConfirmationService } from '../utils/confirmation-service.js';
@@ -118,7 +120,7 @@ export class MultiEditTool {
         return {
           success: false,
           error: `Edit #${i + 1} failed: old_string not found in file.\n` +
-            `  old_string: "${old_string.length > 80 ? old_string.slice(0, 80) + '...' : old_string}"\n` +
+            `  old_string: "${previewPrefix(editPreview(old_string, content, originalContent).request, 80)}"\n` +
             `  file: ${filePath}\n` +
             `No changes were applied (atomic rollback).`,
         };
@@ -129,7 +131,7 @@ export class MultiEditTool {
         return {
           success: false,
           error: `Edit #${i + 1} failed: ${occurrences} occurrences de old_string : ajoute du contexte pour la rendre unique.\n` +
-            `  old_string: "${old_string.length > 80 ? old_string.slice(0, 80) + '...' : old_string}"\n` +
+            `  old_string: "${previewPrefix(editPreview(old_string, content, originalContent).request, 80)}"\n` +
             `  file: ${filePath}\n` +
             `No changes were applied (atomic rollback).`,
         };
@@ -171,6 +173,7 @@ export class MultiEditTool {
           operation: `Multi-edit (${edits.length} edits)`,
           filename: filePath,
           showVSCodeOpen: false,
+          approvalKey: buildToolApprovalKey('file', { path: resolvedPath, before: originalContent, after: content }, process.cwd()),
           content: previewDiff.diff,
         },
         'file'
@@ -206,7 +209,7 @@ export class MultiEditTool {
       // ── Create checkpoint before writing ────────────────────────
       let preCheckpointId: string | undefined;
       try {
-        preCheckpointId = this.checkpointManager.checkpointBeforeEdit(filePath)?.id;
+        preCheckpointId = this.checkpointManager.checkpointBeforeEdit(resolvedPath)?.id;
       } catch (err) {
         logger.warn('Failed to create checkpoint for multi-edit', {
           file: filePath,

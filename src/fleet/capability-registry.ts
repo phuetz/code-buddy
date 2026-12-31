@@ -1,3 +1,4 @@
+import { assertHostLaunch } from '../security/imported-skill-host.js';
 import { guardedModelFetch, isLocalOnly } from '../providers/address-key.js';
 import { UNKNOWN_MODEL_LIMITS } from '../config/model-limits.js';
 import fleetModels from '../config/data/fleet-models.json' with { type: 'json' };
@@ -399,6 +400,7 @@ async function probeAgyModelsWithPty(binaryPath: string): Promise<string[]> {
       const env = Object.fromEntries(
         Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
       );
+      assertHostLaunch();
       const child = pty.spawn(binaryPath, ['models'], {
         name: 'xterm-color',
         cols: 120,

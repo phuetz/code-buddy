@@ -1,3 +1,5 @@
+import { assertHostLaunch } from '../../../../src/security/imported-skill-host.js';
+import { withGitSafety } from '../../../../src/utils/git-safety.js';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
 import { errorMessage, fail, ok, safeResolve, type Studio2Result } from './archive-utils.js';
@@ -10,7 +12,12 @@ export interface GitCommitResult { hash: string; message: string; }
 export interface GitLogEntry { hash: string; subject: string; author: string; date: string; }
 
 async function git(projectRoot: string, args: string[]): Promise<string> {
-  const { stdout } = await gitFileAsync('git', args, { cwd: projectRoot });
+  // Filter discovery can itself start Git. Check both launches.
+  assertHostLaunch();
+  const safe = withGitSafety(args, projectRoot);
+  assertHostLaunch();
+  // log() distinguishes an unborn branch from other failures by Git's diagnostic.
+  const { stdout } = await gitFileAsync('git', safe, { cwd: projectRoot, env: { ...process.env, LC_ALL: 'C' } });
   return String(stdout).trim();
 }
 function parsePorcelain(output: string): GitChange[] {
@@ -28,6 +35,18 @@ export class GitService {
     try { const root = safeResolve(projectRoot); if (!root) return fail('Invalid project root'); const trimmed = message.trim(); if (!trimmed) return fail('Commit message is required'); await git(root, ['add', '--all']); await git(root, ['commit', '-m', trimmed]); const hash = await git(root, ['rev-parse', '--short', 'HEAD']); return ok({ hash, message: trimmed }); } catch (error) { return fail(errorMessage(error)); }
   }
   async log(projectRoot: string, limit = 20): Promise<Studio2Result<GitLogEntry[]>> {
-    try { const root = safeResolve(projectRoot); if (!root) return fail('Invalid project root'); const safeLimit = Math.max(1, Math.min(100, Math.floor(limit))); const output = await git(root, ['log', '--pretty=format:%h|%s|%an|%ad', '--date=short', '-n', String(safeLimit)]).catch(() => ''); return ok(output.split('\n').filter(Boolean).map((line) => { const [hash = '', subject = '', author = '', date = ''] = line.split('|'); return { hash, subject, author, date }; })); } catch (error) { return fail(errorMessage(error)); }
+    try {
+      const root = safeResolve(projectRoot);
+      if (!root) return fail('Invalid project root');
+      const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+      const output = await git(root, ['log', '--pretty=format:%h|%s|%an|%ad', '--date=short', '-n', String(safeLimit)]);
+      return ok(output.split('\n').filter(Boolean).map(line => {
+        const [hash = '', subject = '', author = '', date = ''] = line.split('|');
+        return { hash, subject, author, date };
+      }));
+    } catch (error) {
+      if (/does not have any commits yet/i.test(errorMessage(error))) return ok([]);
+      return fail(errorMessage(error));
+    }
   }
 }

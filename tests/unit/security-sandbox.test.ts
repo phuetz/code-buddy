@@ -292,8 +292,9 @@ describe('Security Sandbox Module', () => {
       });
 
       it('should allow cat on regular files', () => {
-        const result = manager.validateCommand('cat package.json');
-        expect(result.valid).toBe(true);
+        expect(manager.validateCommand('cat package.json')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
       });
 
       it('should allow npm commands', () => {
@@ -309,9 +310,15 @@ describe('Security Sandbox Module', () => {
       });
 
       it('should allow safe pipe operations', () => {
-        expect(manager.validateCommand('cat file.txt | grep pattern').valid).toBe(true);
-        expect(manager.validateCommand('ls | head -10').valid).toBe(true);
-        expect(manager.validateCommand('find . -name "*.ts" | wc -l').valid).toBe(true);
+        expect(manager.validateCommand('cat file.txt | grep pattern')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
+        expect(manager.validateCommand('ls | head -10')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
+        expect(manager.validateCommand('find . -name "*.ts" | wc -l')).toMatchObject(
+          process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+        );
       });
     });
 

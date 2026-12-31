@@ -25,7 +25,7 @@ import { hasToolCalls } from '../../codebuddy/message-guards.js';
 import { groupStart, lastTurnStart } from '../../context/turn-boundary.js';
 import { isPairableCall, repairToolCallPairs } from '../../context/transcript-repair.js';
 import { sanitizeModelOutput, stripInvisibleChars } from '../../utils/output-sanitizer.js';
-import { getLessonsTracker } from '../lessons-tracker.js';
+import { getLessonsTracker, type LessonsContextOptions } from '../lessons-tracker.js';
 import { getTodoTracker } from '../todo-tracker.js';
 import { getUserModel } from '../../memory/user-model.js';
 import { isFeatureEnabled } from '../../config/feature-flags.js';
@@ -271,6 +271,8 @@ export function compactTurnMessagesInPlace(
 }
 
 export interface InitialContextDeps {
+  onPresented?: LessonsContextOptions['onPresented'];
+  includeLesson?: LessonsContextOptions['includeLesson'];
   message: string;
   /** Exact current utterance when `message` also contains transport history. */
   introspectionText?: string;
@@ -311,6 +313,11 @@ export async function injectInitialContext(
   // time-to-first-token the sum of all provider latencies. Promise.all preserves
   // this array order, keeping the model-facing context deterministic.
   const blocks = await Promise.all([
+    buildOptionalContextBlock(!deps.isolatedSharedHost, async () => {
+      const { optionalFeatureHint } = await import('../self-improvement/feature-status.js');
+      const content = optionalFeatureHint(deps.introspectionText ?? deps.message);
+      return content ? { role: 'system', content } : null;
+    }),
     buildOptionalContextBlock(allowMutableSharedContext && deps.includeSessionHandoff !== false && isFeatureEnabled('SESSION_END_FLUSH'), async () => {
       try {
         const file = await open(path.join(deps.cwd, '.codebuddy', 'HANDOFF.md'), 'r');
@@ -378,7 +385,10 @@ export async function injectInitialContext(
     buildOptionalContextBlock(allowMutableSharedContext && deps.ctxLevel.lessons, () => {
       // Budgeted + ranked against the current message (BM25) — the block used
       // to inject EVERY lesson unconditionally on every turn.
-      const lessonsBlock = getLessonsTracker(deps.cwd).buildContextBlock({ query: deps.message });
+      const lessonsBlock = getLessonsTracker(deps.cwd).buildContextBlock({
+        ...(deps.includeLesson && { includeLesson: deps.includeLesson }),
+        query: deps.message, ...(deps.onPresented && { onPresented: deps.onPresented }),
+      });
       return lessonsBlock ? {
         role: 'system',
         content: `<context type="lessons">\n${lessonsBlock}\n</context>`,
@@ -483,7 +493,23 @@ export async function injectInitialContext(
   }
 }
 
+/** Redact before truncating or retaining a problem, even when output filtering is off. */
+export async function lessonErrorQuery(tool: string, error: string): Promise<string | undefined> {
+  try {
+    const { filterSecretBoundary } = await import('../../security/secret-boundary.js');
+    const { redactSecrets } = await import('../../fleet/privacy-lint.js');
+    const { redactSecrets: redactAssignments } = await import('../../security/data-redaction.js');
+    const clean = redactSecrets(redactAssignments(filterSecretBoundary(tool + ' ' + error).value));
+    return clean.replace(/\s+/g, ' ').trim().slice(0, 240);
+  } catch {
+    return undefined;
+  }
+}
+
 export interface NextRoundContextDeps {
+  onPresented?: LessonsContextOptions['onPresented'];
+  includeLesson?: LessonsContextOptions['includeLesson'];
+  lessonQuery?: string;
   message: string;
   /** Exact utterance when the transport embeds prior conversation text. */
   introspectionText?: string;
@@ -561,7 +587,10 @@ export async function injectNextRoundContext(
   // already content-bounded (autoDecay + buildContextBlock 5s cache).
   // Activated alongside the lessons system-prompt directive shipped in
   // the same commit.
-  const lessonsBlock = getLessonsTracker(deps.cwd).buildContextBlock({ query: deps.message });
+  const lessonsBlock = getLessonsTracker(deps.cwd).buildContextBlock({
+    ...(deps.includeLesson && { includeLesson: deps.includeLesson }),
+    query: deps.lessonQuery ?? deps.message, ...(deps.onPresented && { onPresented: deps.onPresented }),
+  });
   if (lessonsBlock) {
     preparedMessages.push({
       role: 'system',

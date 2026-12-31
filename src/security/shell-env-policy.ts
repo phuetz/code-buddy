@@ -74,6 +74,7 @@ const DEFAULT_EXCLUDE_PATTERNS = [
   // Substitution de module / de bibliothèque à l'interpréteur ou au chargeur
   'PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP',
   'LD_PRELOAD', 'LD_LIBRARY_PATH', 'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH',
+  'ENV', 'BASH_ENV', 'BASH_FUNC_*',
   'PERL5LIB', 'PERL5OPT', 'RUBYLIB', 'RUBYOPT', 'GEM_PATH', 'GEM_HOME',
   // Cloud providers
   'AWS_*', 'OPENAI_*', 'ANTHROPIC_*', 'GOOGLE_*API*',

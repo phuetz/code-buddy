@@ -11,6 +11,7 @@
  * @module memory/ckg-engine-policy
  */
 
+import { homedir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonAtomicSync } from '../utils/atomic-write.js';
@@ -72,7 +73,7 @@ export function buddyMemoryEmbedModelPath(env: NodeJS.ProcessEnv = process.env):
   const explicit = env.BUDDY_MEMORY_EMBED_MODEL?.trim();
   if (explicit) return explicit;
   const home = env.CODEBUDDY_HOME?.trim()
-    || (env.HOME ? join(env.HOME, '.codebuddy') : '.codebuddy');
+    || join(env.HOME || env.USERPROFILE || homedir(), '.codebuddy');
   return join(home, 'models', 'buddy-memory', 'model.onnx');
 }
 

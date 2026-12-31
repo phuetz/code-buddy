@@ -45,7 +45,7 @@ describe('COMPACT1 — user pre_compact hook contract', () => {
   // payload: spawnSync then reports EPIPE next to status 0 and full stdout.
   // A payload larger than the pipe buffer (64 KiB on Linux) makes the race
   // deterministic. Only a clean exit may excuse EPIPE.
-  describe.skipIf(process.platform === 'win32')('hooks that do not read stdin', () => {
+  describe('hooks that do not read stdin', () => {
     const largePayload = {
       reason: 'manual', tokensBefore: 1, messagesBefore: 1, padding: 'x'.repeat(1 << 20),
     } as unknown as Parameters<UserHooksManager['runPreCompact']>[0];
@@ -71,15 +71,17 @@ describe('COMPACT1 — user pre_compact hook contract', () => {
     }
 
     it('keeps the output of a hook that exits 0 without reading stdin', () => {
-      expect(run('printf kept')).toBe('kept');
+      expect(run(process.platform === 'win32' ? 'echo kept' : 'printf kept')).toBe('kept');
     });
 
     it('still rejects a hook that exits non-zero without reading stdin', () => {
-      expect(run('printf partial; exit 1')).toBeUndefined();
+      expect(run(process.platform === 'win32' ? 'echo partial & exit /b 1' : 'printf partial; exit 1')).toBeUndefined();
     });
 
     it('still rejects a hook stopped by its timeout without reading stdin', () => {
-      expect(run('exec 0<&-; sleep 5; printf late', 200)).toBeUndefined();
+      expect(run(process.platform === 'win32'
+        ? 'node -e "setTimeout(() => console.log(1), 3000)"'
+        : 'exec 0<&-; sleep 5; printf late', 200)).toBeUndefined();
     });
   });
 });

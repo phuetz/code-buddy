@@ -686,16 +686,59 @@ describe('SecurityAuditor - tools', () => {
 // Auto-fix
 // ==========================================================================
 
+// Keep lstat configurable for the system ownership fixture below.
+vi.mock('fs/promises', async importOriginal => ({ ...await importOriginal<typeof fs>() }));
+
 // chmod/file permissions are Unix-only concepts
 (process.platform === 'win32' ? describe.skip : describe)('SecurityAuditor - fix', () => {
   let tmpDir: string;
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'audit-fix-'));
+    tmpDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'audit-fix-')));
   });
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+
+  it('fixes below a system link only when its whole prefix is protected', async () => {
+    const home = path.join(tmpDir, 'home');
+    const alias = path.join(tmpDir, 'alias');
+    const credentials = path.join(home, 'credentials');
+    await fs.mkdir(credentials, { recursive: true });
+    await fs.chmod(credentials, 0o755);
+    await fs.symlink(home, alias);
+    const auditor = createMinimalAuditor({ credentialsPath: path.join(alias, 'credentials') });
+    const result = await auditor.audit();
+    result.findings = result.findings.filter(f => f.details?.path === path.join(alias, 'credentials'));
+    expect(result.findings).toHaveLength(1);
+
+    // Keep real links, descriptors and chmod. Only ownership and prefix modes are simulated.
+    const lstat = fs.lstat;
+    let writable = '';
+    let userOwned = '';
+    const spy = vi.spyOn(fs, 'lstat').mockImplementation(async (file, options) => {
+      const stat = await lstat(file, options);
+      if (typeof file === 'string' && !options?.bigint) {
+        Object.assign(stat, { uid: file === userOwned ? 1000 : 0, mode: (Number(stat.mode) & ~0o777) | (file === writable ? 0o775 : 0o755) });
+      }
+      return stat;
+    });
+    try {
+      for (writable of [tmpDir, path.dirname(tmpDir), home]) {
+        expect((await auditor.fix(result)).fixed).toBe(0);
+      }
+      writable = '';
+      for (userOwned of [tmpDir, alias, home]) {
+        expect((await auditor.fix(result)).fixed).toBe(0);
+      }
+      expect((await fs.stat(credentials)).mode & 0o777).toBe(0o755);
+      userOwned = '';
+      expect(await auditor.fix(result)).toEqual({ fixed: 1, errors: [] });
+      expect((await fs.stat(credentials)).mode & 0o777).toBe(0o700);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('should fix file permission findings', async () => {

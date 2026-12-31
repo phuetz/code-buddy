@@ -9,6 +9,7 @@ import { sessionModelWarning, sessionProvider } from "../config/session-model.js
 import { setSwitchModelProvider, type SwitchModelProvider } from "./handlers/switch-handler.js";
 
 export interface ClientCommandContext {
+  exitApp?: () => void;
   agent: CodeBuddyAgent;
   chatHistory: ChatEntry[];
   setChatHistory: React.Dispatch<React.SetStateAction<ChatEntry[]>>;
@@ -24,6 +25,11 @@ export interface ClientCommandContext {
   setSelectedModelIndex: (index: number) => void;
   availableModels: { model: string }[];
   processUserMessage: (input: string) => Promise<void>;
+}
+
+function exitClient(context: ClientCommandContext): void {
+  if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true' && context.exitApp) context.exitApp();
+  else process.exit(0);
 }
 
 export class ClientCommandDispatcher {
@@ -48,7 +54,7 @@ export class ClientCommandDispatcher {
         }
         if (/^\/(?:exit|quit)$/.test(trimmedInput)) {
           await this.delegateToEnhanced('__GRILL__', input, context, ['cancel']);
-          process.exit(0);
+          exitClient(context);
           return true;
         }
         return await this.delegateToEnhanced('__GRILL__', input, context, ['answer', trimmedInput]);
@@ -61,12 +67,6 @@ export class ClientCommandDispatcher {
       // 2. Handle Shell Bypass
       if (trimmedInput.startsWith("!")) {
         await this.handleShellBypass(trimmedInput.slice(1).trim(), context);
-        return true;
-      }
-
-      // 3. Handle Direct Bash Commands (Legacy/Quick Access)
-      if (this.isDirectBashCommand(trimmedInput)) {
-        await this.handleDirectBashCommand(trimmedInput, context);
         return true;
       }
     } catch (error) {
@@ -172,7 +172,8 @@ export class ClientCommandDispatcher {
       }
 
       if (input === "/exit" || input === "/quit") {
-          process.exit(0);
+        exitClient(context);
+        return true;
       }
 
       this.finishCommandWithMessage(context, result.error || "Unknown command");
@@ -434,54 +435,5 @@ export class ClientCommandDispatcher {
     }
 
     context.clearInput();
-  }
-
-  private static isDirectBashCommand(input: string): boolean {
-    const directBashCommands = [
-      "ls", "pwd", "cd", "cat", "mkdir", "touch", 
-      "echo", "grep", "find", "cp", "mv", "rm"
-    ];
-    const firstWord = input.trim().split(" ")[0];
-    return directBashCommands.includes(firstWord ?? "");
-  }
-
-  private static async handleDirectBashCommand(command: string, context: ClientCommandContext) {
-      const userEntry: ChatEntry = {
-        type: "user",
-        content: command,
-        timestamp: new Date(),
-      };
-      context.setChatHistory((prev) => [...prev, userEntry]);
-
-      try {
-        const result = await context.agent.executeBashCommand(command);
-
-        const commandEntry: ChatEntry = {
-          type: "tool_result",
-          content: result.success
-            ? result.output || "Command completed"
-            : result.error || "Command failed",
-          timestamp: new Date(),
-          toolCall: {
-            id: `bash_${Date.now()}`,
-            type: "function",
-            function: {
-              name: "bash",
-              arguments: JSON.stringify({ command }),
-            },
-          },
-          toolResult: result,
-        };
-        context.setChatHistory((prev) => [...prev, commandEntry]);
-      } catch (error) {
-        const errorEntry: ChatEntry = {
-          type: "assistant",
-          content: `Error executing command: ${getErrorMessage(error)}`,
-          timestamp: new Date(),
-        };
-        context.setChatHistory((prev) => [...prev, errorEntry]);
-      }
-
-      context.clearInput();
   }
 }

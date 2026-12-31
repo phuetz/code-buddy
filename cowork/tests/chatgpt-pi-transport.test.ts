@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AppConfig } from '../src/main/config/config-store';
 import { dryRunPromptHook } from '../src/main/claude/claude-sdk-one-shot';
+import { API_PROVIDER_PRESETS } from '../src/shared/api-model-presets';
 import {
   applyPiModelRuntimeOverrides,
   buildPiModelLookupCandidates,
@@ -21,6 +22,8 @@ describe('ChatGPT pi transport (real pi-ai, local Codex server)', () => {
   let server: Server;
   let config: AppConfig;
   let failure: boolean;
+  const preset = API_PROVIDER_PRESETS.chatgpt as { baseUrl: string };
+  const officialAddress = preset.baseUrl;
   let requests: Array<{ path: string; account?: string; body: Record<string, unknown> }>;
 
   beforeEach(async () => {
@@ -59,9 +62,12 @@ describe('ChatGPT pi transport (real pi-ai, local Codex server)', () => {
       provider: 'chatgpt', customProtocol: 'anthropic', model: 'gpt-5.5',
       apiKey: `e30.${claims}.qa`, baseUrl: `http://127.0.0.1:${address.port}/backend-api/codex`,
     } as AppConfig;
+    // Subscription tokens only ever go to the official address: the local server plays that address here.
+    preset.baseUrl = config.baseUrl!;
   });
 
   afterEach(async () => {
+    preset.baseUrl = officialAddress;
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
@@ -90,6 +96,12 @@ describe('ChatGPT pi transport (real pi-ai, local Codex server)', () => {
       body: { model: 'gpt-5.5', stream: true, store: false, input: expect.any(Array) },
     });
     expect(requests[0]!.body).not.toHaveProperty('messages');
+  });
+
+  it('never sends the subscription token to an address other than the official one', async () => {
+    preset.baseUrl = officialAddress;
+    await expect(dryRunPromptHook('Bonjour', config)).rejects.toThrow('Unexpected subscription endpoint');
+    expect(requests).toHaveLength(0);
   });
 
   it('rejects a pi-ai error result instead of returning empty successful text', async () => {

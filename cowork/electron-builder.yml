@@ -151,6 +151,8 @@ mac:
     # macOS reads tray-iconTemplate.png (single PNG, treated as a template).
     - from: resources/tray-iconTemplate.png
       to: tray-iconTemplate.png
+    - from: resources/tray-iconTemplate@2x.png
+      to: tray-iconTemplate@2x.png
     - from: ../LICENSE
       to: LICENSE
     - from: ../NOTICE

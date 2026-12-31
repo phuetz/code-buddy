@@ -3,6 +3,7 @@
  * server, --resume). Its own files are allowed whatever the form of the path;
  * everything around it stays refused.
  */
+import { directoryLink } from '../setup/platform-fixtures.js';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +18,8 @@ import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { makeTmpDir, removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
 
+const originalCwd = process.cwd();
+let hostRoot: string;
 let base: string;
 let session: string;
 let host: string;
@@ -28,7 +31,10 @@ beforeEach(() => {
   base = makeTmpDir('frontiere-');
   session = path.join(base, 'projet');
   fs.mkdirSync(session);
-  host = makeTmpDir('frontiere-hote-', repoScratchRoot(process.cwd()));
+  // The host must sit outside the system's read-only temp allowlist.
+  hostRoot = makeTmpDir('frontiere-hote-', process.env.CODEBUDDY_TEST_HOST_PARENT ?? repoScratchRoot(originalCwd));
+  process.chdir(hostRoot);
+  host = makeTmpDir('app-', hostRoot);
   const fromRepo = path.relative(fs.realpathSync.native(process.cwd()), session);
   expect(fromRepo === '..' || fromRepo.startsWith(`..${path.sep}`) || path.isAbsolute(fromRepo)).toBe(true);
   // Even an approved call must respect the boundary.
@@ -46,7 +52,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
   resetWorkspaceIsolation();
   await removeTmpDirAsync(base);
-  await removeTmpDirAsync(host);
+  process.chdir(originalCwd);
+  await removeTmpDirAsync(hostRoot);
 });
 
 async function run(name: string, args: Record<string, unknown>, streaming = false) {
@@ -89,9 +96,9 @@ describe('absolute path inside the session', () => {
     expect(fs.readFileSync(file, 'utf8')).toBe('avant\n');
   });
 
-  it.skipIf(process.platform === 'win32')('accepts the real path of a session opened through a link', async () => {
+  it('accepts the real path of a session opened through a link', async () => {
     const link = path.join(base, 'lien-projet');
-    fs.symlinkSync(session, link);
+    fs.symlinkSync(session, link, directoryLink);
     handler.setWorkingDirectory(link);
     const result = await run('create_file', { path: path.join(session, 'reel.txt'), content: 'x' });
     expect(result.success, result.error).toBe(true);
@@ -115,9 +122,9 @@ describe('what stays refused', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32').each(writers)('%s: a link that leaves the session', async (_name, write) => {
+  it.each(writers)('%s: a link that leaves the session', async (_name, write) => {
     fs.mkdirSync(path.join(base, 'cible'));
-    fs.symlinkSync(path.join(base, 'cible'), path.join(session, 'lien'));
+    fs.symlinkSync(path.join(base, 'cible'), path.join(session, 'lien'), directoryLink);
     for (const file of [path.join(session, 'lien', 'x'), path.join('lien', 'x')]) {
       const result = await write(file);
       expect(result.success, file).toBe(false);
@@ -135,7 +142,7 @@ describe('the host directory is outside the session', () => {
   /** The three ways to reach a host file from the session. */
   const reach = (file: string): string[] => {
     const link = path.join(session, 'vers-hote');
-    if (!fs.existsSync(link)) fs.symlinkSync(path.dirname(file), link);
+    if (!fs.existsSync(link)) fs.symlinkSync(path.dirname(file), link, directoryLink);
     return [file, path.relative(session, file), path.join('vers-hote', path.basename(file))];
   };
 

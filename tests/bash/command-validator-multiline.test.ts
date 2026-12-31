@@ -22,19 +22,23 @@ const BEL = String.fromCharCode(7); // \a
 const ESC = String.fromCharCode(27); // \e (start of ANSI escape sequence)
 
 describe('validateCommand — multi-line commands stay valid', () => {
-  it('allows a heredoc write spanning multiple lines', () => {
+  it('reserves heredocs for review without treating LF as a control character', () => {
     const cmd = "cat > /tmp/x <<'EOF'\nline1\nline2\nEOF";
-    expect(validateCommand(cmd).valid).toBe(true);
+    expect(validateCommand(cmd)).toMatchObject({ valid: false, unknown: true });
   });
 
   it('allows a multi-line two-command script joined by newlines', () => {
     const cmd = ['echo first', 'echo second'].join('\n');
-    expect(validateCommand(cmd).valid).toBe(true);
+    expect(validateCommand(cmd)).toMatchObject(
+      process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+    );
   });
 
   it('allows a command containing a tab character', () => {
     const cmd = `printf 'a${TAB}b'`;
-    expect(validateCommand(cmd).valid).toBe(true);
+    expect(validateCommand(cmd)).toMatchObject(
+      process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+    );
   });
 });
 
@@ -61,6 +65,8 @@ describe('validateCommand — hard command blocklist stays blocked', () => {
   });
 
   it('lets a local chmod continue to the workspace execution policy', () => {
-    expect(validateCommand('chmod +x /tmp/x.sh').valid).toBe(true);
+    expect(validateCommand('chmod +x /tmp/x.sh')).toMatchObject(
+      process.platform === 'win32' ? { valid: false, unknown: true } : { valid: true },
+    );
   });
 });

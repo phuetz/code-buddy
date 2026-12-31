@@ -1399,7 +1399,7 @@ export const ARCHIVE_TOOL: CodeBuddyTool = {
         },
         password: {
           type: "string",
-          description: "Password for encrypted archives"
+          description: "Password to extract an encrypted archive (creation with a password is refused)"
         },
         overwrite: {
           type: "boolean",

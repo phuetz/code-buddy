@@ -45,6 +45,16 @@ function contextString(context: IToolExecutionContext | undefined, key: string):
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
+async function matchingFeatures(query: string): Promise<string | undefined> {
+  try {
+    const { describeFeatures, formatFeatures } = await import('../../agent/self-improvement/feature-status.js');
+    const rows = describeFeatures(query).filter((row) => row.score > 0).slice(0, 5);
+    return rows.length ? formatFeatures(rows) : undefined;
+  } catch {
+    return undefined; // Partial installation: the inspection result remains valid.
+  }
+}
+
 export class SelfDescribeTool implements ITool {
   readonly name = 'self_describe';
   readonly description = SELF_DESCRIBE_TOOL.function.description;
@@ -99,18 +109,46 @@ export class SelfDescribeTool implements ITool {
     if (input.operation) {
       try {
         const { inspectCoreCode } = await import('../core-code-inspection.js');
+        const query = typeof input.query === 'string' && input.query.trim() ? input.query : undefined;
+        const requestedPath = typeof input.path === 'string' && input.path ? input.path : undefined;
+        // `read` needs a file. With a query alone, the caller is looking for something: search.
+        const operation = input.operation === 'read' && query && !requestedPath ? 'search' : input.operation;
         const inspection = inspectCoreCode(core, {
-          operation: input.operation as 'list' | 'read' | 'search',
-          path: typeof input.path === 'string' ? input.path : undefined,
-          query: typeof input.query === 'string' ? input.query : undefined,
+          operation: operation as 'list' | 'read' | 'search',
+          path: requestedPath,
+          query,
           line: typeof input.line === 'number' ? input.line : undefined,
           offset: typeof input.offset === 'number' ? input.offset : undefined,
         });
+        // Source search is literal: a question in words matches no line. Answer it from
+        // the feature inventory rather than let an empty list read as "does not exist".
+        if (inspection.operation === 'search' && query && !inspection.matches?.length) {
+          const features = await matchingFeatures(query);
+          return {
+            success: true,
+            output: JSON.stringify({
+              ...(features ? { features } : {}),
+              guidance: 'No source line contains this exact text. It does not prove that a feature is missing. ' +
+                'Omit operation and set focus to describe features and the settings that enable them.',
+              inspection,
+              settings,
+            }),
+            data: { settings, inspection, ...(features ? { features } : {}) },
+          };
+        }
         return { success: true, output: JSON.stringify({ settings, inspection }), data: { settings, inspection } };
       } catch (error) {
         return { success: false, error: error instanceof Error ? error.message : String(error) };
       }
     }
+    const { describeFeatures, formatFeatures } = await import('../../agent/self-improvement/feature-status.js');
+    let features: ReturnType<typeof describeFeatures> = [];
+    try {
+      features = describeFeatures(focus);
+    } catch {
+      // A partial installation must not break the existing inspection tool.
+    }
+    const featureText = features.length ? formatFeatures(features) : 'Inventaire indisponible.';
     const operational = buildOperationalSelfModel({
       coreResolution: core,
       focus,
@@ -120,8 +158,9 @@ export class SelfDescribeTool implements ITool {
     });
     return {
       success: true,
-      output: `${description.text}\n\n${operational.text}\n\nCurrent runtime settings: ${JSON.stringify(settings)}`,
+      output: `${description.text}\n\n${featureText}\n\n${operational.text}\n\nCurrent runtime settings: ${JSON.stringify(settings)}`,
       data: {
+        features,
         settings,
         description: description as unknown as Record<string, unknown>,
         operational: operational as unknown as Record<string, unknown>,

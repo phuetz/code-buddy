@@ -51,6 +51,35 @@ describe('computer control harness', () => {
     await removeTestDirAsync(tempDir);
   });
 
+  it('shows audit actions without replaying input or raw errors', async () => {
+    const { ComputerControlTool } = await import('../../src/tools/computer-control-tool.js');
+    const tool = new ComputerControlTool();
+    await tool.execute({ action: 'notify', title: 'private-title', body: 'private-body', simulateOnly: true });
+    const result = await tool.execute({ action: 'get_audit_log' });
+    expect(result.output).toMatch(/notify.*simulated/);
+    expect(result.output).not.toContain('private-');
+  });
+
+  it('filters error details in structured audit entries', async () => {
+    const { ComputerControlTool } = await import('../../src/tools/computer-control-tool.js');
+    const tool = new ComputerControlTool();
+    const failure = await tool.execute({ action: 'get_app_profile', appName: 'token=fixture-marker' });
+    expect(failure.success).toBe(false);
+    const result = await tool.execute({ action: 'get_audit_log' });
+    expect(result.output).toContain('get_app_profile failed');
+    expect(result.data).toMatchObject({ entries: [{ error: 'Unknown app profile: token=[REDACTED]' }] });
+    expect(JSON.stringify(result)).not.toContain('fixture-marker');
+  });
+
+  it('suggests export instead of raising a full preview limit', async () => {
+    const { ComputerControlTool } = await import('../../src/tools/computer-control-tool.js');
+    const tool = new ComputerControlTool();
+    for (let i = 0; i < 45; i++) await tool.execute({ action: 'notify', title: 'test', body: 'test', simulateOnly: true });
+    const result = await tool.execute({ action: 'get_audit_log' });
+    expect(result.output).toContain('export_audit_log');
+    expect(result.output).not.toMatch(/raise auditLimit/i);
+  });
+
   it('classifies read and mutating desktop actions', () => {
     expect(isComputerControlMutating({ action: 'snapshot' })).toBe(false);
     expect(isComputerControlMutating({ action: 'list_app_profiles' })).toBe(false);

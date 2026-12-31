@@ -59,6 +59,31 @@ describe('WorkspaceIsolation with a symlinked HOME', () => {
     }
   });
 
+  it('recognizes a lexical cwd alias only for the same project', () => {
+    const root = path.join(realHome, 'app');
+    fs.mkdirSync(root);
+    fs.symlinkSync(realHome, path.join(root, 'outside'), process.platform === 'win32' ? 'junction' : 'dir');
+    const iso = new mod.WorkspaceIsolation({ workspaceRoot: root, strictMode: true, logBlockedAccess: false });
+    // POSIX getcwd normally returns the physical spelling. Model a runtime retaining the link.
+    const cwd = vi.spyOn(process, 'cwd').mockReturnValue(path.join(linkHome, 'app'));
+    try {
+      const file = path.join('src', 'app.ts');
+      expect(iso.validatePath(file, 'save', 'write')).toMatchObject({ valid: true, resolved: path.join(root, file) });
+      expect(iso.validatePath(file).valid).toBe(true);
+      expect(iso.isWorkspaceWrite(file)).toBe(true);
+      for (const outside of ['../other', 'outside/new']) {
+        expect(iso.validatePath(outside, 'save', 'write').valid).toBe(false);
+        expect(iso.isWorkspaceWrite(outside)).toBe(false);
+      }
+      expect(iso.validatePath('.git/config', 'save', 'write').valid).toBe(false);
+      cwd.mockReturnValue(linkHome);
+      expect(iso.validatePath(file, 'save', 'write').valid).toBe(false);
+      expect(iso.isWorkspaceWrite(file)).toBe(false);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
   it('keeps whitelisting benign config in both spellings', () => {
     const iso = new mod.WorkspaceIsolation({
       workspaceRoot: path.join(realHome, 'project'),

@@ -11,6 +11,11 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+// The fake spawn below observes the target argv before Windows job supervision.
+vi.mock('../../src/utils/windows-job.js', () => ({
+  windowsJobCommand: (command: string, args: string[], options: object) => ({ command, args, options }),
+}));
+
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
@@ -32,9 +37,19 @@ jest.mock('../../src/utils/logger.js', () => ({
 const mockSpawn = jest.fn();
 const mockProbeSpawn = jest.fn();
 const pendingProbes = new Set<Promise<void>>();
-jest.mock('child_process', () => ({
+jest.mock('child_process', async () => ({
+  // Empty index, no filter and no staged deletions. Keep the real hook admission checks.
+  execFile: jest.fn((file: string, args: string[], _options: unknown, done: (error: null, result: { stdout: string }) => void) => {
+    if (!/^git(?:\.exe)?$/i.test(path.basename(file)) ||
+        !['ls-files --stage -z', 'config --null --name-only --list', '--diff-filter=D --no-renames -z --']
+          .some(query => args.join(' ').endsWith(query))) throw new Error('Unexpected Git query');
+    done(null, { stdout: '' });
+  }),
+  // No other way to Git: the search for filters must use the chosen program too.
+  execFileSync: jest.fn(() => { throw new TypeError('execFileSync is not mocked for this call'); }),
   spawn: (command: string, args: string[], options?: { detached?: boolean }) => {
-    if (typeof options?.detached === 'boolean' && ['bwrap', 'sandbox-exec', 'docker'].includes(command)) {
+    const target = command === '/bin/sh' && args[2] === 'group-guard' ? args[3]! : command;
+    if (typeof options?.detached === 'boolean' && ['bwrap', 'sandbox-exec', 'docker'].includes(target)) {
       return mockProbeSpawn();
     }
     return mockSpawn(command, args, options);
@@ -89,6 +104,7 @@ function createMockChildProcess(opts: {
   const stdoutEmitter = new EventEmitter();
   const stderrEmitter = new EventEmitter();
   const childEmitter = Object.assign(new EventEmitter(), {
+    stdio: [null, stdoutEmitter, stderrEmitter, new EventEmitter()],
     stdout: stdoutEmitter,
     stderr: stderrEmitter,
     pid: undefined,
@@ -416,7 +432,7 @@ describe('SmartHookRunner', () => {
 
   describe('command hooks', () => {
     it('should execute command and return output on success', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: 'hook output', exitCode: 0 })
       );
 
@@ -432,7 +448,7 @@ describe('SmartHookRunner', () => {
     });
 
     it('should fail when command exits with non-zero code', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: '', stderr: 'error msg', exitCode: 1 })
       );
 
@@ -458,7 +474,7 @@ describe('SmartHookRunner', () => {
     });
 
     it('should handle command process errors', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ error: new Error('spawn failed') })
       );
 
@@ -472,30 +488,31 @@ describe('SmartHookRunner', () => {
       expect(result.reason).toBe('spawn failed');
     });
 
-    it('should render templates in command', async () => {
-      mockSpawn.mockReturnValueOnce(
+    it('should keep the values out of the command', async () => {
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: 'ok', exitCode: 0 })
       );
 
       const runner = new SmartHookRunner();
       await runner.runHook(
-        { type: 'command', event: 'test', command: 'echo {{file}}' },
+        { type: 'command', event: 'test', command: 'node hook.cjs' },
         { file: 'test.ts' }
       );
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        '/bin/sh',
-        ['-c', 'echo test.ts'],
+        process.platform === 'win32' ? process.env.ComSpec ?? 'cmd.exe' : '/bin/sh',
+        process.platform === 'win32' ? ['/d', '/v:off', '/s', '/c', '"node hook.cjs"'] : ['-c', 'node hook.cjs'],
         expect.objectContaining({
           env: expect.objectContaining({
             HOOK_EVENT: 'test',
+            HOOK_INPUT: JSON.stringify({ file: 'test.ts' }),
           }),
         })
       );
     });
 
     it('should pass HOOK_INPUT in env', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: 'ok', exitCode: 0 })
       );
 
@@ -507,8 +524,8 @@ describe('SmartHookRunner', () => {
       );
 
       expect(mockSpawn).toHaveBeenCalledWith(
-        '/bin/sh',
-        expect.any(Array),
+        process.platform === 'win32' ? process.env.ComSpec ?? 'cmd.exe' : '/bin/sh',
+        process.platform === 'win32' ? ['/d', '/v:off', '/s', '/c', '"test"'] : ['-c', 'test'],
         expect.objectContaining({
           env: expect.objectContaining({
             HOOK_INPUT: JSON.stringify(input),
@@ -628,7 +645,7 @@ describe('SmartHookRunner', () => {
 
   describe('async execution', () => {
     it('should return a hook ID', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: 'ok', exitCode: 0 })
       );
 
@@ -643,7 +660,7 @@ describe('SmartHookRunner', () => {
     });
 
     it('should store result after completion', async () => {
-      mockSpawn.mockReturnValueOnce(
+      mockSpawn.mockImplementationOnce(() =>
         createMockChildProcess({ stdout: 'async result', exitCode: 0 })
       );
 
@@ -653,8 +670,7 @@ describe('SmartHookRunner', () => {
         {}
       );
 
-      // Wait for async completion
-      await new Promise((r) => setTimeout(r, 50));
+      await vi.waitFor(() => expect(runner.hasPendingHooks()).toBe(false));
 
       const result = runner.getAsyncResult(hookId);
       expect(result).not.toBeNull();
@@ -684,7 +700,8 @@ describe('SmartHookRunner', () => {
       expect(runner.hasPendingHooks()).toBe(true);
       expect(runner.getPendingCount()).toBe(1);
 
-      // Complete the child
+      // Wait for asynchronous admission before completing the child.
+      await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledOnce());
       (child as any).stdout.emit('data', Buffer.from('done'));
       child.emit('close', 0);
 
@@ -1023,7 +1040,7 @@ describe('AsyncHookManager', () => {
 
   describe('submit', () => {
     it('should return a job ID', () => {
-      mockSpawn.mockReturnValue(
+      mockSpawn.mockImplementation(() =>
         createMockChildProcess({ stdout: 'ok', exitCode: 0, delay: 50 })
       );
 
@@ -1039,7 +1056,7 @@ describe('AsyncHookManager', () => {
     });
 
     it('should track the job', () => {
-      mockSpawn.mockReturnValue(
+      mockSpawn.mockImplementation(() =>
         createMockChildProcess({ stdout: 'ok', exitCode: 0, delay: 100 })
       );
 

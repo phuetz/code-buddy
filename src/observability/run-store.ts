@@ -11,6 +11,8 @@ import { StringDecoder } from 'node:string_decoder';
  * Automatic pruning keeps the 30 most recent runs.
  */
 
+import type { LessonsContextOptions } from '../agent/lessons-tracker.js';
+import { filterRunArtifact, filterRunOutput } from './run-redaction.js';
 import { secretBoundary } from '../security/secret-boundary.js';
 import { isSecretBoundaryEnabled } from '../security/runtime-secrets.js';
 import { writePrivateOutput, ensurePrivateOutputDirectory, createPrivateOutputStream } from '../security/private-output.js';
@@ -61,6 +63,10 @@ export interface RunEvent {
 }
 
 export interface RunMetadata {
+  /** `false`: the end of the run writes no learning file in the project it worked on. */
+  projectLearning?: boolean;
+  /** `false`: the end of the run starts no `AfterRunComplete` hook, which could write in the project. */
+  projectHooks?: boolean;
   /** Channel or context (e.g. 'terminal', 'telegram') */
   channel?: string;
   /** User ID if applicable */
@@ -231,9 +237,20 @@ interface ArtifactIndexRow {
 // ──────────────────────────────────────────────────────────────────
 
 // Module-level active store reference (used by lessons-tools and other non-class callers)
-let _activeStore: RunStore | null = null;
-export function setActiveRunStore(s: RunStore | null): void { _activeStore = s; }
-export function getActiveRunStore(): RunStore | null { return _activeStore; }
+// Track handles, not just stores: A1, B1, A2 must unwind to B1 then A1.
+const activeRuns: { store: RunStore; id: string }[] = [];
+let override: RunStore | null | undefined;
+export function setActiveRunStore(s: RunStore | null): void { override = s; }
+export function getActiveRunStore(): RunStore | null {
+  return override === undefined ? activeRuns.at(-1)?.store ?? null : override;
+}
+function releaseActiveRun(store: RunStore, id?: string): void {
+  for (let i = activeRuns.length - 1; i >= 0; i--) {
+    const run = activeRuns[i]!;
+    if (run.store === store && (!id || id === run.id)) activeRuns.splice(i, 1);
+  }
+  if (override === store && !store.getCurrentRunId()) override = undefined;
+}
 
 export class RunStore {
   private static _instance: RunStore | null = null;
@@ -260,6 +277,13 @@ export class RunStore {
   private closingStreams: Set<Promise<void>> = new Set();
   /** The same closes by run: endRun() forgets the stream before its file is released. */
   private closingRuns: Map<string, Promise<void>> = new Map();
+  private readonly lessonObservations = new Map<string, Map<string, {
+    offset: number;
+    tool?: string;
+    review?: (events: RunEvent[]) => void;
+    finish: (status: Exclude<RunSummary['status'], 'running'>, followed: boolean, proof?: string) => void;
+  }>>();
+  private readonly finalizing = new Map<string, Promise<void>>();
 
    constructor(runsDir?: string) {
     this.runsDir =
@@ -328,6 +352,7 @@ export class RunStore {
     }
     this.handles.clear();
     this.eventBuffers.clear();
+    this.lessonObservations.clear();
     if (this.artifactIndexDb) {
       try {
         this.artifactIndexDb.close();
@@ -336,9 +361,8 @@ export class RunStore {
       }
       this.artifactIndexDb = null;
     }
-    if (_activeStore === this) {
-      setActiveRunStore(null);
-    }
+    this._currentRunId = null;
+    releaseActiveRun(this);
   }
 
   // ──────────────────────────────────────────────────────────────
@@ -349,8 +373,13 @@ export class RunStore {
    * Create a new run and return its ID.
    */
   startRun(objective: string, metadata?: RunMetadata): string {
-    objective = secretBoundary(objective);
-    metadata = secretBoundary(metadata);
+    if (process.env.CODEBUDDY_LEARNING_FINALIZE === 'true') {
+      objective = filterRunOutput(objective);
+      metadata = filterRunOutput({ ...metadata, cwd: path.resolve(metadata?.cwd ?? process.cwd()) });
+    } else {
+      objective = secretBoundary(objective);
+      metadata = secretBoundary(metadata);
+    }
     const runId = `run_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
     const runDir = this.runDir(runId);
 
@@ -373,7 +402,7 @@ export class RunStore {
 
     // Create events file synchronously, then open append stream
     const eventsPath = path.join(runDir, 'events.jsonl');
-    if (!isSecretBoundaryEnabled()) fs.writeFileSync(eventsPath, '', { flag: 'a' });
+    if (!isSecretBoundaryEnabled()) fs.writeFileSync(eventsPath, '', { flag: 'a', mode: 0o600 });
     const ws = isSecretBoundaryEnabled()
       ? createPrivateOutputStream(eventsPath)
       : fs.createWriteStream(eventsPath, { flags: 'a', encoding: 'utf-8' });
@@ -408,7 +437,8 @@ export class RunStore {
     }
 
     this._currentRunId = runId;
-    setActiveRunStore(this);
+    override = undefined;
+    activeRuns.push({ store: this, id: runId });
 
     logger.debug(`RunStore: started run ${runId}`, { objective });
     return runId;
@@ -467,7 +497,8 @@ export class RunStore {
     if (!ws) return;
 
     try {
-      event = secretBoundary(event);
+      event = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true'
+        ? filterRunOutput(event) : secretBoundary(event);
     } catch {
       // Block this telemetry envelope without turning optional observability into a tool failure.
       logger.warn('Secret boundary blocked an unsupported RunStore event');
@@ -501,14 +532,100 @@ export class RunStore {
     }
   }
 
+  /** Bind the explicit run at dispatch. Never infer identity from the latest open session. */
+  async lessonObserver(runId: string, cwd: string,
+    retirement?: Awaited<ReturnType<typeof import('../agent/lesson-retirement.js').openLessonRetirement>>,
+    conversationId?: string): Promise<LessonsContextOptions['onPresented']> {
+    const outcomes = process.env.CODEBUDDY_LESSON_OUTCOMES === 'true';
+    if ((!outcomes && !retirement) || !this.handles.has(runId)) return;
+    const metadata = this.summaries.get(runId)?.metadata;
+    const session = metadata?.sessionId?.trim() || conversationId?.trim();
+    if (metadata?.userId || ['http', 'server', 'ws'].includes(metadata?.channel ?? '') ||
+        (metadata?.cwd && path.relative(metadata.cwd, cwd))) return;
+    const { canUseProjectLearning } = await import('../utils/headless-project-state.js');
+    if (!await canUseProjectLearning(cwd)) return;
+    const { getLessonProvenanceIndex } = await import('../agent/lesson-provenance.js');
+    return lessons => {
+      if (!this.handles.has(runId) || !lessons.length) return;
+      let observations = this.lessonObservations.get(runId);
+      if (!observations) {
+        observations = new Map();
+        this.lessonObservations.set(runId, observations);
+      }
+      for (const lesson of lessons) {
+        const id = lesson.id;
+        if (observations.has(id)) continue;
+        if (outcomes) getLessonProvenanceIndex(cwd).recordUsage(id, runId);
+        // Only a named tool in an affirmative instruction is evidence of possible use.
+        const tool = /^(?:use|utiliser|utilise) +([a-zA-Z0-9_-]+)\b/i.exec(lesson.content)?.[1];
+        observations.set(id, {
+          offset: this.eventCounts.get(runId) ?? 0,
+          tool,
+          review: retirement && tool && session && !metadata?.parentRolloutId
+            ? events => retirement.observe(lesson, tool, events, session, runId) : undefined,
+          finish: (status, followed, proof) => {
+            if (outcomes) getLessonProvenanceIndex(cwd).recordOutcome(id, runId, status, followed, proof);
+          },
+        });
+      }
+    };
+  }
+
+  /** Closing the UI does not certify task completion. */
+  private closedStatus(runId: string): 'failed' | 'cancelled' {
+    const unresolved = new Set<string>();
+    for (const { type, data } of this.getEvents(runId)) {
+      if (type === 'error') return 'failed';
+      if (type !== 'tool_result' || typeof data.toolName !== 'string') continue;
+      if (data.success === false) unresolved.add(data.toolName);
+      if (data.success === true) unresolved.delete(data.toolName);
+    }
+    return unresolved.size ? 'failed' : 'cancelled';
+  }
+
+  async finalizeRun(runId: string, status: 'closed' | 'cancelled' | 'completed' | 'failed', timeoutMs = 5000, provenOutcomeId?: string): Promise<void> {
+    if (this.handles.has(runId)) {
+      this.endRun(runId, status === 'closed' ? this.closedStatus(runId) : status, undefined, provenOutcomeId);
+    }
+    const pending = this.finalizing.get(runId);
+    if (!pending) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([pending, new Promise<void>(resolve => {
+        timer = setTimeout(() => {
+          logger.warn('RunStore: learning finalization timed out', { runId });
+          resolve();
+        }, timeoutMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /**
    * End a run and flush the event stream.
    */
-  endRun(runId: string, status: 'completed' | 'failed' | 'cancelled', finalMetrics?: Partial<RunMetrics>): void {
+  endRun(runId: string, status: 'completed' | 'failed' | 'cancelled', finalMetrics?: Partial<RunMetrics>, provenOutcomeId?: string, editedRepo?: string): void {
+    const finalize = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true';
+    if (finalize && !this.handles.has(runId)) return;
     if (finalMetrics) {
       this.updateMetrics(runId, finalMetrics);
     }
     this.emit(runId, { type: 'run_end', data: { status } });
+    const presented = this.lessonObservations.get(runId);
+    if (presented) {
+      this.lessonObservations.delete(runId);
+      const events = this.eventBuffers.get(runId) ?? [];
+      for (const { offset, tool, finish, review } of presented.values()) {
+        const followed = !!tool && events.some(({ type, data }, i) => i >= offset &&
+          type === 'tool_result' && data.toolName === tool && data.success === true);
+        try {
+          finish(status, followed, provenOutcomeId);
+          if (review && status === 'completed') review(events.slice(offset));
+        }
+        catch { logger.debug('RunStore: lesson outcome unavailable'); }
+      }
+    }
 
     let summary = this.summaries.get(runId);
     if (!summary) {
@@ -564,23 +681,31 @@ export class RunStore {
       // Ignore
     }
 
-    const afterStreamClosed = (): void => {
-      executeHermesLifecycleHook(process.cwd(), 'after_run_complete', {
-        runId,
-        runStatus: status,
-        runObjective: summary?.objective,
-        runMetadata: summary?.metadata,
-        endedAt: summary?.endedAt,
-      }).catch((err) => logger.debug('RunStore: AfterRunComplete hook failed', {
-        runId,
-        error: err instanceof Error ? err.message : String(err),
-      }));
+    const afterStreamClosed = (): Promise<void> => {
+      const workDir = finalize ? summary?.metadata?.cwd ?? process.cwd() : process.cwd();
+      // A redacted journal path is not a working directory. Use the live, authorized target.
+      const hookDir = summary?.metadata?.channel === 'autonomous-code'
+        ? status === 'completed' && editedRepo : workDir;
+      if (hookDir && summary?.metadata?.projectHooks !== false) {
+        executeHermesLifecycleHook(hookDir, 'after_run_complete', {
+          runId,
+          runStatus: status,
+          runObjective: summary?.objective,
+          runMetadata: summary?.metadata,
+          endedAt: summary?.endedAt,
+        }).catch((err) => logger.debug('RunStore: AfterRunComplete hook failed', {
+          runId,
+          error: err instanceof Error ? err.message : String(err),
+        }));
+      }
 
-      import('../utils/headless-project-state.js')
+      if (summary?.metadata?.projectLearning === false) return Promise.resolve();
+      const learning = import('../utils/headless-project-state.js')
         .then(async ({ isHeadlessProjectStateSuspended }) => {
           if (isHeadlessProjectStateSuspended()) return;
+          if (finalize && this.getPersistenceStatus(runId)?.state !== 'flushed') return;
           const { runLearningRetrospective } = await import('../agent/learning-agent.js');
-          await runLearningRetrospective(this, runId, { workDir: process.cwd() });
+          await runLearningRetrospective(this, runId, { workDir: finalize ? workDir : process.cwd() });
         })
         .catch((err) => logger.debug('RunStore: Learning Agent retrospective failed', {
           runId,
@@ -588,22 +713,31 @@ export class RunStore {
         }));
 
       logger.debug(`RunStore: ended run ${runId} with status ${status}`);
+      return learning;
     };
 
     // Close write stream before post-run analyzers read events.jsonl.
     const ws = this.handles.get(runId);
     if (ws) {
       this.trackClose(ws, runId);
-      ws.end(afterStreamClosed);
+      if (finalize) {
+        const pending = Promise.resolve(this.closingRuns.get(runId)).then(afterStreamClosed)
+          .catch(() => logger.warn('RunStore: finalization failed', { runId }))
+          .finally(() => this.finalizing.delete(runId));
+        this.finalizing.set(runId, pending);
+        ws.end();
+      } else {
+        ws.end(afterStreamClosed);
+      }
       this.handles.delete(runId);
     } else {
       queueMicrotask(afterStreamClosed);
     }
 
     if (this._currentRunId === runId) {
-      this._currentRunId = null;
-      setActiveRunStore(null);
+      this._currentRunId = Array.from(this.handles.keys()).at(-1) ?? null;
     }
+    releaseActiveRun(this, runId);
   }
 
   // ──────────────────────────────────────────────────────────────
@@ -614,8 +748,9 @@ export class RunStore {
    * Save an artifact file for a run. Returns the absolute path.
    */
   saveArtifact(runId: string, name: string, content: string): string {
-    content = secretBoundary(content);
-    if (isSecretBoundaryEnabled() && (path.basename(name) !== name || secretBoundary(name) !== name)) {
+    const learning = process.env.CODEBUDDY_LEARNING_FINALIZE === 'true';
+    content = learning ? filterRunArtifact(name, content) : secretBoundary(content);
+    if ((learning || isSecretBoundaryEnabled()) && (path.basename(name) !== name || filterRunOutput(name) !== name)) {
       throw new Error('Secret boundary refused artifact name');
     }
     const artifactsDir = path.join(this.runDir(runId), 'artifacts');
@@ -623,7 +758,7 @@ export class RunStore {
 
     const filePath = path.join(artifactsDir, name);
     if (isSecretBoundaryEnabled()) writePrivateOutput(filePath, content);
-    else fs.writeFileSync(filePath, content, 'utf-8');
+    else fs.writeFileSync(filePath, content, { encoding: 'utf-8', mode: 0o600 });
     this.indexArtifactForSearch(runId, name, content);
 
     const summary = this.summaries.get(runId);

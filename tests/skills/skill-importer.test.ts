@@ -142,6 +142,26 @@ describe('skill-importer — discovery', () => {
     ]);
   });
 
+  it('never imports an unread directory with includeReview even if the executable gate can read it', async () => {
+    const skill = path.join(src, 'demo');
+    writeSkill(skill, BENIGN_FM, BENIGN_BODY, { 'references/help.md': 'Notes' });
+    const dir = path.join(fs.realpathSync(skill), 'references');
+    const read = fs.readdirSync;
+    let failed = false;
+    vi.spyOn(fs, 'readdirSync').mockImplementation((p, opts) => {
+      if (!failed && typeof p === 'string' && fs.realpathSync(p) === dir) {
+        failed = true;
+        throw Object.assign(new Error('locked'), { code: 'EACCES' });
+      }
+      return read(p, opts);
+    });
+    const report = await importSkills(src, { destRoot: dest, includeReview: true });
+    expect(failed).toBe(true);
+    expect(report.imported).toHaveLength(0);
+    expect(report.quarantined).toMatchObject([{ sourcePath: 'demo', verdict: 'quarantine' }]);
+    expect(fs.existsSync(path.join(dest, 'imported-git-helper'))).toBe(false);
+  });
+
   it('throws an explicit error when the source root is absent', () => {
     expect(() => findSkillDirs(path.join(src, 'missing-root'))).toThrow(
       /skill source root does not exist/i,

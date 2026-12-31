@@ -68,6 +68,17 @@ describe('SQLAgent portable SQLite fallback', () => {
     await agent.cleanup();
   });
 
+  it('requires a single statement while allowing a semicolon in a value', async () => {
+    const agent = await portableAgent();
+    const query = (sql: string) => agent.execute({ action: 'query', data: [{ id: 1 }], params: { query: sql } });
+    try {
+      expect((await query('SELECT 1; SELECT 2')).success).toBe(false);
+      expect((await query("SELECT 'a;b'; -- done")).success).toBe(true);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
   it('keeps the portable engine read-only even for a WITH-prefixed mutation', async () => {
     const agent = await portableAgent();
     const result = await agent.execute({ action: 'query', data: [{ id: 1 }], params: {

@@ -9,6 +9,23 @@ import {
 } from '../src/shared/voice-background-mission';
 
 describe('voice background mission model', () => {
+  it.each([
+    ['Fais une étude complète', 3],
+    ['Fais une étude complète'.normalize('NFD'), 3],
+    ['L’ÉTUDE COMPLÈTE en trois étapes', 5],
+    ['étape', 2],
+    ['préétude complète et sousétapes', 0],
+  ] as const)('scores whole French words in %s', (text, score) => {
+    expect(assessVoiceMissionIntent(text)).toMatchObject({ score, recommended: score >= 3 });
+  });
+
+  it('keeps approval and actual progress visible', () => {
+    expect(toVoiceMissionListItem({
+      id: 'approval', title: 'Rapport', description: '', status: 'waiting_approval',
+      progress: 3, updatedAt: '', events: [{ type: VOICE_MISSION_EVENT.queued }],
+    })).toMatchObject({ status: 'waiting_approval', progress: 3 });
+  });
+
   it('recommends long deliverables without silently choosing delegation', () => {
     const assessment = assessVoiceMissionIntent(
       'Fais une recherche approfondie puis crée une présentation avec les sources et un rapport.',

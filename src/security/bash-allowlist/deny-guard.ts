@@ -19,6 +19,8 @@ import * as path from 'path';
 import { getCodeBuddyHome } from '../../utils/codebuddy-home.js';
 import { isMissingConfigFile } from '../../utils/config-file.js';
 import { logger } from '../../utils/logger.js';
+import { tokenizeSimple } from '../bash-parser.js';
+import { analyzeShellCommand, refusedByRule } from '../command-analysis.js';
 import { bashDenyCandidates } from '../declarative-rules.js';
 
 import { matchApprovalPattern } from './pattern-matcher.js';
@@ -65,6 +67,21 @@ export function resetDenyGuardCache(): void {
   warnedReadFailure = false;
 }
 
+/** A folder as written and as it really is, when the two differ. */
+function spellings(dir: string): string[] {
+  const resolved = path.resolve(dir);
+  try {
+    return [resolved, fs.realpathSync(resolved)];
+  } catch {
+    return [resolved];
+  }
+}
+
+function isWithin(dir: string, root: string): boolean {
+  const relative = path.relative(root, dir);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
 /**
  * Check a command against the user's deny rules. Called from the shared
  * command validator — must stay synchronous and cheap.
@@ -72,14 +89,19 @@ export function resetDenyGuardCache(): void {
 export function checkUserDenyRules(
   command: string,
   cwd: string = process.cwd(),
+  parsed = analyzeShellCommand(command, cwd),
 ): DenyRuleVerdict {
   const patterns = loadDenyPatterns();
   if (patterns.length === 0) return { denied: false };
-  const canonicalCwd = path.resolve(cwd);
-  const candidates = bashDenyCandidates(command);
+  const here = [...new Set([cwd, ...parsed.uncertainDirs, ...parsed.commands.flatMap(c => [c.cwd, c.lexicalCwd])])].flatMap(spellings);
+  const candidates = bashDenyCandidates(command, parsed);
   for (const pattern of patterns) {
-    if (pattern.cwd && path.resolve(pattern.cwd) !== canonicalCwd) continue;
-    if (candidates.some((candidate) => matchApprovalPattern(candidate, pattern))) {
+    // A rule bound to a folder also holds in everything below it.
+    if (pattern.cwd && !spellings(pattern.cwd).some((root) => here.some((dir) => isWithin(dir, root)))) continue;
+    if (pattern.expiresAt && new Date() > new Date(pattern.expiresAt)) continue;
+    if (candidates.some(candidate => matchApprovalPattern(candidate, pattern)) ||
+        (pattern.type !== 'regex' &&
+          refusedByRule(tokenizeSimple(pattern.pattern), parsed, pattern.type === 'prefix', pattern.cwd ? [pattern.cwd] : undefined))) {
       return { denied: true, pattern: pattern.pattern, description: pattern.description };
     }
   }

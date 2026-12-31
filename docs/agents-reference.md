@@ -67,6 +67,27 @@ Le raisonnement fournisseur utilise `src/agent/extended-thinking.ts` (niveaux of
 
 Un outil sous `src/tools/` renvoie une `Promise<ToolResult>` (succès, sortie ou erreur). Ajouter son schéma aux définitions rassemblées par `src/codebuddy/tools.ts` et son adaptateur à la bonne fabrique de `src/tools/registry/`. `CodeBuddyAgent.executeTool()` délègue à `ToolHandler`, qui distribue via le registre formel. Les alias comme `shell_exec`, `file_read` et `browser_search` se trouvent dans `tool-aliases.ts`. La sélection RAG choisit des outils selon la requête, avec similarité vectorielle et mise en cache après le premier tour. La recherche BM25 de `tool_search` exploite notamment les mots-clés et priorités de `src/tools/metadata.ts`. Les aperçus de profils Cowork importent aussi ce catalogue côté navigateur. Garder les imports Node et le logger dans la résolution des effets (`src/tools/tool-effect.ts`). Un test de bundle Vite protège cette frontière.
 
+Pour la recherche de texte, `include_pattern` et `exclude_pattern` acceptent des motifs séparés par des virgules. Écrire `dist/,build/` pour deux dossiers et `dir\,1/b.js` pour un chemin avec une virgule. Les virgules dans les accolades et les classes de caractères restent internes au motif.
+
+Sous Windows, une inclusion ambiguë comme `a\,*.js` reste un seul motif pour éviter d’étendre la recherche à tous les fichiers JavaScript. Les exclusions de dossiers simples comme `dist\,build/` et les listes historiques de trois noms simples ou plus comme `a\,b\,c` gardent le sens de liste. Sous POSIX, `\,` représente une virgule littérale sauf dans une liste de dossiers Windows terminée par une barre oblique inverse. Préférer les séparateurs `/` explicites pour les listes portables.
+
+| Motif | Usage | Windows | POSIX |
+| --- | --- | --- | --- |
+| `a,b` ou `a, b` | les deux | deux motifs | deux motifs |
+| `a\,b` | inclusion | virgule littérale | virgule littérale |
+| `a\,b`, `foo\,bar/` | exclusion | deux dossiers | virgule littérale |
+| `a\,b\,c` | les deux | liste | virgules littérales |
+| `a\,b.js`, `dir\,1/` | les deux | virgule littérale | virgule littérale |
+| `dist\,*.ts`, `dist\, *.{ts,js}` | exclusion | dossier et motif | virgule littérale |
+| `.next\,*.ts`, `packages\app\,*.ts` | exclusion | dossier et motif | virgule littérale |
+| `a\,*.js` | inclusion | virgule littérale | virgule littérale |
+| `.next\,dist\`, `packages\app\, packages\lib\` | les deux | deux dossiers | deux dossiers |
+| `src\{x,y}\*.ts`, `src\[x,y].ts` | les deux | un motif par expression | un motif par expression |
+
+Les espaces autour des séparateurs sont ignorés. Pour exclure un dossier à virgule dans un cas ambigu, écrire `foo[,]bar/`.
+
+Les deux moteurs de recherche relisent une fois chaque fichier correspondant autorisé, jusqu’à 1 Mio. Ils écartent les lignes privées avant les événements, les limites et la mise en cache. Si le fichier est trop grand, illisible ou différent à la ligne indiquée, l’extrait et la correspondance sont masqués. Les chemins refusés restent exclus.
+
 Pour `str_replace`, `src/utils/multi-strategy-match.ts` essaie successivement la correspondance exacte, les espaces normalisés avec conservation de l’indentation, la normalisation Unicode, une expression régulière tolérant les espaces autour des séparateurs de syntaxe, puis Levenshtein (tolérance de 10 %). Le dernier recours dans `src/tools/text-editor.ts` est la similarité LCS à 90 %. Les marqueurs d’omission nouvellement introduits dans un remplacement ou une création, tels que `// ... rest of code` et `// remaining methods ...`, bloquent l’écriture.
 
 La découverte JIT remonte du chemin touché vers la racine. Les noms par défaut sont AGENTS.md, CODEBUDDY.md, CLAUDE.md, GEMINI.md, CONTEXT.md et INSTRUCTIONS.md, avec recherche dans les sous-répertoires de configuration. La limite de troncature par découverte est de 4 000 caractères. Configurer les exclusions glob dans `.codebuddy/settings.json` par `codebuddyMdExcludes`. Les directives de CODEBUDDY.md acceptent les chemins relatifs (`@path/to/file`), ceux du HOME (`@~/…`) et les chemins absolus (`@//…`), jusqu’à cinq niveaux. `src/context/instruction-file-guard.ts` réserve les imports externes aux dossiers de confiance ou aux instructions de l’opérateur (`~/.codebuddy`, `~/.claude`) et refuse les fichiers d’identifiants.
@@ -152,6 +173,18 @@ Les autres raccourcis incluent `/compact [level]`, `/config [set] <key> <value>`
 | Modes agent et plan | plan, code, ask et architect restreignent les outils. `/plan` ouvre une recherche en lecture seule. `submit_plan` demande l’approbation en mémoire. |
 | Modes de permission | `--permission-mode <mode>` sélectionne default, plan, acceptEdits, dontAsk ou bypassPermissions. Le service de confirmation consulte la politique de `src/security/permission-modes.ts`. |
 | Modes sécurité et écriture | Modes suggest, auto-edit et full-auto. La politique `src/security/write-policy.ts` accepte strict (écrire via apply_patch), confirm et off. |
+
+## Quand le terminal demande un accord
+
+Le filtre de l’outil shell examine toute la ligne. Un interdit reconnu entraîne un refus, même si une autre partie est inconnue. Une syntaxe inconnue exige un accord ponctuel au terminal local. Sans personne à ce terminal, la commande est refusée. Une ligne comprise reste soumise aux permissions et au bac à sable.
+
+Sous Bash et les shells POSIX pris en charge, les contrôles portent sur les lignes recollées. Pour revenir au dossier personnel, utiliser `cd ~`. Dans `cd ~/"mon dossier"` ou `cd ~/mon\ dossier`, l’espace appartient au nom du dossier. Sortir de l’espace de travail exige toujours un accord.
+
+Sous cmd et PowerShell, seuls les programmes de [la liste Windows](../src/config/data/windows-programs.json) sont reconnus par leur nom simple. Les arguments peuvent contenir lettres ASCII, chiffres, point, tiret, souligné, deux-points, barres et arobase. Entourer un argument contenant des espaces de guillemets doubles. Les virgules et signes égal ne sont admis qu’entre ces guillemets, avec au moins une espace dans l’argument sous PowerShell. Les chemins relatifs à un lecteur, les barres finales, les alias, les lanceurs et les redirections demandent une revue. Les deux shells admettent les tubes simples, cmd accepte aussi `&&` et `||`. Quand un autre shell lance cmd ou PowerShell, le filtre examine aussi le texte intérieur et demande une revue s’il est entre guillemets.
+
+Pour remplacer la partie commune de la liste, définir par exemple `CODEBUDDY_WINDOWS_PROGRAMS=git,node,npm,dotnet` dans l’environnement de lancement, puis relancer la CLI. Les commandes propres à chaque shell restent disponibles. La CLI ignore les valeurs chargées ensuite depuis le projet. Ne choisir que des programmes dont vous connaissez la provenance et le traitement des arguments.
+
+Le filtre compare la syntaxe aux arguments attendus. Il ne vérifie ni le binaire trouvé dans le PATH, ni les alias personnalisés, ni le contenu ou les effets d’un script. Garder le bac à sable actif et examiner le texte et le dossier avant de donner son accord.
 
 ## Serveur et appareils
 

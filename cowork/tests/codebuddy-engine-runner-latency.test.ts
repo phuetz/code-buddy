@@ -8,11 +8,15 @@ const mocks = vi.hoisted(() => ({
   getDetail: vi.fn(),
 }));
 
-vi.mock('electron', () => {
+vi.mock('electron', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const userData = mkdtempSync(join(tmpdir(), 'cowork-session-'));
   const app = {
     isPackaged: false,
     isReady: () => true,
-    getPath: () => '/tmp',
+    getPath: () => userData,
     getVersion: () => '0.0.0',
   };
   const ipcMain = { on: vi.fn() };
@@ -118,6 +122,10 @@ describe('CodeBuddyEngineRunner startup latency', () => {
       saveMessage: (message) => saved.push(message),
     });
     const session: Session = {
+      intelligence: {
+        thinkingLevel: 'minimal', fastMode: true, executionLocation: 'local', latencyBudgetMs: 700,
+        lastLatency: { firstTokenMs: 5000, setupMs: 2000, measuredAt: 1 },
+      },
       id: 'session-latency',
       title: 'Latency',
       status: 'idle',
@@ -141,6 +149,8 @@ describe('CodeBuddyEngineRunner startup latency', () => {
     personaRelease.resolve();
     await runPromise;
 
+    expect(session.intelligence?.lastLatency?.firstTokenMs).toBeUndefined();
+    expect(session.intelligence?.lastLatency?.setupMs).toBeUndefined();
     expect(startResult).toBe('both');
     expect(adapter.runSession).toHaveBeenCalledTimes(1);
     const options = adapter.runSession.mock.calls[0]?.[3] as {

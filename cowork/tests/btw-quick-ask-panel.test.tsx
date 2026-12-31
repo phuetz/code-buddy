@@ -95,6 +95,7 @@ describe('BtwQuickAsk panel / appshot confirmation and lifecycle', () => {
     });
 
     expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock).toHaveBeenCalledWith('/tmp/x.png');
 
     // 3. State is reset: preview DOM is completely removed
     expect(host.querySelector('[data-testid="appshot-preview"]')).toBeNull();

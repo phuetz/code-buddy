@@ -71,6 +71,9 @@ const ANALYSIS_PATTERNS: { category: string; patterns: RegExp[] }[] = [
   },
 ];
 
+/** An entry of this manager: `- **key**: value [timestamp] [source]`. */
+const ENTRY_LINE = /^-\s*\*\*([^*]+)\*\*:\s*(.+?)(?:\s*\[(\d+)\])?\s*(?:\[(\w+)\])?\s*$/;
+
 // ============================================================================
 // AutoMemoryManager
 // ============================================================================
@@ -123,8 +126,6 @@ export class AutoMemoryManager {
       source: 'user',
     };
 
-    this.memories.set(`${scope}:${key}`, entry);
-
     const memoryPath = this.getMemoryPath(scope);
     const dir = path.dirname(memoryPath);
 
@@ -132,7 +133,9 @@ export class AutoMemoryManager {
       fs.mkdirSync(dir, { recursive: true });
     }
 
-    this.saveMemoryFile(scope);
+    this.saveMemoryFile(scope, key, entry);
+    // Only what reached the file is remembered.
+    this.memories.set(`${scope}:${key}`, entry);
     logger.debug(`Memory written: ${key} (${scope})`, { source: 'AutoMemoryManager' });
   }
 
@@ -199,19 +202,18 @@ export class AutoMemoryManager {
   deleteMemory(key: string, scope?: MemoryScope): boolean {
     if (scope) {
       const compositeKey = `${scope}:${key}`;
-      const deleted = this.memories.delete(compositeKey);
-      if (deleted) {
-        this.saveMemoryFile(scope);
-      }
-      return deleted;
+      if (!this.memories.has(compositeKey)) return false;
+      this.saveMemoryFile(scope, key);
+      return this.memories.delete(compositeKey);
     }
 
     // Try all scopes
     let deleted = false;
     for (const s of ['user', 'project', 'local'] as MemoryScope[]) {
       const compositeKey = `${s}:${key}`;
-      if (this.memories.delete(compositeKey)) {
-        this.saveMemoryFile(s);
+      if (this.memories.has(compositeKey)) {
+        this.saveMemoryFile(s, key);
+        this.memories.delete(compositeKey);
         deleted = true;
       }
     }
@@ -249,8 +251,7 @@ export class AutoMemoryManager {
       const lines = content.split('\n');
 
       for (const line of lines) {
-        // Parse entries in format: - **key**: value [timestamp] [source]
-        const match = line.match(/^-\s*\*\*([^*]+)\*\*:\s*(.+?)(?:\s*\[(\d+)\])?\s*(?:\[(\w+)\])?\s*$/);
+        const match = line.match(ENTRY_LINE);
         if (match) {
           const key = match[1];
           const value = match[2];
@@ -272,25 +273,38 @@ export class AutoMemoryManager {
     }
   }
 
-  private saveMemoryFile(scope: MemoryScope): void {
+  /**
+   * Apply one change (no entry: removal). The file is shared with other
+   * writers (memory consolidation): every other line stays as it is.
+   */
+  private saveMemoryFile(scope: MemoryScope, changedKey: string, entry?: MemoryEntry): void {
     const memoryPath = this.getMemoryPath(scope);
-    const entries = this.listMemories(scope);
 
-    let content = `# Code Buddy Auto-Memory (${scope})\n\n`;
-    content += `## Memories\n\n`;
-
-    for (const entry of entries) {
-      content += `- **${entry.key}**: ${entry.value} [${entry.timestamp}] [${entry.source}]\n`;
+    let existing = '';
+    try {
+      existing = fs.readFileSync(memoryPath, 'utf-8');
+    } catch (error) {
+      // Only a missing file may be created: an unreadable one is not replaced.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
 
-    content += `\n---\n*Last updated: ${new Date().toISOString()}*\n`;
-
-    const dir = path.dirname(memoryPath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    let pending = entry ? `- **${entry.key}**: ${entry.value} [${entry.timestamp}] [${entry.source}]` : '';
+    let written = false;
+    const lines: string[] = [];
+    for (const line of (existing || `# Code Buddy Auto-Memory (${scope})\n\n## Memories\n`).split('\n')) {
+      if (ENTRY_LINE.exec(line)?.[1] !== changedKey) {
+        lines.push(line);
+      } else if (entry && !written) {
+        lines.push(pending);
+        written = true;
+      }
     }
+    while (lines.at(-1) === '') lines.pop();
+    if (written) pending = '';
+    if (pending) lines.push(pending);
 
-    writeFileAtomicSync(memoryPath, content, { mode: 0o600 });
+    fs.mkdirSync(path.dirname(memoryPath), { recursive: true });
+    writeFileAtomicSync(memoryPath, `${lines.join('\n')}\n`, { mode: 0o600 });
   }
 }
 

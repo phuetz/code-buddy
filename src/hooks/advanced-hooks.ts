@@ -1,3 +1,6 @@
+import { hookCommandRefusal, spawnHook } from './hook-process.js';
+import { interpretHookOutput } from './hook-output.js';
+import { stopTimedOutChild } from '../utils/child-timeout.js';
 /**
  * Advanced Hook System
  *
@@ -10,8 +13,7 @@
  * one-shot hooks, and a registry for CRUD operations.
  */
 
-import { buildHookEnv, canExecuteLoadedHook } from './project-hook-config.js';
-import { spawn } from 'child_process';
+import { buildHookEnv, canExecuteLoadedHook, hookShell } from './project-hook-config.js';
 import { logger } from '../utils/logger.js';
 
 // ============================================================================
@@ -68,6 +70,16 @@ export interface HookContext {
 // AdvancedHookRunner
 // ============================================================================
 
+/** A refusal keeps the explanation written by the hook, never another decision. */
+function denialContext(body: string): Pick<HookDecision, 'additionalContext'> {
+  try {
+    const parsed = JSON.parse(body.trim()) as { additionalContext?: unknown } | null;
+    return typeof parsed?.additionalContext === 'string' ? { additionalContext: parsed.additionalContext } : {};
+  } catch {
+    return {};
+  }
+}
+
 export class AdvancedHookRunner {
   private workingDirectory: string;
   private timeout: number;
@@ -84,7 +96,9 @@ export class AdvancedHookRunner {
     if (!canExecuteLoadedHook(hook)) return { action: 'allow' };
     switch (hook.type) {
       case 'command':
-        return this.runCommandHook(hook, context);
+        return this.runCommandHook(hook, context).catch(() => ({
+          action: process.env.CODEBUDDY_HOOKS_STRICT === 'true' ? 'deny' : 'allow',
+        }));
       case 'prompt':
         return this.runPromptHook(hook, context);
       case 'agent':
@@ -126,17 +140,25 @@ export class AdvancedHookRunner {
   }
 
   private async runCommandHook(hook: AdvancedHook, context: HookContext): Promise<HookDecision> {
+    const failure: HookDecision = { action: process.env.CODEBUDDY_HOOKS_STRICT === 'true' ? 'deny' : 'allow' };
     if (!hook.command) {
       logger.warn(`Command hook "${hook.name}" has no command`, { source: 'AdvancedHookRunner' });
-      return { action: 'allow' };
+      return failure;
     }
 
+    const refusal = await hookCommandRefusal(this.workingDirectory, hook.command);
+    if (refusal) {
+      logger.warn(`Command hook "${hook.name}" refused: ${refusal}`, { source: 'AdvancedHookRunner' });
+      return { action: 'deny' };
+    }
     return new Promise<HookDecision>((resolve) => {
       let timedOut = false;
 
-      const child = spawn(hook.command!, [], {
+      const shell = hookShell(hook.command!);
+      const child = spawnHook(shell.executable, shell.args, {
         cwd: this.workingDirectory,
-        shell: true,
+        ...shell.options,
+        windowsHide: true,
         env: {
           ...buildHookEnv(),
           HOOK_EVENT: context.event,
@@ -148,9 +170,11 @@ export class AdvancedHookRunner {
       let stdout = '';
       let stderr = '';
 
-      const timeoutId = setTimeout(() => {
+      const timeoutId = setTimeout(async () => {
         timedOut = true;
-        child.kill('SIGTERM');
+        await stopTimedOutChild(child);
+        logger.warn(`Command hook "${hook.name}" timed out`, { source: 'AdvancedHookRunner' });
+        resolve(failure);
       }, this.timeout);
 
       child.stdout?.on('data', (data: Buffer) => {
@@ -164,25 +188,29 @@ export class AdvancedHookRunner {
       child.on('close', (code) => {
         clearTimeout(timeoutId);
 
-        if (timedOut) {
-          logger.warn(`Command hook "${hook.name}" timed out`, { source: 'AdvancedHookRunner' });
-          resolve({ action: 'allow' });
-          return;
-        }
+        if (timedOut) return;
 
         if (code !== 0) {
           logger.warn(`Command hook "${hook.name}" exited with code ${code}: ${stderr}`, { source: 'AdvancedHookRunner' });
-          resolve({ action: 'allow' });
+          resolve(code === 2 ? { action: 'deny' } : failure);
           return;
         }
 
+        if (!interpretHookOutput(stdout).allowed) {
+          resolve({ action: 'deny', ...denialContext(stdout) });
+          return;
+        }
         try {
           const decision = JSON.parse(stdout.trim()) as HookDecision;
-          if (decision.action && ['allow', 'deny', 'ask'].includes(decision.action)) {
+          if (!decision?.action) {
+            resolve({ action: 'allow' });
+            return;
+          }
+          if (['allow', 'deny', 'ask'].includes(decision.action)) {
             resolve(decision);
           } else {
             logger.warn(`Command hook "${hook.name}" returned invalid action`, { source: 'AdvancedHookRunner' });
-            resolve({ action: 'allow' });
+            resolve(failure);
           }
         } catch {
           // Non-JSON output: if exit code 0, allow; non-zero handled above
@@ -191,9 +219,10 @@ export class AdvancedHookRunner {
       });
 
       child.on('error', (error) => {
+        if (timedOut) return;
         clearTimeout(timeoutId);
         logger.warn(`Command hook "${hook.name}" failed: ${error.message}`, { source: 'AdvancedHookRunner' });
-        resolve({ action: 'allow' });
+        resolve(failure);
       });
     });
   }

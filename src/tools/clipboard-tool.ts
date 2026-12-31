@@ -88,28 +88,20 @@ export class ClipboardTool {
 
       if (platform === 'darwin') {
         const proc = spawn('pbcopy');
-        proc.stdin.write(text);
-        proc.stdin.end();
-        await this.waitForProcess(proc);
+        await this.waitForProcess(proc, text);
       } else if (platform === 'linux') {
         try {
           const proc = spawn('xclip', ['-selection', 'clipboard']);
-          proc.stdin.write(text);
-          proc.stdin.end();
-          await this.waitForProcess(proc);
+          await this.waitForProcess(proc, text);
         } catch {
           const proc = spawn('xsel', ['--clipboard', '--input']);
-          proc.stdin.write(text);
-          proc.stdin.end();
-          await this.waitForProcess(proc);
+          await this.waitForProcess(proc, text);
         }
       } else if (platform === 'win32') {
         // SECURITY: Use stdin to pass text instead of embedding in command string
         // This prevents PowerShell injection attacks from malicious text content
         const proc = spawn('powershell', ['-command', '$input | Set-Clipboard']);
-        proc.stdin.write(text);
-        proc.stdin.end();
-        await this.waitForProcess(proc);
+        await this.waitForProcess(proc, text);
       } else {
         return {
           success: false,
@@ -456,7 +448,7 @@ end try`;
   /**
    * Helper to wait for a spawned process
    */
-  private waitForProcess(proc: ReturnType<typeof spawn>): Promise<void> {
+  private waitForProcess(proc: ReturnType<typeof spawn>, text: string): Promise<void> {
     return new Promise((resolve, reject) => {
       proc.on('close', (code) => {
         if (code === 0) {
@@ -466,6 +458,8 @@ end try`;
         }
       });
       proc.on('error', reject);
+      proc.stdin?.on?.('error', reject);
+      proc.stdin?.end(text);
     });
   }
 

@@ -6,7 +6,6 @@
  * that cannot modify the filesystem or system state.
  */
 
-import { logger } from '../utils/logger.js';
 import { parseBashCommand, type ParsedCommand } from './bash-parser.js';
 
 // ============================================================================
@@ -92,7 +91,6 @@ export class SafeBinariesChecker {
   private static instance: SafeBinariesChecker | null = null;
 
   private safeBinaries: Set<string>;
-  private customized = false;
 
   private constructor() {
     this.safeBinaries = new Set(SAFE_BINARIES);
@@ -121,26 +119,6 @@ export class SafeBinariesChecker {
     if (!trimmed) return false;
 
     return this.isEntireExpressionSafe(trimmed);
-  }
-
-  getSafeBinaries(): string[] {
-    return Array.from(this.safeBinaries).sort();
-  }
-
-  addSafeBinary(name: string): void {
-    this.safeBinaries.add(name);
-    this.customized = true;
-    logger.debug('Added safe binary', { name });
-  }
-
-  removeSafeBinary(name: string): void {
-    this.safeBinaries.delete(name);
-    this.customized = true;
-    logger.debug('Removed safe binary', { name });
-  }
-
-  isCustomized(): boolean {
-    return this.customized;
   }
 
   private isEntireExpressionSafe(command: string): boolean {

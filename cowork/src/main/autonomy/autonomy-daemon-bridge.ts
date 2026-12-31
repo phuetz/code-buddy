@@ -18,10 +18,12 @@
  */
 
 import { AUTONOMY_LOCAL_MODEL } from '../../shared/model-data';
-import { execFile } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import os from 'os';
 import * as path from 'path';
+import { killProcessTree } from '../studio/child-env';
+import { logWarn } from '../utils/logger';
 import { loadCoreModule, resolveCoreEntry } from '../utils/core-loader';
 
 export const AUTONOMY_SERVICE_NAME = 'codebuddy-autonomy';
@@ -176,7 +178,8 @@ export function resolveNodeBinary(): { execPath: string; electronAsNode: boolean
     return { execPath: process.execPath, electronAsNode: false };
   }
   const probe = process.platform === 'win32' ? 'node.exe' : 'node';
-  for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {
+  for (const entry of (process.env.PATH ?? '').split(path.delimiter)) {
+    const dir = process.platform === 'win32' ? entry.replace(/^"([^"]*)"$/, '$1') : entry;
     if (!dir) continue;
     const candidate = path.join(dir, probe);
     try {
@@ -335,12 +338,33 @@ export async function uninstallAutonomyServiceForReview(): Promise<AutonomyServi
   }
 }
 
+const activeTicks = new Set<ChildProcess>();
+let stopping = false;
+
+export function stopAutonomyTicks(): void {
+  // before-quit can still receive IPC while awaiting cleanup.
+  if (stopping) return;
+  stopping = true;
+  for (const child of activeTicks) {
+    try {
+      // A child can exit before execFile finishes draining its pipes. Never
+      // target a recycled pid, or a POSIX group we did not create.
+      if (child.killed || child.exitCode != null || child.signalCode != null) continue;
+      if (process.platform === 'win32') killProcessTree(child);
+      else child.kill();
+    } catch (error) {
+      logWarn('[Autonomy] Failed to stop tick:', error);
+    }
+  }
+}
+
 /**
  * Run exactly one autonomous tick through the real CLI (`autonomy run --json`),
  * so a GUI tick exercises the same claim → model-ladder → executor path the
  * daemon uses. Returns the parsed DaemonRunSummary.
  */
 export async function runAutonomyTickForReview(dir?: string): Promise<AutonomyTickReview> {
+  if (stopping) return { ok: false, error: 'Cowork is shutting down.' };
   const script = resolveCoreEntry();
   if (!script) {
     return { ok: false, error: 'Built Code Buddy CLI not found (run `npm run build` in the core repo first).' };
@@ -353,7 +377,7 @@ export async function runAutonomyTickForReview(dir?: string): Promise<AutonomyTi
   const args = [script, 'autonomy', 'run', '--json', ...(dir?.trim() ? ['--dir', dir.trim()] : [])];
   try {
     const stdout = await new Promise<string>((resolve, reject) => {
-      execFile(
+      const child = execFile(
         node.execPath,
         args,
         {
@@ -362,10 +386,12 @@ export async function runAutonomyTickForReview(dir?: string): Promise<AutonomyTi
           env: { ...process.env, ...(node.electronAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
         },
         (error, out, errOut) => {
+          activeTicks.delete(child);
           if (error) reject(new Error(`${error.message}${errOut ? `\n${errOut.slice(0, 2000)}` : ''}`));
           else resolve(out);
         },
       );
+      activeTicks.add(child);
     });
     return parseTickSummary(stdout);
   } catch (err) {

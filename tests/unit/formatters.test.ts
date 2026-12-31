@@ -27,6 +27,7 @@
  *    - Markdown output
  */
 
+import { execSync, spawnSync } from 'child_process';
 import {
   detectLanguage,
   formatCode,
@@ -60,6 +61,7 @@ import {
 
 // Mock child_process to avoid external dependencies
 jest.mock('child_process', () => ({
+  spawnSync: jest.fn(() => ({ status: 1 })),
   execSync: jest.fn(() => {
     throw new Error('External formatter not available');
   }),
@@ -485,6 +487,28 @@ describe('Code Formatter', () => {
   });
 
   describe('checkFormatters', () => {
+    it.each([true, false])('uses the reviewed npx arguments with local-only set to %s', local => {
+      vi.stubEnv('CODEBUDDY_LOCAL_ONLY', String(local));
+      vi.stubEnv('CODEBUDDY_LLM_LOCAL_ONLY', undefined);
+      try {
+        vi.mocked(execSync).mockClear();
+        vi.mocked(spawnSync).mockClear();
+        checkFormatters();
+        formatCode('const n = 1;', 'typescript');
+        const npx = local ? 'npx --offline' : 'npx';
+        expect(vi.mocked(execSync).mock.calls.map(([command]) => command)).toEqual([
+          npx + ' prettier --version', 'python -m black --version', npx + ' eslint --version',
+        ]);
+        const prefix = local ? ['--offline', 'prettier'] : ['prettier'];
+        expect(vi.mocked(spawnSync).mock.calls).toHaveLength(1);
+        const [command, args] = vi.mocked(spawnSync).mock.calls[0]!;
+        expect(command).toBe('npx');
+        expect(Array.isArray(args) && args.slice(0, prefix.length)).toEqual(prefix);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should return object with formatter availability', () => {
       const available = checkFormatters();
 

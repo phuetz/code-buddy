@@ -1,3 +1,7 @@
+import { importedHostRefusal } from '../../security/imported-skill-host.js';
+import { shellKind } from '../../security/bash-parser.js';
+import { analyzeShellCommand } from '../../security/command-analysis.js';
+import { getShellConfiguration } from '../../utils/shell-configuration.js';
 /**
  * Runtime bridge between ExecPolicy and the native workspace sandbox.
  *
@@ -8,9 +12,9 @@
 
 import { initializeExecPolicy, type ExecPolicy, type ShellPolicyEvaluation } from '../../sandbox/execpolicy.js';
 import {
+  createSandboxConfigForMode,
   createSandboxForMode,
   detectCapabilities,
-  projectMetadataReadOnlyPaths,
   sandboxCapabilityProbeInstalled,
   type OSSandboxResult,
 } from '../../sandbox/os-sandbox.js';
@@ -145,7 +149,7 @@ function resolveExecutableIdentities(
   env: Record<string, string>,
 ): ExecutableIdentity[] {
   return [
-    resolveExecutableIdentity('bash', cwd, env),
+    resolveExecutableIdentity(getShellConfiguration().executable, cwd, env),
     ...segments
       .map((segment) => segment[0])
       .filter((token): token is string => Boolean(token))
@@ -202,10 +206,11 @@ function asksOnlyForPackageScript(policy: ExecPolicy, command: string, evaluatio
 
 export async function evaluateShellExecution(
   command: string,
-  cwd: string
+  cwd: string,
+  parsed = analyzeShellCommand(command, cwd, getShellConfiguration().executable),
 ): Promise<RuntimeShellPolicyEvaluation> {
   const policy = await initializeExecPolicy();
-  const baseEvaluation = policy.evaluateShellCommand(command, cwd);
+  const baseEvaluation = policy.evaluateShellCommand(command, cwd, getShellConfiguration().executable, parsed);
   const environment = runtimeEnvironment();
   const executableIdentities = resolveExecutableIdentities(
     baseEvaluation.parsedSegments,
@@ -232,7 +237,7 @@ export async function evaluateShellExecution(
     };
   }
 
-  const declarative = checkDeclarativePermission('Bash', { command }, cwd);
+  const declarative = checkDeclarativePermission('Bash', { command }, cwd, parsed);
   if (declarative === 'deny') {
     return {
       ...evaluation,
@@ -303,8 +308,8 @@ export async function evaluateShellExecution(
   // `allow` means "no approval needed", not "escape confinement". This is
   // intentionally stricter than the legacy SafeBinaries path: even `cat` and
   // `git status` run with workspace-scoped reads, no network, and protected
-  // agent/VCS metadata. Direct host execution is reserved for an exact,
-  // auditable escalation after an `ask` or a real sandbox boundary failure.
+  // agent/VCS metadata. Only a direct policy question or an unavailable
+  // backend can lead to host approval. A sandbox refusal is final.
   if (evaluation.action === 'allow') {
     return {
       ...marked,
@@ -315,15 +320,46 @@ export async function evaluateShellExecution(
   return marked;
 }
 
-/** Same unavailable reason as executeInWorkspaceSandbox, without running a command. */
-export async function workspaceSandboxUnavailableReason(): Promise<string | null> {
-  const capabilities = await detectCapabilities();
-  if (capabilities.recommended !== 'none') return null;
-  // executeInWorkspaceSandbox honors a test probe before SSH. Without a probe,
-  // an explicit SSH backend is the sandbox, so a missing native backend is not
-  // the reason the command will use.
-  if (!sandboxCapabilityProbeInstalled() && resolveExplicitSshSandboxRequest()) return null;
-  return 'No native or Docker workspace sandbox is available';
+function dockerInterpreter(command: string) {
+  const host = getShellConfiguration();
+  if (host.shell === 'bash') return shellKind(host.executable) === 'posix' ? host : undefined;
+  if (/^(?:git|node|npm|pnpm|yarn|rg|python3?|dotnet|cargo|go|tsc)(?: +[\w./:@-][\w./:@=~-]*)* *$/.test(command)) {
+    return { shell: 'bash' as const, executable: '/bin/sh', argsPrefix: ['-c'] };
+  }
+  return undefined;
+}
+
+const incompatibleShell = 'Le bac Docker Linux ne prend pas en charge cet interpréteur ou cette commande PowerShell ou cmd, y compris les sondes natives de dossier. Un accord est requis pour utiliser l’hôte.';
+
+const noBackend = 'No native or Docker workspace sandbox is available';
+
+/** A policy refusal cannot be turned into permission to run on the host. */
+export async function workspaceSandboxIssue(command?: string, cwd?: string): Promise<SandboxedExecution | null> {
+  return sandboxIssueForBackend((await detectCapabilities()).recommended, command, cwd);
+}
+
+async function sandboxIssueForBackend(
+  recommended: OSSandboxResult['backend'], command?: string, cwd?: string,
+): Promise<SandboxedExecution | null> {
+  const ssh = resolveExplicitSshSandboxRequest();
+  const refusal = ssh && importedHostRefusal();
+  if (refusal) return { available: false, reason: refusal.error };
+  if (protectedUserDataPaths().length && (ssh || recommended === 'docker' || recommended === 'none')) {
+    return { available: false, reason: USER_DATA_REFUSAL };
+  }
+  if (cwd && !ssh) {
+    try { await createSandboxConfigForMode('workspace-write', cwd); }
+    catch (error) { return { available: false, reason: error instanceof Error ? error.message : String(error) }; }
+  }
+  if (recommended === 'docker' && command && !ssh && !dockerInterpreter(command)) {
+    return { available: false, unavailableBackend: true, reason: incompatibleShell };
+  }
+  if (recommended !== 'none' || (!sandboxCapabilityProbeInstalled() && ssh)) return null;
+  return { available: false, unavailableBackend: true, reason: noBackend };
+}
+
+export async function workspaceSandboxUnavailableReason(command?: string, cwd?: string): Promise<string | null> {
+  return (await workspaceSandboxIssue(command, cwd))?.reason ?? null;
 }
 
 /**
@@ -345,36 +381,36 @@ export function executableIdentitiesStillMatch(
 
 /**
  * Run inside the Codex-style workspace-write profile.  This function never
- * falls back to direct execution: if OS isolation is unavailable the caller
- * must request a precise unsandboxed escalation.
+ * falls back to direct execution. Only unavailableBackend permits the
+ * caller to consider asking for explicit host approval.
  */
 export async function executeInWorkspaceSandbox(
   command: string,
   cwd: string,
   timeout: number,
   signal?: AbortSignal,
+  visibleFiles: string[] = [],
 ): Promise<SandboxedExecution> {
   // An installed probe that reports no backend must not fall through to the
   // host Docker daemon. With no probe, this block is skipped.
   if (sandboxCapabilityProbeInstalled()) {
     const forced = await detectCapabilities();
     if (forced.recommended === 'none') {
-      return {
-        available: false,
-        reason: 'No native or Docker workspace sandbox is available',
-        unavailableBackend: true,
-      };
+      return (await sandboxIssueForBackend(forced.recommended, command, cwd)) ?? { available: false, reason: noBackend };
     }
   }
 
   const sshRequest = resolveExplicitSshSandboxRequest();
   if (sshRequest) {
+    const refusal = importedHostRefusal();
+    if (refusal) return { available: false, reason: refusal.error };
     if (protectedUserDataPaths().length > 0) return { available: false, reason: USER_DATA_REFUSAL };
     const ssh = createSshSandbox({
       catalog: sshRequest.catalog,
       defaultHost: sshRequest.host || undefined,
     });
     const result = await ssh.execute(command, {
+      env: { CODEBUDDY_TOOL_SUBPROCESS: CONTROLLED_SUBPROCESS_ENV.CODEBUDDY_TOOL_SUBPROCESS! },
       timeout,
       ...(signal ? { signal } : {}),
     });
@@ -399,12 +435,7 @@ export async function executeInWorkspaceSandbox(
   // (CI=true, NO_COLOR=1, GIT_TERMINAL_PROMPT=0, …): the native sandbox used
   // to receive only the policy-filtered env, so a sandboxed `printenv NO_COLOR`
   // differed from a direct one.
-  const shellEnv = { ...getShellEnvPolicy().buildEnv(getFilteredEnv()), ...CONTROLLED_SUBPROCESS_ENV };
-  const env = Object.fromEntries(
-    Object.entries(shellEnv).filter(
-      (entry): entry is [string, string] => typeof entry[1] === 'string'
-    )
-  );
+  const env = runtimeEnvironment();
   let sandbox;
   try {
     sandbox = await createSandboxForMode('workspace-write', cwd);
@@ -415,12 +446,19 @@ export async function executeInWorkspaceSandbox(
     timeout,
     allowUnsandboxed: false,
     env,
+    visibleFiles,
     ...(signal ? { abortSignal: signal } : {}),
   });
 
   if (!(await sandbox.isAvailable()) || sandbox.getBackend() === 'docker') {
     if (protectedUserDataPaths().length > 0) {
       return { available: false, reason: `${USER_DATA_REFUSAL} A native read-only mount backend is required for this coding turn.` };
+    }
+    const shell = dockerInterpreter(command);
+    if (!shell) {
+      // Match the preview: an absent backend cannot reject a shell dialect.
+      const reason = sandbox.getBackend() === 'none' ? noBackend : incompatibleShell;
+      return { available: false, unavailableBackend: true, reason };
     }
     const configuredImage = process.env.CODEBUDDY_SANDBOX_IMAGE?.trim();
     const [dockerAvailable, hasDedicatedImage] = await Promise.all([
@@ -439,12 +477,10 @@ export async function executeInWorkspaceSandbox(
     if (!Array.isArray(readOnlyRoots)) return { available: false, reason: readOnlyRoots.error };
     const docker = new DockerSandbox({
       image,
+      shell,
       workspaceMount: cwd,
       preserveWorkspacePath: true,
-      workspaceReadOnly: [
-        '.git', '.codebuddy', '.agents', '.ssh', '.gnupg', '.aws',
-        ...projectMetadataReadOnlyPaths(cwd).map(metadata => path.relative(cwd, metadata)),
-      ],
+      visibleFiles,
       networkEnabled: false,
       readOnly: true,
       memoryLimit: process.env.CODEBUDDY_SANDBOX_MEMORY || '8g',
@@ -469,7 +505,7 @@ export async function executeInWorkspaceSandbox(
     if (!dockerAvailable) {
       return {
         available: false,
-        reason: 'No native or Docker workspace sandbox is available',
+        reason: noBackend,
         unavailableBackend: true,
       };
     }
@@ -496,24 +532,25 @@ export async function executeInWorkspaceSandbox(
     return {
       available: false,
       reason: 'The sandbox backend refused isolation; direct fallback was not used',
-      unavailableBackend: true,
     };
   }
   return { available: true, result };
 }
 
-/** Best-effort distinction used to offer a precise escalation after sandbox denial. */
-export function isSandboxBoundaryFailure(result: OSSandboxResult): boolean {
-  if (result.backend === 'ssh') return false;
+/** Diagnostic only. A child process cannot authorize a host retry through stderr. */
+export function isSandboxBoundaryFailure(result: OSSandboxResult, _command?: string, _cwd?: string): boolean {
+  // Seatbelt masks whole roots. Neither shell text nor child-controlled stderr
+  // can prove a host retry would leave those files hidden.
+  if (result.backend === 'ssh' || result.backend === 'seatbelt') return false;
   if (result.exitCode === 0) return false;
   // Shell/application failures are not proof that the sandbox denied access.
   // In particular, 126/127 used to trigger a host retry for any missing or
   // non-executable command. That turns an ordinary typo (or hostile script)
   // into an escalation prompt. Match Codex's conservative denial heuristic:
-  // only an explicit boundary diagnostic below may request a retry.
+  // only an explicit boundary diagnostic below is reported as such.
   const diagnostic = result.stderr.toLowerCase();
   // POSIX shells use status 2 for a failed redirection on a read-only mount.
-  // Offer the same forced confirmation as mkdir/rm, never an automatic retry.
+  // Report that boundary like mkdir/rm.
   if ((result.exitCode === 2 && !diagnostic.includes('read-only file system')) || result.exitCode === 126 || result.exitCode === 127) {
     return false;
   }

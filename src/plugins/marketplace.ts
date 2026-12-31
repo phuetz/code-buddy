@@ -799,6 +799,9 @@ export class PluginMarketplace extends EventEmitter {
       throw new Error(`Tool not found: ${name}`);
     }
 
+    const { importedHostRefusal } = await import('../security/imported-skill-host.js');
+    const refusal = importedHostRefusal();
+    if (refusal) throw new Error(refusal.error);
     return context ? tool.tool.execute(params, context) : tool.tool.execute(params);
   }
 

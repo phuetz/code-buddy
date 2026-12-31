@@ -6,6 +6,7 @@
  * Extracted from CodeBuddyAgent for better modularity and testability.
  */
 
+import { isPermissionBypassDisabled } from '../config/managed-settings.js';
 import { EventEmitter } from "events";
 import {
   CostTracker,
@@ -82,7 +83,9 @@ export class AgentState extends EventEmitter {
     this.config = { ...DEFAULT_AGENT_CONFIG, ...options };
 
     // Apply YOLO mode if set in environment or options
-    if (process.env.YOLO_MODE === "true" || options.yoloMode) {
+    if (isPermissionBypassDisabled()) {
+      this.config.yoloMode = false;
+    } else if (process.env.YOLO_MODE === "true" || options.yoloMode) {
       this.config = { ...this.config, ...YOLO_CONFIG };
     }
 
@@ -115,6 +118,7 @@ export class AgentState extends EventEmitter {
    * Update configuration
    */
   updateConfig(updates: Partial<AgentConfig>): void {
+    if (updates.yoloMode && isPermissionBypassDisabled()) return;
     const oldConfig = { ...this.config };
     this.config = { ...this.config, ...updates };
     this.emit("config:updated", { old: oldConfig, new: this.config });
@@ -140,6 +144,7 @@ export class AgentState extends EventEmitter {
    * Enable or disable YOLO mode
    */
   setYoloMode(enabled: boolean): void {
+    if (enabled && isPermissionBypassDisabled()) return;
     if (enabled) {
       this.updateConfig(YOLO_CONFIG);
     } else {

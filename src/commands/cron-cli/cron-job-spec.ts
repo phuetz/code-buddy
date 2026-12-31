@@ -201,7 +201,8 @@ export function buildCronJobUpdates(job: CronJob, opts: CronUpdateOptions, sourc
     opts.message !== undefined ||
     opts.watchdog !== undefined ||
     opts.script !== undefined ||
-    opts.skill !== undefined;
+    opts.skill !== undefined ||
+    opts.skillRequest !== undefined;
   if (taskGiven) {
     const taskResult = buildCronTask(opts, 'cron update', false, source);
     if ('error' in taskResult) return taskResult;
@@ -278,6 +279,9 @@ function buildCronTask(
   messageRequired: boolean,
   source: CronSpecSource,
 ): { task: CronJob['task'] } | { error: string } {
+  if (opts.skillRequest !== undefined && opts.skill === undefined) {
+    return { error: `${ctx}: --skill-request requires --skill` };
+  }
   const provided = [opts.message, opts.watchdog, opts.script, opts.skill].filter(
     (v) => v !== undefined,
   );

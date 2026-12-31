@@ -1,5 +1,6 @@
 import { modelHttp } from '../providers/model-http.js';
 import { safeGitCommand } from '../utils/git-safety.js';
+import { readGitMention } from './git-mention.js';
 import fs from "fs-extra";
 import * as path from "path";
 import { exec, execFile } from "child_process";
@@ -417,48 +418,17 @@ export class ContextMentionParser {
   }
 
   /**
-   * @git log|diff|blame [args] — run git commands with custom arguments.
+   * @git log|diff|blame [args] — without a shell, with the arguments which
+   * git-mention.ts accepts.
    */
   private async resolveGitExtended(subcommand: string, args: string, original: string): Promise<MentionContext> {
-    // Sanitize: only allow safe git subcommands
-    const allowedSubcommands = ['log', 'diff', 'blame'];
-    if (!allowedSubcommands.includes(subcommand)) {
-      throw new Error(`Unsupported git subcommand: ${subcommand}. Allowed: ${allowedSubcommands.join(', ')}`);
-    }
-
-    // Build the command with safe defaults
-    let gitCmd = `git ${subcommand}`;
-    if (args) {
-      // Basic sanitization: disallow shell metacharacters
-      const sanitizedArgs = args.replace(/[;&|`$(){}]/g, '');
-      gitCmd += ` ${sanitizedArgs}`;
-    } else {
-      // Sensible defaults per subcommand
-      switch (subcommand) {
-        case 'log':
-          gitCmd = 'git log --oneline -20';
-          break;
-        case 'diff':
-          gitCmd = 'git diff';
-          break;
-        case 'blame':
-          // blame needs a file argument
-          throw new Error('@git blame requires a file path argument, e.g. @git blame src/index.ts');
-      }
-    }
-
-    try {
-      const { stdout, stderr } = await execAsync(safeGitCommand(gitCmd), { maxBuffer: 512 * 1024 });
-      const output = (stdout || stderr || '(empty)').slice(0, 50000); // Limit output
-      return {
-        type: 'git',
-        original,
-        resolved: `${subcommand} ${args}`.trim(),
-        content: `Git ${subcommand}${args ? ' ' + args : ''}:\n\`\`\`\n${output}\n\`\`\``,
-      };
-    } catch (error: unknown) {
-      throw new Error(`Git ${subcommand} failed: ${getErrorMessage(error)}`);
-    }
+    const output = (await readGitMention(subcommand, args, this.projectRoot) || '(empty)').slice(0, 50000); // Limit output
+    return {
+      type: 'git',
+      original,
+      resolved: `${subcommand} ${args}`.trim(),
+      content: `Git ${subcommand}${args ? ' ' + args : ''}:\n\`\`\`\n${output}\n\`\`\``,
+    };
   }
 
   /**
@@ -657,7 +627,7 @@ Examples:
   "Refactor @symbol:UserService to use dependency injection"
   "How does this compare to @web React Server Components best practices"
   "Based on @terminal output, what went wrong?"
-  "@git blame src/index.ts — who wrote this code?"
+  "Who wrote this code? @git blame src/index.ts"
 `;
   }
 }

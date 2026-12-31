@@ -13,6 +13,7 @@
  * outils de fichier. Ne rouvrir une exemption qu'avec une analyse complète du
  * contexte shell (guillemets, substitutions, commandes composées).
  */
+import { bashExecutable, hasBash } from '../setup/platform-fixtures.js';
 import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { DANGEROUS_BASH_PATTERNS } from '../../src/security/dangerous-patterns.js';
@@ -42,9 +43,9 @@ describe('relecture : faux heredoc et validation brute conservatrice', () => {
     expect(pattern!.pattern.test(command)).toBe(true);
   });
 
-  it.skipIf(process.platform === 'win32')('prouve la substitution Bash et garde le vrai heredoc comme témoin littéral', () => {
-    const run = (command: string) => execFileSync('/bin/bash', ['--noprofile', '--norc', '-c', command], {
-      encoding: 'utf8', timeout: 5000, env: { PATH: '/usr/bin:/bin' },
+  it.skipIf(process.platform === 'win32' && !hasBash())('prouve la substitution Bash et garde le vrai heredoc comme témoin littéral', () => {
+    const run = (command: string) => execFileSync(bashExecutable(), ['--noprofile', '--norc', '-c', command], {
+      encoding: 'utf8', timeout: 5000, env: { PATH: '/usr/bin:/bin', HOME: process.env.HOME, TEMP: process.env.TEMP, TMP: process.env.TMP, SystemRoot: process.env.SystemRoot },
     });
     expect(run(QUOTED_LOOKALIKE)).toBe("text; cat << 'EOF'\nQA_SUBSTITUTION_EXECUTED\nEOF\n");
     expect(run(LITERAL_HEREDOC)).toBe(`${SUBSTITUTION}\n`);

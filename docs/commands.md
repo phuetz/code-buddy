@@ -31,7 +31,7 @@
 | Command | Description |
 |:--------|:------------|
 | `/pr [title] [--draft]` | Create GitHub/GitLab PR from current branch |
-| `/lint [run\|fix\|detect]` | Auto-detect and run project linters (eslint, ruff, clippy, golangci-lint, rubocop, phpstan) |
+| `/lint [run\|fix\|detect]` | Auto-detect and run project linters (eslint, ruff, clippy, golangci-lint, rubocop, phpstan). `fix` gives ESLint, Ruff and RuboCop a list of ordinary files: no link, protected file or file ignored by Git |
 | `/bug [severity]` | Run bug finder with optional severity filter |
 | `/conflicts` | Resolve Git merge conflicts |
 | `/replace` | Codebase-wide find and replace |

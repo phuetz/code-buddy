@@ -1,3 +1,4 @@
+import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -8,8 +9,8 @@ import { DataAnalysisAgent } from '../../src/agent/specialized/data-analysis-age
 let root: string; let cwd: string;
 beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-alias-')); fs.mkdirSync(path.join(root, 'ws')); cwd = process.cwd(); process.chdir(path.join(root, 'ws')); });
 afterEach(() => { process.chdir(cwd); fs.rmSync(root, { recursive: true, force: true }); });
-describe.skipIf(process.platform === 'win32')('workspace aliases cannot reach external files', () => {
-  it('SQL export refuses a dangling symlink before creating its external target', async () => {
+describe('workspace aliases cannot reach external files', () => {
+  it.skipIf(!canCreateSymlink())('SQL export refuses a dangling symlink before creating its external target', async () => {
     const target = path.join(root, 'outside.json'); fs.symlinkSync(target, 'export.json');
     const sql = new SQLAgent(); await sql.initialize();
     try {
