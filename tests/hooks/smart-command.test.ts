@@ -62,6 +62,8 @@ it.each(['system', 'lifecycle'])('passes the same limited JSON context to %s on 
     return original();
   });
   const selectPosix = () => Object.defineProperty(process, 'platform', { ...descriptor, value: 'linux' });
+  // Only after the real check: under a false platform it cannot find git.exe,
+  // so it refuses every hook of a real repository.
   const check = guard.trackedSecretShellRefusal;
   const policy = vi.spyOn(guard, 'trackedSecretShellRefusal').mockImplementationOnce(async cwd => {
     const refusal = await check(cwd);
@@ -69,7 +71,6 @@ it.each(['system', 'lifecycle'])('passes the same limited JSON context to %s on 
     return refusal;
   });
   try {
-    if (kind === 'system') selectPosix();
     const posix = kind === 'system'
       ? await system['executeHook'](hook, { ...input, files: [input.file], oldContent: 'fixture-marker' })
       : await lifecycle['executeCommand'](hook.command, {

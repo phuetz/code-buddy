@@ -540,6 +540,7 @@ describe('BashTool', () => {
     let cwdRoot: string;
 
     beforeEach(() => {
+      // `cd` answers with the full name, also when TEMP is a Windows short name (RUNNER~1).
       cwdRoot = mkdtempSync(path.join(os.tmpdir(), 'codebuddy-bash-cwd-'));
     });
 
@@ -554,8 +555,8 @@ describe('BashTool', () => {
       const result = await bashTool.execute(`cd ${cwdRoot}`);
 
       expect(result.success).toBe(true);
-      expect(result.output).toContain(realpathSync(cwdRoot));
-      expect(bashTool.getCurrentDirectory()).toBe(realpathSync(cwdRoot));
+      expect(result.output).toContain(realpathSync.native(cwdRoot));
+      expect(bashTool.getCurrentDirectory()).toBe(realpathSync.native(cwdRoot));
       expect(process.cwd()).toBe(processDirectory);
     });
 
@@ -566,7 +567,7 @@ describe('BashTool', () => {
       const result = await bashTool.execute(`cd "${target}"`);
 
       expect(result.success).toBe(true);
-      expect(bashTool.getCurrentDirectory()).toBe(realpathSync(target));
+      expect(bashTool.getCurrentDirectory()).toBe(realpathSync.native(target));
     });
 
     it('should handle cd with single-quoted path', async () => {
@@ -576,7 +577,7 @@ describe('BashTool', () => {
       const result = await bashTool.execute(`cd '${target}'`);
 
       expect(result.success).toBe(true);
-      expect(bashTool.getCurrentDirectory()).toBe(realpathSync(target));
+      expect(bashTool.getCurrentDirectory()).toBe(realpathSync.native(target));
     });
 
     it('should return error for non-existent directory', async () => {
@@ -594,7 +595,7 @@ describe('BashTool', () => {
 
       await bashTool.execute(`cd ${target}`);
 
-      expect(bashTool.getCurrentDirectory()).toBe(realpathSync(target));
+      expect(bashTool.getCurrentDirectory()).toBe(realpathSync.native(target));
     });
   });
 
