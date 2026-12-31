@@ -360,7 +360,7 @@ src/tools/execute-code-rpc-invoker.ts 6d6328ca29621da02a0afca3669f7e427bb9567e58
 src/tools/execute-code-runner.ts 09d9c054f45d953b7c6febc27e9c086a4f31608228daf665356f04274e7eec63 spawnTimed=U:P-command
 src/tools/export-tool.ts 09113942a60b9a8b0b71606c1e24151b5adbd77255eb79645254a1821d845b8a execFileSync=U:L-files
 src/tools/git-summary-tool.ts 2eaa3e6404eb0a12b938a1aa606c0f9800ca167bee9fefa3f33834a049fa19ca execFileAsync=U:L-git
-src/tools/git-tool.ts fe8370adebd8f348e1ec85b704a9d82722579cbb8cf076c0797994ac7e08ddc9 spawn=U:R-withGitSafety
+src/tools/git-tool.ts 313799e13bde3e3f8f05f16b43cc54e159333318c076c8cafb9e2b3e393d2385 spawn=U:R-withGitSafety
 src/tools/gui-tool.ts 42196e98fdea4ba4502231c07a5274d8dbb7815a99c85c93122e84c635fdb932 execSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os
 src/tools/kubernetes-tool.ts bdf0236cd54c820683b6881b939626ba862eff49b00d3d2ec562ef4928f6c27b spawn=U:R-checkAutomaticNetwork+importedHostRefusal spawn=U:R-checkAutomaticNetwork+importedHostRefusal
 src/tools/markdown-convert.ts eff77f763add895abe160d6712cee6c6c7903c1b44efe03b08cec33b6270d0cf this.spawnFn=U:L-files

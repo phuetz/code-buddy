@@ -13,6 +13,8 @@ import { resolveSessionDirectory } from '../../src/tools/bash/directory-boundary
 import { findImportedScriptHits } from '../../src/tools/bash/imported-skill-guard.js';
 import { LintProjectTool } from '../../src/tools/lint-project-tool.js';
 import { FormatProjectTool } from '../../src/tools/format-project-tool.js';
+import { GitTool } from '../../src/tools/git-tool.js';
+import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { directoryLink } from '../setup/platform-fixtures.js';
 
 const original = fs.realpathSync.native;
@@ -110,5 +112,17 @@ describe('project diagnostics under a short name', () => {
       files: name === 'eslint' ? [{ filePath: 'visible.ts', errors: 1 }] : [path.join(full, 'visible.ts')],
     });
     expect(result.output).not.toMatch(/prod\.env|other\.ts|sibling\.ts/);
+  });
+});
+
+describe('Git discovery under a short name', () => {
+  it('stops at the native ceiling even when Git starts below the short name', async () => {
+    initializeGitFixture(base);
+    const alias = path.join(base, 'alias');
+    fs.symlinkSync(full, alias, directoryLink);
+    const tool = new GitTool(path.join(short, 'sub'));
+    expect(await tool.isGitRepo()).toBe(true);
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', alias);
+    expect(await tool.isGitRepo()).toBe(false);
   });
 });

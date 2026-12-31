@@ -44,11 +44,16 @@ vi.mock('node:fs', async original => {
     const resolved = path.resolve(p);
     return resolved === root || resolved.startsWith(root + path.sep);
   };
-  return { ...actual,
-    realpathSync: Object.assign(
-      (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync(p),
-      { native: (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync.native(p) },
-    ),
+  // realPathOf uses the default fs import. The two fictitious spawn directories
+  // have no second spelling, including on hosts with drive-qualified paths.
+  const realpathSync = Object.assign(
+    (p: string) => isFixture(p) ? path.resolve(p) : actual.realpathSync(p),
+    { native: (p: string) => {
+      if (p === '/test/repo' || p === '/custom/path') return p;
+      return isFixture(p) ? path.resolve(p) : actual.realpathSync.native(p);
+    } },
+  );
+  return { ...actual, default: { ...actual.default, realpathSync }, realpathSync,
     statSync: (p: string) => isFixture(p) ? { isFile: () => true } : actual.statSync(p),
   };
 });

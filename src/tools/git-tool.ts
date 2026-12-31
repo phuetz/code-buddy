@@ -1,6 +1,7 @@
 import { isTurnCancelled, TURN_CANCELLED_FEEDBACK } from '../utils/turn-cancellation.js';
 import { trackedSecretShellRefusal } from '../security/tracked-secret-shell.js';
 import { checkGitNetwork, gitFilterNames, gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { realPathOf } from '../security/protected-project-paths.js';
 import { isolatedGitEnv } from '../security/git-environment.js';
 import { operatorGitIdentityEnv } from '../security/operator-env-snapshot.js';
 import { getPermissionModeManager } from '../security/permission-modes.js';
@@ -24,7 +25,7 @@ function nativeGitEnv(cwd: string): NodeJS.ProcessEnv {
 
 function spawnGit(args: string[], cwd: string, filters: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', withGitSafety(args, filters), { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn('git', withGitSafety(args, filters), { cwd: realPathOf(cwd), env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     if (args[0] !== 'config') {
