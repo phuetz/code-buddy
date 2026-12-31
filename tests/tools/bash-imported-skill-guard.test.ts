@@ -50,7 +50,8 @@ let marker = '';
 let calls: ConfirmationOptions[] = [];
 
 function mk(prefix: string): string {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix))).split(nodePath.sep).join('/');
+  // Full names: with a short Windows name (RUNNER~1) the guard also asks about ordinary commands.
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix))).split(nodePath.sep).join('/');
   tmp.push(d);
   return d;
 }

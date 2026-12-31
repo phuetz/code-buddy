@@ -26,7 +26,8 @@ const file = (...parts: string[]) => {
 };
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'engines-')));
+  // The product lists full names: Windows may hand out a short one (RUNNER~1).
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'engines-')));
   project = path.join(root, 'project');
   extra = path.join(root, 'extra');
   home = path.join(root, 'home');
