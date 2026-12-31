@@ -20,8 +20,10 @@ const POWERSHELL_PARSE_MAX_BUFFER = 1024 * 1024;
 
 const POWERSHELL_PARSER_SCRIPT = Buffer.from(
   // Windows PowerShell 5.1 writes module-loading progress to redirected stderr, which is refused below.
+  // Its first cmdlet otherwise analyses every installed module: 30 s with 300 of them, past the timeout.
   String.raw`
 $ProgressPreference = 'SilentlyContinue'
+$env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $commandText = $env:${POWERSHELL_COMMAND_ENV}

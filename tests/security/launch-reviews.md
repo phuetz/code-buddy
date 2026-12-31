@@ -307,7 +307,7 @@ src/scripting/codebuddy-bindings.ts a90d76f2e6f5aabfea2b51b99de4da59db52df14ba81
 src/security/dependency-vuln-scanner.ts d843b822710e839b02e0922065aa036be9220509d8c443b5bccfc0374a07165e execSync=U:R-checkAutomaticNetwork
 src/security/host-command-sync.ts 14ba5950e0c47391c9393075bc42b64ef899009cc4472176e72204ff20090e97 execFileSync=U:L-git+importedHostRefusal
 src/security/native-sandbox.ts 0c35c86d1c58ab5ce78072493aed620ffbca58ae012bf27dba16ca98839a436c spawnSync=U:P-command run=U:P-command
-src/security/powershell-parser.ts 34dda6e7ce208cfcd964badef58d9f990a701485374203df599122a0f0ce01f2 spawnSync=U:L-os
+src/security/powershell-parser.ts 1b1b72f0fb515a64b51b6b3bbbebeda39e5d93d80e6410e3d655d6fe8e70dd24 spawnSync=U:L-os
 src/security/project-tool.ts 2a13b9db90d07eb9889e06f1734e3c4ee3c292943cb1b3b00eaa46d0b5d10e51 execFileSync=U:L-probe+assertHostLaunch spawnTimed=U:P-project+assertHostLaunch
 src/security/security-audit.ts 4a3390e2578c30d9d3673af5ce3b7341f7c8d3748958a161f2b9ffe7ec983200 execSync=U:L-os execSync=U:L-git execSync=U:R-checkAutomaticNetwork
 src/security/tracked-secret-shell.ts c68c23a1ffb2bae6819bacfac05dc63781f506ec3cfe7918f63ad24097777fd8 run=U:L-git

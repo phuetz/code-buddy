@@ -22,7 +22,7 @@ function successfulRunner(
 
 describe('parsePowerShellCommand', () => {
   // Windows PowerShell 5.1 reports module loading as progress on redirected stderr.
-  it('silences progress before any other statement and still refuses real errors', () => {
+  it('silences progress and limits module lookup first, and still refuses real errors', () => {
     const payload = {
       success: true, commands: [{ name: 'ls', text: 'ls', args: [] }], hasRedirection: false,
     };
@@ -33,7 +33,11 @@ describe('parsePowerShellCommand', () => {
         script = Buffer.from(args.at(-1) ?? '', 'base64').toString('utf16le');
       }),
     });
-    expect(script.trimStart().split(/\r?\n/)[0]).toBe("$ProgressPreference = 'SilentlyContinue'");
+    // The module path must shrink before the first cmdlet, or its lookup scans every installed module.
+    expect(script.trimStart().split(/\r?\n/).slice(0, 2)).toEqual([
+      "$ProgressPreference = 'SilentlyContinue'",
+      "$env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')",
+    ]);
     const refused = parsePowerShellCommand('ls', {
       executable: 'powershell',
       runner: () => ({ status: 0, signal: null, stdout: JSON.stringify(payload), stderr: 'failure' }),
