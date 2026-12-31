@@ -20,6 +20,7 @@ import { previewSessionModel, resolveSessionModel, savedSessionModel } from '../
 import { findRuntimeProvider, RUNTIME_PROVIDER_CATALOG } from '../../src/providers/provider-catalog.js';
 import { detectConfiguredProvider } from '../../src/utils/configured-provider.js';
 import { getSettingsManager, SettingsManager } from '../../src/utils/settings-manager.js';
+import { onWindows } from '../helpers/slow-powershell.js';
 
 /** `custom`: a server that belongs to no known provider. */
 type Provider = 'openai' | 'gemini' | 'ollama' | 'claude-cli' | 'custom';
@@ -180,7 +181,7 @@ describe('the model that answers', () => {
     }
     expect(ROWS).toHaveLength(144);
     expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 60).join('\n')}`).toEqual([]);
-  }, 300_000);
+  }, onWindows(600_000, 300_000));
 });
 
 /** A model chosen in each terminal: a name of the family of its provider. */
@@ -249,5 +250,5 @@ describe('a model chosen in a terminal', () => {
       }
     }
     expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 40).join('\n')}`).toEqual([]);
-  }, 180_000);
+  }, onWindows(420_000, 180_000));
 });

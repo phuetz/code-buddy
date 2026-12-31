@@ -5,6 +5,7 @@ import { expect, it } from 'vitest';
 import { parseShellCommand } from '../../src/security/bash-parser.js';
 import { windowsCases } from './windows-grammar.js';
 import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
+import { answered, onWindows } from '../helpers/slow-powershell.js';
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 
@@ -68,7 +69,7 @@ it.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))(
         expect(checked).toBeLessThan(inputs.length);
       }
     } finally { removeTmpDir(cwd); }
-  }, 60000);
+  }, onWindows(180_000, 60_000));
 
 const witness = 'node tests/bash/argv-witness.cjs';
 const cmdFacts: [string, string[], boolean][] = [
@@ -104,7 +105,7 @@ it.skipIf(process.platform !== 'win32')('replays the cmd.exe witness table on Wi
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout), line).toEqual(args);
   }
-}, 75000);
+}, 180_000);
 
 it('compares both Windows grammars with independently generated words', async () => {
   const { validateCommand } = await import('../../src/tools/bash/command-validator.js');
@@ -122,12 +123,12 @@ it('compares both Windows grammars with independently generated words', async ()
 
 it('compares generated native PowerShell arguments to a witness', async ctx => {
   const { validateCommand } = await import('../../src/tools/bash/command-validator.js');
-  const probe = parseShellCommand('Get-Date', { shell: 'pwsh' });
+  const probe = answered(() => parseShellCommand('Get-Date', { shell: 'pwsh' }));
   if (probe.warnings[0]?.includes('ENOENT')) return ctx.skip('pwsh absent');
   expect(probe.warnings).toEqual([]);
   const rows = windowsCases();
   const lines = rows.map(row => witness + ' ' + row.text);
-  const parsed = parseShellCommand(lines.join(' | '), { shell: 'pwsh' });
+  const parsed = answered(() => parseShellCommand(lines.join(' | '), { shell: 'pwsh' }));
   expect(parsed.warnings).toEqual([]);
   expect(parsed.commands.map(c => [c.command, ...c.args])).toEqual(
     rows.map(row => ['node', 'tests/bash/argv-witness.cjs', ...row.args]));
@@ -136,14 +137,14 @@ it('compares generated native PowerShell arguments to a witness', async ctx => {
   expect(actual.status, actual.stderr).toBe(0);
   expect(actual.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))).toEqual(rows.map(row => row.args));
   for (const { outside } of rows.slice(0, 16)) {
-    const result = validateCommand(outside, 'pwsh');
+    const result = answered(() => validateCommand(outside, 'pwsh'));
     expect(result, outside).toMatchObject({ valid: false, unknown: true });
     expect(result.reason).not.toMatch(/unavailable|timed out|exited|stderr/);
   }
   const computed = Array.from({ length: 32 }, (_, i) => witness + ' ' + i + ' ' +
     ['"v$null"', '$(Write-Output ok)', '"$(1)"', '$true'][i % 4]);
-  expect(parseShellCommand(computed.join(' | '), { shell: 'pwsh' }).warnings.join()).toMatch(/incomplete AST/);
-}, 150000);
+  expect(answered(() => parseShellCommand(computed.join(' | '), { shell: 'pwsh' })).warnings.join()).toMatch(/incomplete AST/);
+}, onWindows(300_000, 150000));
 
 it('retains the strongest verdict in generated mixed lists without running them', async () => {
   const { validateCommand } = await import('../../src/tools/bash/command-validator.js');
@@ -172,8 +173,8 @@ it('retains native refusals at every position in a generated PowerShell list', a
   for (let n = 0; n < parts.length; n++) {
     parts.push(parts.shift()!);
     const input = parts.join('; ');
-    const verdict = validateCommand(input, 'pwsh');
+    const verdict = answered(() => validateCommand(input, 'pwsh'));
     expect(verdict.valid, input).toBe(false);
     expect(verdict.unknown, input).toBeUndefined();
   }
-}, 30000);
+}, onWindows(120_000, 30000));

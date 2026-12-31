@@ -115,9 +115,10 @@ export default defineConfig({
     // windows-latest runners show I/O stall bursts: on 2026-08-22 three
     // different real-I/O suites (migration-e2e, execute-code RPC, ocr-tool)
     // each crossed 20 s once on a Windows job while finishing in < 5 s on
-    // every other run. Give Windows hosts a 60 s budget; Linux/macOS keep the
+    // every other run. Give Windows hosts a 120 s budget
+    // (a test under this default took 46 s on 2026-12-31); Linux/macOS keep the
     // historical 20 s / 30 s (a real hang still fails, just later).
-    testTimeout: process.platform === 'win32' ? 60000 : 20000,
+    testTimeout: process.platform === 'win32' ? 120000 : 20000,
     // Match the generous test timeout for setup/teardown hooks. Several suites do
     // heavy dynamic `import()` inside `beforeEach`; under the CPU/RAM pressure of a
     // full parallel run on constrained CI runners those imports occasionally cross

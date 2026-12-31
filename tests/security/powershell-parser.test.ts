@@ -4,6 +4,7 @@ import {
   parsePowerShellCommand,
   type PowerShellParserRunner,
 } from '../../src/security/powershell-parser.js';
+import { onWindows } from '../helpers/slow-powershell.js';
 
 function successfulRunner(
   payload: unknown,
@@ -51,7 +52,7 @@ describe('parsePowerShellCommand', () => {
       expect(result.warnings, command).toEqual([]);
       expect(result.commands[0]?.raw).toBe(command);
     }
-  }, 60_000);
+  }, 180_000);
 
   it('maps the native PowerShell AST result to the shared ParseResult contract', () => {
     const result = parsePowerShellCommand('Get-Content .\\README.md | Select-String Code', {
@@ -245,7 +246,7 @@ describe('parsePowerShellCommand', () => {
 });
 
 it('requires a complete command even for literals and preserves native arguments', ctx => {
-  const parse = (input: string) => parsePowerShellCommand(input, { executable: 'pwsh' });
+  const parse = (input: string) => parsePowerShellCommand(input, { executable: 'pwsh', timeoutMs: 20_000 });
   const literal = parse('"Get-Date"');
   if (literal.warnings.some(w => w.includes('unavailable (ENOENT)'))) return ctx.skip('pwsh unavailable');
   expect(literal.warnings.join(' ')).toMatch(/incomplete AST/);
@@ -255,7 +256,7 @@ it('requires a complete command even for literals and preserves native arguments
   expect(output.hasRedirection, diagnostic).toBe(true);
   expect(output.commands[0]?.args, diagnostic).toEqual(['two words']);
   expect(parse('& $cmd "arg" > out').warnings.join(' ')).toMatch(/incomplete AST/);
-}, 20000);
+}, onWindows(120_000, 20_000));
 
 it('retries failures, isolates cached arguments and evicts old successes', async () => {
   const success = successfulRunner({

@@ -97,6 +97,7 @@ jobs:
       run: npm run lint
 
     - name: Build project
+      id: build
       run: npm run build
 
     # Une seule cellule Linux : Pillow + ffprobe + OCR hors ligne, puis gitleaks figé.
@@ -143,20 +144,21 @@ jobs:
       if: runner.os == 'Windows' || runner.os == 'macOS'
       # One retry for a worker exit; a second failure still fails the required job.
       run: npm test -- --shard=1/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=1/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
+    # A red shard still fails the job; the next ones run anyway, so one run shows every failure.
     - name: Run tests (shard 2/6)
-      if: runner.os == 'Windows' || runner.os == 'macOS'
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows' || runner.os == 'macOS') }}
       run: npm test -- --shard=2/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=2/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 3/6)
-      if: runner.os == 'Windows' || runner.os == 'macOS'
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows' || runner.os == 'macOS') }}
       run: npm test -- --shard=3/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=3/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 4/6)
-      if: runner.os == 'Windows' || runner.os == 'macOS'
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows' || runner.os == 'macOS') }}
       run: npm test -- --shard=4/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=4/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 5/6)
-      if: runner.os == 'Windows' || runner.os == 'macOS'
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows' || runner.os == 'macOS') }}
       run: npm test -- --shard=5/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=5/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
     - name: Run tests (shard 6/6)
-      if: runner.os == 'Windows' || runner.os == 'macOS'
+      if: ${{ !cancelled() && steps.build.outcome == 'success' && (runner.os == 'Windows' || runner.os == 'macOS') }}
       run: npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }} || npm test -- --shard=6/6 ${{ env.SEMANTIC_SEARCH_SHARD_FILTER }}
 
     - name: Upload coverage to Codecov

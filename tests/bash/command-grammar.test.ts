@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { containsDangerousCommand, parseShellCommand } from '../../src/security/bash-parser.js';
 import { parsePowerShellCommand } from '../../src/security/powershell-parser.js';
 import { validateCommand } from '../../src/tools/bash/command-validator.js';
+import { answered, onWindows } from '../helpers/slow-powershell.js';
 
 const decision = 'buddy lessons candidate approve item --by agent';
 const system = 'useradd fixture';
@@ -55,14 +56,14 @@ it('checks every native statement and requires constant program text', ctx => {
     'env bash -c "echo $HOME; useradd fixture"', 'bash -c "echo $HOME; useradd fixture"',
     'bash -c $program', 'cmd /c $(Write-Output text)', 'script -c "$HOME"',
   ]) {
-    expect(parsePowerShellCommand(input, { executable: 'pwsh' }).warnings, input)
+    expect(answered(() => parsePowerShellCommand(input, { executable: 'pwsh' })).warnings, input)
       .toContainEqual(expect.stringMatching(/incomplete AST/));
     const reason = input.includes('useradd') ? /useradd/i : input.includes('lessons') ? /human review/i : /parser refused/;
-    expect(validateCommand(input, 'pwsh'), input).toMatchObject({ valid: false, reason: expect.stringMatching(reason) });
+    expect(answered(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, reason: expect.stringMatching(reason) });
   }
-  expect(validateCommand(`pwsh -c "Write-Output ok; [System.Diagnostics.Process]::Start('useradd', 'fixture')"`,
-    'bash')).toMatchObject({ valid: false, reason: expect.stringMatching(/useradd/i) });
-}, 90000);
+  expect(answered(() => validateCommand(`pwsh -c "Write-Output ok; [System.Diagnostics.Process]::Start('useradd', 'fixture')"`,
+    'bash'))).toMatchObject({ valid: false, reason: expect.stringMatching(/useradd/i) });
+}, onWindows(240_000, 90000));
 
 it('requires literal Windows words and ordinary separators', () => {
   for (const input of ['"C:\\Program Files\\demo.exe" "two words"', 'cmd/c "echo ok"', ',sample ok', 'sample x,y', 'sample a=b',
@@ -91,16 +92,16 @@ it('requires constant native arguments and explicit local review for launchers',
     'Write-Output -InputObject:$value', 'saps sample', 'icm sample', 'Invoke-Item sample',
     'Start-Process sample', 'Invoke-Expression sample', 'iex sample', 'Invoke-Command sample',
     'Write-Output ok 3> note', 'Write-Output ok > $file', 'cmd /c echo ok']) {
-    expect.soft(parseShellCommand(input, { shell: 'pwsh' }).warnings.length, input).toBeGreaterThan(0);
-    expect.soft(validateCommand(input, 'pwsh').valid, input).toBe(false);
+    expect.soft(answered(() => parseShellCommand(input, { shell: 'pwsh' })).warnings.length, input).toBeGreaterThan(0);
+    expect.soft(answered(() => validateCommand(input, 'pwsh')).valid, input).toBe(false);
   }
   for (const input of ['Write-Output $value; format.com', 'Write-Output $value; ' + decision,
     'Write-Output ok; ' + decision.replace('buddy', 'buddy.ps1')]) {
-    const verdict = validateCommand(input, 'pwsh');
+    const verdict = answered(() => validateCommand(input, 'pwsh'));
     expect.soft(verdict.valid, input).toBe(false);
     expect.soft(verdict.unknown, input).toBeUndefined();
   }
-}, 150000);
+}, onWindows(300_000, 150000));
 
 it('gives recognized refusals priority over warnings in either order', () => {
   for (const input of [`ls *.ts && env ${system}`, `bash -c "${decision}"; ls *.ts`,
@@ -150,12 +151,12 @@ it('checks native Windows program membership and complete words', ctx => {
   if (parseShellCommand('Get-Date', { shell: 'pwsh' }).warnings[0]?.includes('ENOENT')) return ctx.skip('pwsh absent');
   for (const input of ['sal note Get-Date; note', 'New-Alias note Get-Date', 'Import-Alias notes.csv',
     'node \'one"two\'', 'node "one""two"', 'node "two words\\"', 'C:git status', 'node "x&y"', 'node tail\\']) {
-    expect.soft(validateCommand(input, 'pwsh'), input).toMatchObject({ valid: false, unknown: true });
+    expect.soft(answered(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, unknown: true });
   }
-  expect.soft(validateCommand('pwsh -c "Get-Date"', 'bash')).toMatchObject({ valid: false, unknown: true });
-  expect.soft(validateCommand('pwsh -c Get-Date', 'bash')).toMatchObject({ unknown: true });
-  expect.soft(validateCommand('C:' + decision, 'pwsh').reason).toMatch(/human review/);
-}, 90000);
+  expect.soft(answered(() => validateCommand('pwsh -c "Get-Date"', 'bash'))).toMatchObject({ valid: false, unknown: true });
+  expect.soft(answered(() => validateCommand('pwsh -c Get-Date', 'bash'))).toMatchObject({ unknown: true });
+  expect.soft(answered(() => validateCommand('C:' + decision, 'pwsh')).reason).toMatch(/human review/);
+}, onWindows(240_000, 90000));
 
 it('checks continued text at each validation entry', async () => {
   const { SandboxManager } = await import('../../src/security/sandbox.js');

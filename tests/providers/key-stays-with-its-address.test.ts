@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { getSessionLlmRoute, setSessionLlmRoute } from '../../src/providers/session-llm-route.js';
 import { stubAllProviderApiKeys } from '../helpers/provider-env.js';
 import { makeTmpDir, removeTmpDirAsync } from '../helpers/tmp.js';
+import { onWindows } from '../helpers/slow-powershell.js';
 
 interface Sent { address: string; key: string; model?: string }
 const SESSION = { apiKey: 'cle-session', model: 'gpt-4o', baseURL: 'https://session.invalid/v1', provider: 'openrouter' };
@@ -430,5 +431,5 @@ describe('a session that moves', () => {
       expect(sent.map(one => one.address)).toContain('api.openai.com');
       resetProviderHealthStoreForTests();
     }
-  }, 60_000);
+  }, onWindows(180_000, 60_000));
 });

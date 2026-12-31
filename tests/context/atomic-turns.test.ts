@@ -24,6 +24,7 @@ import { truncateToolArgs } from '../../src/context/two-phase-compaction.js';
 import { applyToolOutputMasking, expireOldToolResults, pruneImageContent } from '../../src/context/tool-output-masking.js';
 import { slimToolResultsToFit } from '../../src/agent/execution/context-pipeline.js';
 import type { ChatEntry } from '../../src/agent/types.js';
+import { onWindows } from '../helpers/slow-powershell.js';
 
 vi.mock('../../src/providers/auxiliary-llm.js', () => ({
   resolveAuxiliaryLlm: () => ({ status: 'blocked' }), clientFromDecision: () => null,
@@ -102,7 +103,7 @@ it.each(['v3', 'enhanced', 'legacy', 'handoff', 'async', 'history', 'openai', 'a
       const parts = (body.contents as { parts: { functionCall?: { name: string }; functionResponse?: { name: string } }[] }[]).flatMap(m => m.parts);
       expect(parts.flatMap(p => p.functionResponse?.name ?? [])).toEqual(parts.flatMap(p => p.functionCall?.name ?? []));
     }
-  }, 30000,
+  }, onWindows(120_000, 30_000),
 );
 
 it('replaces an in-flight placeholder with the real result and removes duplicate native tool blocks', () => {
@@ -354,7 +355,7 @@ it.each(['N1 resume', 'N2 repair', 'N3 smart', 'N8 clones', 'legacy', 'isolated'
         expect(output.some(m => /summary|summarized|conversation context/i.test(String(m.content)))).toBe(true);
       }
     }
-  }, 30000,
+  }, onWindows(120_000, 30_000),
 );
 
 it('reserves existing aliases and replaces generated summaries without accumulating instructions', () => {
@@ -470,7 +471,7 @@ for (const mode of ['legacy', 'enhanced', 'v3', 'in-place']) {
       }
     } finally { manager.dispose(); }
     expect(failures).toEqual([]);
-  }, 30000);
+  }, onWindows(120_000, 30_000));
 }
 
 it('repeated compaction: preserves real text, active instructions and a pending call', () => {
@@ -546,5 +547,5 @@ for (const mode of ['legacy', 'enhanced', 'v3', 'in-place']) {
         }
       }
     } finally { manager.dispose(); }
-  }, 30000);
+  }, onWindows(120_000, 30_000));
 }
