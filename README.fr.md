@@ -94,7 +94,7 @@ Le gain se vérifie sur une tâche concrète : référence avant changement, act
 
 ## Portée des preuves
 
-Le guide d’apprentissage a initialement été relu sur le candidat `01fc0dbd3` le 14 septembre 2026. Ce contrôle historique ne constitue pas la validation de la version 2.1.0 ; consulter les [notes de version](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.1.0.md) et les contrôles du commit publié pour identifier cette livraison.
+Le guide d’apprentissage a initialement été relu sur le candidat `01fc0dbd3` le 14 septembre 2026. Ce contrôle historique ne constitue pas la validation de la version 2.4.0 ; consulter les [notes de version](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.4.0.md) et les contrôles du commit publié pour identifier cette livraison.
 
 ## Licence
 
