@@ -15,6 +15,8 @@ export function importedSkillRoots(env: NodeJS.ProcessEnv = process.env): string
     out.add(path.resolve(r));
     try {
       out.add(fs.realpathSync(r));
+      // Nom long d'un chemin Windows écrit en 8.3 (RUNNER~1) : les commandes sont comparées sous cette forme.
+      out.add(fs.realpathSync.native(r));
     } catch { /* racine absente */ }
   }
   return [...out];

@@ -541,7 +541,8 @@ function resolveCandidate(raw: string, bases: string[]): string[] {
 
 function realOrSame(p: string): string {
   try {
-    return fs.realpathSync(p);
+    // Forme native : un nom court Windows (8.3) ne doit pas masquer un dossier protégé.
+    return fs.realpathSync.native(p);
   } catch {
     return p;
   }

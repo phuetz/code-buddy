@@ -115,7 +115,7 @@ describe('reprise des lecteurs autonomes', () => {
   it('workspace_read refuse un .env dans un dépôt configuré', async () => {
     const tool = new WorkspaceReadTool({ workspaceProvider: () => ({
       configPath: path.join(work, 'workspace.json'),
-      repos: [{ name: 'project', path: fs.realpathSync(work) }],
+      repos: [{ name: 'project', path: fs.realpathSync.native(work) }], // comme workspace-config
     }) });
     expect((await tool.execute({ repo: 'project', path: '.env' })).success).toBe(false);
     expect((await tool.execute({ repo: 'project', path: 'notes.txt' })).success).toBe(true);

@@ -14,8 +14,10 @@ export function resolveSessionDirectory(command: string, cwd: string, workspaceR
   const word = args[0] ?? '';
   const home = !args.length || (native ? /^~(?:[/\\]|$)/.test(word) : /^~(?:\/|$)/.test(command.trim().slice(2).trim()));
   const requested = home ? '.' + word.slice(1) : word;
-  const root = realpathSync(workspaceRoot);
-  const target = realpathSync(commandPath(home ? homedir() : cwd, native ? requested.replaceAll('\\', '/') : requested).canonical);
+  // The native form also expands Windows 8.3 names. commandPath already uses it:
+  // a root left as RUNNER~1 would never contain its own subdirectories.
+  const root = realpathSync.native(workspaceRoot);
+  const target = realpathSync.native(commandPath(home ? homedir() : cwd, native ? requested.replaceAll('\\', '/') : requested).canonical);
   if (!statSync(target).isDirectory()) throw new Error('Cannot change directory: not a directory');
   const child = relative(root, target);
   return { target, inside: child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child) };

@@ -18,6 +18,7 @@ import { PolicyEngine } from '../../src/security/policy-engine.js';
 import * as sshSandboxModule from '../../src/sandbox/ssh-sandbox.js';
 import { SshSandbox } from '../../src/sandbox/ssh-sandbox.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
+import { importedSkillRoots } from '../../src/security/imported-skill-roots.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { NATIVE_GIT_TOOL_GUIDANCE } from '../../src/utils/git-tool-guidance.js';
 import {
@@ -508,6 +509,16 @@ describe('Bash runtime execution policy', () => {
       tool.dispose();
       vi.unstubAllEnvs();
       fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  // Sous Windows, le dossier temporaire de GitHub porte un nom court (RUNNER~1).
+  it('protects an imported skill root under its native name too', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-root-'));
+    try {
+      expect(importedSkillRoots({ ...process.env, CODEBUDDY_IMPORTED_SKILL_ROOTS: root })).toContain(fs.realpathSync.native(root));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
