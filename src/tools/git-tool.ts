@@ -23,9 +23,11 @@ function nativeGitEnv(cwd: string): NodeJS.ProcessEnv {
   return env;
 }
 
-function spawnGit(args: string[], cwd: string, filters: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+function spawnGit(
+  args: string[], cwd: string, filters: string[], env: NodeJS.ProcessEnv, asOpened = false,
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', withGitSafety(args, filters), { cwd: realPathOf(cwd), env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const proc = spawn('git', withGitSafety(args, filters), { cwd: asOpened ? cwd : realPathOf(cwd), env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     if (args[0] !== 'config') {
@@ -88,7 +90,7 @@ const CONFIG_ERROR = 'Cannot read Git configuration safely.';
  * can supply values. Even a global include can point into the repository. */
 async function readGitProfile(
   cwd: string, operator: NodeJS.ProcessEnv, ceiling: string | undefined,
-  mode: 'worktree' | 'identity' | 'effective',
+  mode: 'worktree' | 'identity' | 'effective', asOpened = false,
 ) {
   const env: NodeJS.ProcessEnv = {
     ...operator, GIT_CEILING_DIRECTORIES: ceiling,
@@ -102,7 +104,7 @@ async function readGitProfile(
   const pattern = mode === 'worktree' ? WORKTREE_PATTERN : IDENTITY_PATTERN;
   const config = await spawnGit([
     'config', effective ? '--includes' : '--no-includes', '--show-scope', '--null', '--get-regexp', `^${pattern}$`,
-  ], cwd, [], env);
+  ], cwd, [], env, asOpened);
   if (config.exitCode !== 0 && config.exitCode !== 1) return undefined;
   // --null emits scope NUL key [LF value] NUL, in increasing precedence.
   const entries = config.stdout.split('\0');
@@ -131,7 +133,16 @@ async function applyGitIdentity(cwd: string, operator: NodeJS.ProcessEnv, env: N
     return profile;
   };
   const trusted = fallback ? await read('identity') : new Map<string, string>();
-  const effective = fallback ? await read('effective') : trusted;
+  const effective = [fallback ? await read('effective') : trusted];
+  if (fallback && realPathOf(cwd) !== path.resolve(cwd)) {
+    // A gitdir include matches one spelling of the checkout. This pass can only
+    // refuse, so it also asks under the name the folder was opened with.
+    const ceilings = [env.GIT_CEILING_DIRECTORIES, process.env.GIT_CEILING_DIRECTORIES].filter(Boolean);
+    const opened = await readGitProfile(
+      cwd, operator, ceilings.length ? ceilings.join(path.delimiter) : undefined, 'effective', true);
+    if (!opened) throw new Error(CONFIG_ERROR);
+    effective.push(opened);
+  }
   let mismatch = false;
   const proposed: string[] = [];
   for (const role of roles) {
@@ -145,7 +156,7 @@ async function applyGitIdentity(cwd: string, operator: NodeJS.ProcessEnv, env: N
       if (!value?.trim()) {
         throw new Error('Git identity unknown. Set user.name and user.email in your global Git configuration.');
       }
-      if (value !== resolve(effective)) mismatch = true;
+      if (effective.some(config => value !== resolve(config))) mismatch = true;
       env[key] = value;
     }
     if (operator[base + 'DATE'] !== undefined) env[base + 'DATE'] = operator[base + 'DATE'];
