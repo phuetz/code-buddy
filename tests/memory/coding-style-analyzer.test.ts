@@ -381,6 +381,7 @@ class MyClass {}
       const files = read.mock.calls.map(([, file]) => file);
       expect(new Set(files).size).toBe(STYLE_SAMPLE_FILES);
       expect(files.filter(file => path.basename(path.dirname(file)) === 'a')).toHaveLength(STYLE_SAMPLE_FILES / 2);
+      expect(path.basename(files.at(-1)!)).toBe(`${String(count - 1).padStart(4, '0')}.ts`);
       expect(turns).toBeGreaterThan(0);
       expect(profile.quoteStyle).toBe('single');
     });

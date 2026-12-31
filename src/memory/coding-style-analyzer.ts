@@ -94,8 +94,9 @@ export class CodingStyleAnalyzer {
     const files = this.findFilesRecursively(dirPath, extensions);
     if (files.length <= STYLE_SAMPLE_FILES) return this.analyzeFiles(files);
     files.sort();
-    const step = files.length / STYLE_SAMPLE_FILES;
-    return this.analyzeFiles(Array.from({ length: STYLE_SAMPLE_FILES }, (_, i) => files[Math.floor(i * step)]!));
+    // From the first to the last path: test folders often sort last.
+    const step = (files.length - 1) / (STYLE_SAMPLE_FILES - 1);
+    return this.analyzeFiles(Array.from({ length: STYLE_SAMPLE_FILES }, (_, i) => files[Math.round(i * step)]!));
   }
 
   /**
