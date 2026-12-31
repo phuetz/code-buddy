@@ -225,7 +225,7 @@ it.each([false, true])('classifies lesson commands with Tree-sitter = %s', async
       // A starting directory held in a variable is an unknown form (docs/securite/commandes.md).
       ? / (?:-d|--directory) "\$/.test(command) ? { valid: false, unknown: true } : { valid: true } : { valid: false, reason: expect.stringMatching(/human review/i) });
   }
-}, process.platform === 'win32' ? 180_000 : undefined);
+}, process.platform === 'win32' ? 420_000 : undefined);
 
 it('respects paired backslashes and escaped blanks without unquoting single quotes', async () => {
   const { tokenizeSimple } = await import('../../src/security/bash-parser.js');

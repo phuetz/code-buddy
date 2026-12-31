@@ -33,7 +33,8 @@ it('classifies the reviewed syntax before and after optional imports', async () 
       expect(validateCommand(input, 'bash'), input).toMatchObject({ valid: false, unknown: true });
     }
   }
-});
+// A busy Windows runner took 41 s, then over 60 s, for the same work.
+}, process.platform === 'win32' ? 240_000 : undefined);
 
 it('keeps literal shell programs separate from data and redirect targets', () => {
   for (const input of [

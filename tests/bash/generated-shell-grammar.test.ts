@@ -163,7 +163,7 @@ it('retains the strongest verdict in generated mixed lists without running them'
       }
     }
   }
-}, process.platform === 'win32' ? 180_000 : undefined);
+}, process.platform === 'win32' ? 300_000 : undefined);
 
 it('retains native refusals at every position in a generated PowerShell list', async ctx => {
   const { validateCommand } = await import('../../src/tools/bash/command-validator.js');

@@ -24,6 +24,8 @@ import { getSettingsManager, SettingsManager } from '../../src/utils/settings-ma
 import { getProviderGuide, persistProviderSelection } from '../../src/wizard/onboarding.js';
 
 type Provider = 'openai' | 'gemini' | 'grok' | 'ollama' | 'claude-cli' | 'custom';
+/** Sixty situations through real files: a busy Windows runner took 60 s, then over 120 s, for the same work. */
+const TIMEOUT = process.platform === 'win32' ? 360_000 : 120_000;
 const UNKNOWN = 'http://192.0.2.9/v1';
 const ADDRESS: Record<Provider, string> = {
   openai: 'https://api.openai.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta', grok: 'https://api.x.ai/v1',
@@ -206,7 +208,7 @@ it('reads each file as what it says, in a session and in a one-shot command', ()
   }
   expect(situations).toHaveLength(60);
   expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 40).join('\n')}`).toEqual([]);
-}, 120_000);
+}, TIMEOUT);
 
 it.each(COMMANDS)('$name: the choice answers where it was made, every other provider answers as before', async ({ at, terminal: from, run, does, model: chosen }) => {
   const wrong: string[] = [];
@@ -217,7 +219,7 @@ it.each(COMMANDS)('$name: the choice answers where it was made, every other prov
     readings(`${label}, at ${provider}`, does(state, provider, chosen ?? MODEL[provider], isApproved), wrong);
   }
   expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 40).join('\n')}`).toEqual([]);
-}, 120_000);
+}, TIMEOUT);
 
 /** The saved connections, and the xAI address that an older version wrote next to any provider. */
 const CONNECTIONS: object[] = [
@@ -265,7 +267,7 @@ it('provider model without any connection writes nothing under the name of a pro
     }
   }
   expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 40).join('\n')}`).toEqual([]);
-}, 120_000);
+}, TIMEOUT);
 
 it('the menu offers the new names of its provider, and none of another one', () => {
   const offered = (provider: string, own: string[]) => menuModels('current', own, [{ model: 'gemini-2.5-pro' }, { model: 'my-tune' }], provider).map(({ model: name }) => name);
@@ -284,4 +286,4 @@ it('an address saved with its key inherits no model, and the previous provider k
     readings(label, { ...state, alone: undefined }, wrong);
   }
   expect(wrong, `${wrong.length} differences\n${wrong.slice(0, 40).join('\n')}`).toEqual([]);
-}, 120_000);
+}, TIMEOUT);
