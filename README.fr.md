@@ -11,7 +11,7 @@ Pour l’installation et les autres usages, consulter le [README principal](READ
 ## Version de ce dépôt
 
 Ce dépôt contient la **version 2.4.0**. L’installation npm utilise la dernière
-version publiée, qui reste 2.2.0 tant que 2.4.0 n’est pas publiée : `npm view @phuetz/code-buddy version`.
+version publiée : `npm view @phuetz/code-buddy version`.
 La commande `buddy --version` indique la version réellement installée. Voir le
 [changelog](CHANGELOG.md) pour les changements depuis 2.2.0.
 

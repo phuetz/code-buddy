@@ -36,8 +36,8 @@ at $0 with [Ollama](https://ollama.com) or a ChatGPT subscription.
 ## Install
 
 This source tree is **2.4.0**. The installer and `npm i -g` install the latest
-published package, which stays 2.2.0 until 2.4.0 is published. Check it with
-`npm view @phuetz/code-buddy version`; use the source instructions below until then.
+published package. Check it with `npm view @phuetz/code-buddy version`; use the
+source instructions below for a newer source tree.
 
 On Linux or macOS, the installer can set up Code Buddy in one command:
 
@@ -340,6 +340,7 @@ to Apache 2.0 on 2030-08-31. Bundled Python skills stay MIT (see their `SKILL.md
 
 - **[Getting started](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/getting-started.md)** — first run, headless mode, sessions.
 - **[Changelog](CHANGELOG.md)** — changes since 2.2.0 and earlier releases.
+- **[Release notes 2.4.0](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.4.0.md)** — current release, upgrade checks first (French).
 - **[Release notes 2.3.0](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.3.0.md)** — what changed, proofs and known limits (French).
 - **[2.3.0 features and limits](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/whats-new-2.3.md)** — behavior and boundaries of the new features.
 - **[Release notes 2.2.0](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.2.0.md)** — previous release and validation limits.

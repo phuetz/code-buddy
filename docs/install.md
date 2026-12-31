@@ -147,11 +147,11 @@ buddy onboard
 ```
 
 The package name is scoped: install `@phuetz/code-buddy`, not the unscoped
-`code-buddy` name. This source tree is **2.4.0**; the published npm `@latest`
-release stays 2.2.0 until 2.4.0 is published. Confirm the installed package
+`code-buddy` name. This source tree is **2.4.0**; npm `@latest` installs
+the latest published release. Confirm the installed package
 version, attested source revision, binary provenance, and any guide discrepancy
 with `buddy --version` and `buddy runtime status`.
-The 2.4.0 candidate tarball is approximately 12 MB, excluding dependencies.
+The 2.4.0 tarball is approximately 12 MB, excluding dependencies.
 The npm `preinstall` check exits with status 1 and reports the required minimum
 when Node.js is older than 22.23.4. At launch, `buddy` stops on Node.js majors below 22.
 
