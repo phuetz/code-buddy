@@ -592,7 +592,7 @@ describe('BashTool', () => {
       const result = await bashTool.execute(`cd ${tmpDir}`);
       expect(result.success).toBe(true);
       expect(result.output).toBeDefined();
-      expect(bashTool.getCurrentDirectory()).toBe(fs.realpathSync(tmpDir));
+      expect(bashTool.getCurrentDirectory()).toBe(fs.realpathSync.native(tmpDir));
       expect(process.cwd()).toBe(hostCwd);
     });
 

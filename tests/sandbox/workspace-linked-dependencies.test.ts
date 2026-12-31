@@ -14,7 +14,7 @@ describe('workspace with linked dependencies', () => {
   let dependencies: string;
 
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-linked-deps-'));
+    root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-linked-deps-')));
     workspace = path.join(root, 'workspace');
     dependencies = path.join(root, 'shared', 'node_modules');
     fs.mkdirSync(workspace);
