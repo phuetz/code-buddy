@@ -72,8 +72,8 @@ describe.skipIf(process.platform === 'win32')('generateSeatbeltProfile', () => {
     const profile = generateSeatbeltProfile(config({ workDir: linkRoot }));
     expect(profile).toContain(`(subpath "${linkRoot}")`);
     expect(profile).toContain(`(subpath "${realRoot}")`);
-    // scratch space stays writable
-    expect(profile).toContain(`(allow file-write* (subpath "/tmp"))`);
+    // scratch space stays writable, minus the Code Buddy profile when it lives below (TMPDIR=/tmp)
+    expect(profile).toMatch(/\(allow file-write\* (?:\(subpath "\/tmp"\)\)|\(require-all \(subpath "\/tmp"\) )/);
   });
 
   it('carves protected read-only metadata out of a writable root and re-denies it explicitly', () => {

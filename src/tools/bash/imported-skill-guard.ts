@@ -88,6 +88,17 @@ function skillDirOf(candidate: string, roots: string[]): string | null {
   return null;
 }
 
+/** Same, through links too, then through the full name of a Windows short path (RUNNER~1). */
+function skillHolding(file: string, roots: string[]): string | null {
+  const found = skillDirOf(file, roots) ?? skillDirOf(realOrSame(file), roots);
+  if (found) return found;
+  try {
+    return skillDirOf(realPathOf(file), roots);
+  } catch {
+    return null;
+  }
+}
+
 interface SkillScriptManifest {
   source: string;
   /** `scriptsUnverified: true` : le skill embarquait des scripts non vérifiés (information). */
@@ -541,8 +552,7 @@ function resolveCandidate(raw: string, bases: string[]): string[] {
 
 function realOrSame(p: string): string {
   try {
-    // Forme native : un nom court Windows (8.3) ne doit pas masquer un dossier protégé.
-    return fs.realpathSync.native(p);
+    return fs.realpathSync(p);
   } catch {
     return p;
   }
@@ -678,12 +688,12 @@ export function findImportedScriptHits(
 
   // `cd <skill> && ./scripts/x.sh` : les mots relatifs se lisent aussi depuis chaque skill cité.
   const mentioned = new Set<string>();
-  const cwdSkill = skillDirOf(realOrSame(cwd), roots);
+  const cwdSkill = skillHolding(cwd, roots);
   if (cwdSkill) mentioned.add(cwdSkill);
   for (const w of words) {
     for (const c of candidatesOf(w)) {
       for (const r of resolveCandidate(c, [cwd])) {
-        const sd = skillDirOf(r, roots) ?? skillDirOf(realOrSame(r), roots);
+        const sd = skillHolding(r, roots);
         if (sd) mentioned.add(sd);
       }
     }
@@ -772,8 +782,7 @@ export function findImportedScriptHits(
     for (const w of readOnly ? seg : [...seg, ...stdinWordsOf(seg)]) {
       for (const c of candidatesOf(w)) {
         for (const r of resolveCandidate(c, bases)) {
-          const real = realOrSame(r);
-          const sd = skillDirOf(r, roots) ?? skillDirOf(real, roots);
+          const sd = skillHolding(r, roots);
           if (!sd) continue;
           let info: fs.Stats;
           try {
@@ -804,7 +813,7 @@ export function findImportedScriptHits(
       if (!candidate || candidate.includes('\0')) continue;
       for (const base of bases) {
         const file = path.resolve(base, candidate);
-        if (!skillDirOf(file, roots) && !skillDirOf(realOrSame(file), roots)) continue;
+        if (!skillHolding(file, roots)) continue;
         if (fs.statSync(file, { throwIfNoEntry: false })?.isFile()) {
           files.add(file);
           named.add(file);
@@ -815,7 +824,7 @@ export function findImportedScriptHits(
 
   const hits: ImportedScriptHit[] = [];
   for (const file of files) {
-    const skillDir = skillDirOf(file, roots) ?? skillDirOf(realOrSame(file), roots);
+    const skillDir = skillHolding(file, roots);
     if (!skillDir) continue;
     let sha = '';
     try {

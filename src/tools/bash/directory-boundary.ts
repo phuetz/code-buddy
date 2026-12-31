@@ -3,7 +3,8 @@ import { getShellConfiguration } from '../../utils/shell-configuration.js';
 import { commandPath, type CommandAnalysis } from '../../security/command-analysis.js';
 import { parseShellCommand } from '../../security/bash-parser.js';
 import { homedir } from 'node:os';
-import { isAbsolute, relative, sep } from 'node:path';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { realPathOf } from '../../security/protected-project-paths.js';
 
 /** Resolve existing directories before deciding whether the session may move. */
 export function resolveSessionDirectory(command: string, cwd: string, workspaceRoot: string, parsed?: CommandAnalysis): { target: string; inside: boolean } {
@@ -14,11 +15,14 @@ export function resolveSessionDirectory(command: string, cwd: string, workspaceR
   const word = args[0] ?? '';
   const home = !args.length || (native ? /^~(?:[/\\]|$)/.test(word) : /^~(?:\/|$)/.test(command.trim().slice(2).trim()));
   const requested = home ? '.' + word.slice(1) : word;
-  // The native form also expands Windows 8.3 names. commandPath already uses it:
-  // a root left as RUNNER~1 would never contain its own subdirectories.
-  const root = realpathSync.native(workspaceRoot);
-  const target = realpathSync.native(commandPath(home ? homedir() : cwd, native ? requested.replaceAll('\\', '/') : requested).canonical);
+  // Compare full names on both sides: a root left as RUNNER~1 (Windows 8.3)
+  // would never contain its own subdirectories.
+  const root = realPathOf(workspaceRoot);
+  const target = realPathOf(commandPath(home ? homedir() : cwd, native ? requested.replaceAll('\\', '/') : requested).canonical);
   if (!statSync(target).isDirectory()) throw new Error('Cannot change directory: not a directory');
   const child = relative(root, target);
-  return { target, inside: child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child) };
+  const inside = child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
+  // Keep the spelling the session was opened with: the rules bound to a folder
+  // compare against it after the move.
+  return { target: inside ? join(realpathSync(workspaceRoot), child) : target, inside };
 }

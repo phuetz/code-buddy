@@ -22,6 +22,7 @@ import { logger } from '../../utils/logger.js';
 import { tokenizeSimple } from '../bash-parser.js';
 import { analyzeShellCommand, refusedByRule } from '../command-analysis.js';
 import { bashDenyCandidates } from '../declarative-rules.js';
+import { realPathOf } from '../protected-project-paths.js';
 
 import { matchApprovalPattern } from './pattern-matcher.js';
 import type { ApprovalPattern } from './types.js';
@@ -67,11 +68,11 @@ export function resetDenyGuardCache(): void {
   warnedReadFailure = false;
 }
 
-/** A folder as written and as it really is, when the two differ. */
+/** A folder as written and as it really is, Windows short names (RUNNER~1) included. */
 function spellings(dir: string): string[] {
   const resolved = path.resolve(dir);
   try {
-    return [resolved, fs.realpathSync(resolved)];
+    return [...new Set([resolved, fs.realpathSync(resolved), realPathOf(resolved)])];
   } catch {
     return [resolved];
   }

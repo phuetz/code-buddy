@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
+import { realPathOf } from './protected-project-paths.js';
 
 /** Racines qui contiennent les skills importés (le dossier par défaut, plus l'environnement). */
 export function importedSkillRoots(env: NodeJS.ProcessEnv = process.env): string[] {
@@ -13,11 +14,12 @@ export function importedSkillRoots(env: NodeJS.ProcessEnv = process.env): string
   const out = new Set<string>();
   for (const r of roots) {
     out.add(path.resolve(r));
-    try {
-      out.add(fs.realpathSync(r));
-      // Nom long d'un chemin Windows écrit en 8.3 (RUNNER~1) : les commandes sont comparées sous cette forme.
-      out.add(fs.realpathSync.native(r));
-    } catch { /* racine absente */ }
+    // La seconde forme développe un nom court Windows (RUNNER~1) : les commandes sont comparées sous elle.
+    for (const real of [fs.realpathSync, realPathOf]) {
+      try {
+        out.add(real(r));
+      } catch { /* racine absente */ }
+    }
   }
   return [...out];
 }
