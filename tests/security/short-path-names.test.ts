@@ -14,6 +14,7 @@ import { findImportedScriptHits } from '../../src/tools/bash/imported-skill-guar
 import { LintProjectTool } from '../../src/tools/lint-project-tool.js';
 import { FormatProjectTool } from '../../src/tools/format-project-tool.js';
 import { GitTool } from '../../src/tools/git-tool.js';
+import { createUserDataScope } from '../../src/security/user-data-scope.js';
 import { initializeGitFixture } from '../helpers/git-fixture.js';
 import { directoryLink } from '../setup/platform-fixtures.js';
 
@@ -124,5 +125,28 @@ describe('Git discovery under a short name', () => {
     expect(await tool.isGitRepo()).toBe(true);
     vi.stubEnv('GIT_CEILING_DIRECTORIES', alias);
     expect(await tool.isGitRepo()).toBe(false);
+  });
+
+  it('refuses a coding scan of HOME through its short name', () => {
+    vi.stubEnv('HOME', full);
+    vi.stubEnv('USERPROFILE', full);
+    expect(() => createUserDataScope(short, 'Fix calc.js')).toThrow('project directory');
+  });
+
+  it('lists ignored data from the native subdirectory but returns the original spelling', () => {
+    initializeGitFixture(full);
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', base);
+    vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '3');
+    for (const dir of [short, full]) {
+      const sub = path.join(dir, 'sub');
+      fs.writeFileSync(path.join(sub, '.gitignore'), 'cache/\n');
+      fs.mkdirSync(path.join(sub, 'cache'));
+      for (const name of ['a.js', 'b.js', 'data.csv']) fs.writeFileSync(path.join(sub, 'cache', name), '');
+    }
+    // A fallback walk would exceed the limit. Git can skip the ignored scripts.
+    const root = path.join(short, 'sub');
+    expect(createUserDataScope(root, 'Fix calc.js')).toMatchObject({
+      root, paths: [path.join(root, 'cache', 'data.csv')],
+    });
   });
 });

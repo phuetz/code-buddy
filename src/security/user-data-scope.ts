@@ -6,6 +6,8 @@ import os from 'node:os';
 import { z } from 'zod';
 import bundled from '../config/data/user-data-scope.json' with { type: 'json' };
 import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
+import { isSamePath } from './path-comparison.js';
+import { realPathOf } from './protected-project-paths.js';
 import { isolatedGitEnv } from './git-environment.js';
 import { operatorOnlyEnvValue, USER_DATA_SCAN_LIMIT_ENV } from './operator-env-snapshot.js';
 
@@ -51,9 +53,11 @@ export function createUserDataScope(root: string, query: string): UserDataScope 
   const inherited = storage.getStore();
   if (!isCodingDataScope(query)) return inherited ?? { root: path.resolve(root), paths: [] };
   const resolved = fs.realpathSync(root);
+  // Git's ceiling and work tree use native names. Keep the scope's spelling for callers.
+  const nativeRoot = realPathOf(resolved);
   const home = path.resolve(os.homedir());
   if (resolved === path.parse(resolved).root || resolved === home ||
-    (fs.existsSync(home) && resolved === fs.realpathSync(home))) {
+    (fs.existsSync(home) && (resolved === fs.realpathSync(home) || isSamePath(nativeRoot, realPathOf(home))))) {
     throw new Error('User data protection requires a project directory, not HOME or a filesystem root.');
   }
   const files: Array<{ file: string; inode: string; data: boolean }> = [];
@@ -101,7 +105,7 @@ export function createUserDataScope(root: string, query: string): UserDataScope 
     if (entry.isDirectory()) walk(file);
     else if (entry.isFile() || entry.isSymbolicLink()) visitFile(file, path.basename(relative));
   }
-  if (!scanGitWorkTree(resolved, visitListed)) {
+  if (!scanGitWorkTree(nativeRoot, visitListed)) {
     files.length = 0;
     visited = 0;
     walk(resolved);

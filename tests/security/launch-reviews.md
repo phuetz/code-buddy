@@ -311,7 +311,7 @@ src/security/powershell-parser.ts 34dda6e7ce208cfcd964badef58d9f990a701485374203
 src/security/project-tool.ts 2a13b9db90d07eb9889e06f1734e3c4ee3c292943cb1b3b00eaa46d0b5d10e51 execFileSync=U:L-probe+assertHostLaunch spawnTimed=U:P-project+assertHostLaunch
 src/security/security-audit.ts 4a3390e2578c30d9d3673af5ce3b7341f7c8d3748958a161f2b9ffe7ec983200 execSync=U:L-os execSync=U:L-git execSync=U:R-checkAutomaticNetwork
 src/security/tracked-secret-shell.ts c68c23a1ffb2bae6819bacfac05dc63781f506ec3cfe7918f63ad24097777fd8 run=U:L-git
-src/security/user-data-scope.ts 68afd412da32a0540a910b1576f92dd81834144862edb08d737c80f6f6ca8f96 execFileSync=U:L-git
+src/security/user-data-scope.ts c90e20eb528a23c62929f699065da4fa972b76568ea11d0dc76ebd7c47f7b15d execFileSync=U:L-git
 src/sensory/conversation-stt.ts d79bb022086b103b478ab60a39c11b4ebb37a6d3adf4be75b04ee526b7ae4f4f spawn=U:P-worker
 src/sensory/elevenlabs-library.ts bf9a1854c3f6648f07fa34d308790fbd61a569cfa27bf153cafae7f7a0279062 spawnSync=U:L-media
 src/sensory/reachy-process.ts 069c71662d934d4aed25b9cb8a42aedaf1193a60fbf3223e0fe759cd9c9bcb1e spawn=U:R-checkAutomaticNetwork
