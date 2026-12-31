@@ -1,5 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   CodingStyleAnalyzer,
+  STYLE_SAMPLE_FILES,
   getCodingStyleAnalyzer,
   resetCodingStyleAnalyzer,
 } from '../../src/memory/coding-style-analyzer';
@@ -354,6 +358,38 @@ class MyClass {}
       expect(p2.quoteStyle).toBe('single');
       expect(p1.importStyle!.style).toBe('named');
       expect(p2.importStyle!.style).toBe('named');
+    });
+  });
+
+  describe('analyzeDirectory', () => {
+    let dir: string;
+    beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coding-style-')); });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+
+    it('reads an even sample of a large tree without blocking the process', async () => {
+      const count = STYLE_SAMPLE_FILES * 3;
+      for (let i = 0; i < count; i++) {
+        const folder = path.join(dir, i < count / 2 ? 'a' : 'z');
+        fs.mkdirSync(folder, { recursive: true });
+        fs.writeFileSync(path.join(folder, `${String(i).padStart(4, '0')}.ts`), "const name = 'hello';\n");
+      }
+      const read = vi.spyOn(analyzer, 'analyzeContent');
+      let turns = 0;
+      const timer = setInterval(() => { turns++; }, 0);
+      const profile = await analyzer.analyzeDirectory(dir);
+      clearInterval(timer);
+      const files = read.mock.calls.map(([, file]) => file);
+      expect(new Set(files).size).toBe(STYLE_SAMPLE_FILES);
+      expect(files.filter(file => path.basename(path.dirname(file)) === 'a')).toHaveLength(STYLE_SAMPLE_FILES / 2);
+      expect(turns).toBeGreaterThan(0);
+      expect(profile.quoteStyle).toBe('single');
+    });
+
+    it('reads every file of a small project', async () => {
+      for (const name of ['a.ts', 'b.ts', 'c.ts']) fs.writeFileSync(path.join(dir, name), "const name = 'hello';\n");
+      const read = vi.spyOn(analyzer, 'analyzeContent');
+      await analyzer.analyzeDirectory(dir);
+      expect(read).toHaveBeenCalledTimes(3);
     });
   });
 });
