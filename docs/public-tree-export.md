@@ -22,4 +22,4 @@ The owner reviews the tree, chooses the public author identity and makes the new
 
 ## Candidate and published packaging
 
-The source version in `package.json` is 2.4.1, pending publication. The Homebrew formula still pins the published 2.2.0 tarball and its verified checksum. Update both together, from a tarball that is already published. The AUR candidate recipe also needs its final source checksum before distribution. Neither package-manager installation has been validated for this version.
+The source version in `package.json` is 2.4.1. The Homebrew formula still pins the published 2.2.0 tarball and its verified checksum. Update both together, from a tarball that is already published. The AUR candidate recipe also needs its final source checksum before distribution. Neither package-manager installation has been validated for this version.

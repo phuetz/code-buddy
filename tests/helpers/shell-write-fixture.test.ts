@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
-import { writeFixtureCommand } from './shell-write-fixture.js';
+import { shortMacSpelling, writeFixtureCommand } from './shell-write-fixture.js';
 import { makeTmpDir, removeTestDir } from './tmp.js';
 
 // Exercise Windows separator conversion on every host, keeping real local paths for I/O.
@@ -40,5 +40,18 @@ it('preserves backslashes in the file contents when normalizing Windows paths', 
   } finally {
     vi.restoreAllMocks();
     removeTestDir(workspace);
+  }
+});
+
+it('writes a macOS temporary folder by its short name only when it is the same folder', () => {
+  const real = vi.spyOn(fs, 'realpathSync').mockImplementation(((p: string) => p.replace(/^\/var\//, '/private/var/')) as never);
+  try {
+    expect(shortMacSpelling('/private/var/folders/x/a.txt')).toBe('/var/folders/x/a.txt');
+    expect(shortMacSpelling('/private/tmp/x/a.txt')).toBe('/private/tmp/x/a.txt');
+    expect(shortMacSpelling('/home/u/private/var/x/a.txt')).toBe('/home/u/private/var/x/a.txt');
+    real.mockImplementation((() => { throw new Error('ENOENT'); }) as never);
+    expect(shortMacSpelling('/private/var/folders/x/a.txt')).toBe('/private/var/folders/x/a.txt');
+  } finally {
+    real.mockRestore();
   }
 });

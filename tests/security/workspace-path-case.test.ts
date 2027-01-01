@@ -41,7 +41,8 @@ describe('a workspace on a disk that ignores case', () => {
 
   it('accepts the other case on macOS and Windows, not on Linux, and still protects .git', () => {
     const other = root.replace('Casse-', 'casse-');
-    const windows = process.platform === 'win32';
+    const host = process.platform;
+    const windows = host === 'win32';
     if (!windows) vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
     fs.mkdirSync(other, { recursive: true });
     const native = fs.realpathSync.native;
@@ -50,7 +51,9 @@ describe('a workspace on a disk that ignores case', () => {
     expect(check(path.join(other, 'a.txt')).valid).toBe(true);
     expect(check(path.join(other, '.GIT', 'config')).reason).toBe('protected_project_path');
     expect(check(`${other}-voisin/a.txt`).valid).toBe(false);
-    if (windows) return;
+    // A simulated Linux needs a disk that tells the two names apart: on a real
+    // macOS disk `casse-root` IS `Casse-root`, so accepting it there is right.
+    if (host !== 'linux') return;
     vi.restoreAllMocks();
     vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     expect(check(path.join(other, 'a.txt')).valid).toBe(false);

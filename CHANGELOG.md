@@ -1,4 +1,4 @@
-## [2.4.1] — à publier
+## [2.4.1] (2027-01-01)
 
 Version de corrections. Aucune commande ni option n’est retirée. Les règles de refus tiennent mieux compte de Windows et de macOS : une règle peut donc refuser un chemin qu’elle laissait passer sous une autre orthographe.
 
