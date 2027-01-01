@@ -1,6 +1,6 @@
 {
   "name": "@phuetz/codebuddy-cowork",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "Desktop Agent application with sandboxed environment for AI Agent interaction",
   "keywords": [
     "ai-agent",

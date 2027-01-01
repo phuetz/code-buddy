@@ -29,7 +29,7 @@ describe('buddy changelog command', () => {
       'utf8',
     );
 
-    expect(gettingStarted).toContain('installation npm pack');
+    expect(gettingStarted).toContain('from the packaged changelog without Git');
     expect(gettingStarted).toContain('Git checkout');
     expect(gettingStarted).toContain('buddy changelog');
   });

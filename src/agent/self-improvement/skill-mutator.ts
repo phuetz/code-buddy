@@ -19,7 +19,7 @@ import { parseSkillFile, validateSkill } from '../../skills/parser.js';
 import { randomUUID } from 'crypto';
 import { getSkillRegistry } from '../../skills/registry.js';
 import { logger } from '../../utils/logger.js';
-import { writeFileAtomicSync } from '../../utils/atomic-write.js';
+import { retryWindowsFileOperationSync, writeFileAtomicSync } from '../../utils/atomic-write.js';
 import { scanSkillFirewall } from '../../security/skill-scanner.js';
 import { inspectAuthoredCode, inspectAuthoredSkillPackage } from './authored-artifact-gate.js';
 import type { SkillSpec } from './skill-types.js';
@@ -168,7 +168,7 @@ export function scanAuthoredSkillContent(content: string): SkillFirewallCheck {
   } catch (err) {
     return { safe: false, verdict: 'scan-error', reasons: [err instanceof Error ? err.message : String(err)] };
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    retryWindowsFileOperationSync(() => fs.rmSync(dir, { recursive: true, force: true }));
   }
 }
 
@@ -323,16 +323,23 @@ export class LiveSkillMutator implements SkillMutatorPort {
     fs.mkdirSync(dir, { recursive: true });
     const file = this.skillFile(spec.name);
     const previous = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined;
+    let written = false;
     try {
-      writeFileAtomicSync(file, content);
+      writeFileAtomicSync(file, content, { onRenamed: () => { written = true; } });
       const registry = getSkillRegistry();
       const installed = registry.registerSkillFileSync(file, 'workspace');
       if (registry.get(spec.name) !== installed) throw new Error('Skill registry refused installation');
       return { name: spec.name };
     } catch (error) {
-      if (previous !== undefined) writeFileAtomicSync(file, previous);
-      else fs.rmSync(file, { force: true });
-      this.reload(spec.name);
+      if (written) {
+        try {
+          if (previous !== undefined) writeFileAtomicSync(file, previous);
+          else retryWindowsFileOperationSync(() => fs.rmSync(file, { force: true }));
+          this.reload(spec.name);
+        } catch {
+          logger.warn('Failed to roll back skill installation', { name: spec.name });
+        }
+      }
       throw error;
     }
   }
@@ -372,7 +379,7 @@ export class LiveSkillMutator implements SkillMutatorPort {
     if (this.isPinned(name)) return false;
     const dir = this.dirFor(name);
     const existed = fs.existsSync(dir);
-    if (existed) fs.rmSync(dir, { recursive: true, force: true });
+    if (existed) retryWindowsFileOperationSync(() => fs.rmSync(dir, { recursive: true, force: true }));
     this.reload(name);
     return existed;
   }

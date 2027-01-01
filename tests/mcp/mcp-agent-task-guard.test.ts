@@ -17,7 +17,7 @@ import { resetTextEditorInstance } from '../../src/tools/registry/text-editor-to
 import { writeFixtureCommand } from '../helpers/shell-write-fixture.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { isSandboxUnavailableEscalation } from '../helpers/sandbox-escalation-bridge.js';
-import { removeTestDir } from '../helpers/tmp.js';
+import { removeTestDir, vitestHomeParent } from '../helpers/tmp.js';
 
 const disposables: string[] = [];
 const noSandbox = {
@@ -111,8 +111,7 @@ interface Layout {
 
 function layout(prefix: string): Layout {
   // A deferred HANDOFF.md can recreate the workspace after teardown. Vitest cleans this parent after worker exit.
-  const base = process.env.CODEBUDDY_VITEST_HOME_PARENT || os.tmpdir();
-  const parent = fs.mkdtempSync(path.join(base, prefix));
+  const parent = fs.mkdtempSync(path.join(vitestHomeParent(), prefix));
   const workspace = path.join(parent, 'espace');
   const outsideDir = path.join(parent, 'hors');
   fs.mkdirSync(workspace);
@@ -174,6 +173,14 @@ describe.sequential('agent_task recoit le contexte MCP', () => {
       }
     }
   }
+
+  it.each(['missing', 'file'])('falls back when the inherited parent is a %s path', kind => {
+    const candidate = path.join(os.homedir(), 'candidate-parent');
+    if (kind === 'file') fs.writeFileSync(candidate, 'not a directory');
+    vi.stubEnv('CODEBUDDY_VITEST_HOME_PARENT', candidate);
+    const { parent } = layout('mcp-stale-parent-');
+    expect(fs.realpathSync(path.dirname(parent))).toBe(fs.realpathSync(os.tmpdir()));
+  });
 
   it('refuse bash hors espace quand l agent vient du serveur MCP', async () => {
     const dirs = layout('mcp-agent-bash-');

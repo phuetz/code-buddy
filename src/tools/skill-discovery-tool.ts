@@ -103,8 +103,9 @@ export class SkillDiscoveryTool {
           output += `\nAuto-installed: ${installed.name} v${installed.version}`;
 
           // Refresh tools from skills
-          await this.refreshToolsFromSkills();
-          output += '\nTool registry refreshed with new skill capabilities.';
+          output += await this.refreshToolsFromSkills()
+            ? '\nTool registry refreshed with new skill capabilities.'
+            : '\nTool registry was not refreshed.';
 
           logger.info('Skill auto-installed via discovery', {
             name: installed.name,
@@ -132,7 +133,7 @@ export class SkillDiscoveryTool {
    * Delegates to the unified SKILL.md registry so new managed skills become
    * searchable without restarting the process.
    */
-  private async refreshToolsFromSkills(): Promise<void> {
+  private async refreshToolsFromSkills(): Promise<boolean> {
     try {
       const { getSkillRegistry } = await import('../skills/registry.js');
       const registry = getSkillRegistry();
@@ -141,14 +142,18 @@ export class SkillDiscoveryTool {
         await registry.reloadAll();
       } else if (typeof registry.load === 'function') {
         await registry.load();
+      } else {
+        return false;
       }
 
       logger.debug('Skills refreshed after discovery install');
+      return true;
     } catch (err) {
-      if (err instanceof SkillRegistryShutdownError) return;
+      if (err instanceof SkillRegistryShutdownError) return false;
       logger.warn('Failed to refresh skills after install', {
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 }

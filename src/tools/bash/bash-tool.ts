@@ -21,7 +21,6 @@ import { captureShellOutput, ShellOutputCapture } from './output-capture.js';
 import { isLmResizerEnabled, resolveLmResizerMaxInputChars } from '../../context/lm-resizer-compressor.js';
 import { SpawnOptions, ChildProcess } from 'child_process';
 import { ToolResult } from '../../types/index.js';
-import { refusedAction } from '../../security/action-decision.js';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
 import { confirmImportedSkillScripts } from './imported-skill-guard.js';
 import { getSandboxManager } from '../../security/sandbox.js';
@@ -41,7 +40,7 @@ import { executeStreaming as executeStreamingImpl } from './streaming-executor.j
 import { isBareChangeDirectory } from './bare-cd.js';
 import { checkpointDestructiveTargets } from './destructive-checkpoints.js';
 import { CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
-import { checkCommand, checkedRewrite, reviewMotives, reviewUnknown, sessionCommand } from './command-review.js';
+import { checkCommand, checkedRewrite, declinedCommand, reviewMotives, reviewUnknown, shellRefusal, sessionCommand } from './command-review.js';
 import {
   confirmSensitiveSandbox,
   evaluateShellExecution,
@@ -52,13 +51,13 @@ import {
 import { getPermissionModeManager } from '../../security/permission-modes.js';
 import { currentTurnSignal } from '../../utils/turn-cancellation.js';
 import { resolveSessionDirectory } from './directory-boundary.js';
-import { protectedUserDataPaths, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
+import { hasProtectedUserData, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
 import { SANDBOX_SETUP_ATTEMPTS, confineSpawn, isBwrapMountFailure, isNativeSandboxEnabled, requestedNativeSandboxBackend } from '../../security/native-sandbox.js';
 import { createSandboxForMode } from '../../sandbox/os-sandbox.js';
 import { classifySecretPath, SECRET_SEARCH_EXCLUDE_GLOBS } from '../../security/secret-files.js';
 import { importedSkillRoots } from '../../security/skill-executable-gate.js';
-import { realPathOf, rootForms, sandboxProfilePath } from '../../security/protected-project-paths.js';
-import { isPathInside } from '../../security/path-comparison.js';
+import { pathSpelling, realPathOf, rootForms, sandboxProfilePath } from '../../security/protected-project-paths.js';
+import { exactPath, restrictionPath } from '../../security/path-comparison.js';
 import path from 'node:path';
 import { describeSandboxAttempt, formatBoundaryTrailer, refusalBeforeQuestion, refusedUnconfinedEscalationResult, sandboxPreparationRefusal } from './unconfined-escalation.js';
 import { formatFailedProcessOutput } from './failure-diagnostic.js';
@@ -261,7 +260,7 @@ export class BashTool implements Disposable {
       }
       const effectiveCwd = cwd ?? this.currentDirectory;
       const refusal = await trackedSecretShellRefusal(effectiveCwd);
-      if (refusal) return { success: false, error: refusal };
+      if (refusal) return shellRefusal(refusal, 'tracked-secret');
       this.sessionWorkspaceRoot ??= effectiveCwd;
       // Validate input with schema (enhanced validation)
       const schemaValidation = validateWithSchema(
@@ -280,7 +279,7 @@ export class BashTool implements Disposable {
       const validation = checkCommand(command, effectiveCwd, this.sandboxManager);
       command = validation.command;
       if (!validation.valid && !validation.unknown) {
-        return { success: false, error: `Command blocked: ${validation.reason}` };
+        return shellRefusal(`Command blocked: ${validation.reason}`, validation.gate);
       }
 
       // `cd` changes the tool/session working directory rather than executing
@@ -289,7 +288,7 @@ export class BashTool implements Disposable {
       if (validation.valid && isBareChangeDirectory(command, validation.parsed)) {
         const directoryDecision = getPermissionModeManager().checkPermission(command, 'bash');
         if (!directoryDecision.allowed) {
-          return { success: false, error: `Permission denied: ${directoryDecision.reason}` };
+          return shellRefusal(`Permission denied: ${directoryDecision.reason}`, 'permission-mode');
         }
         try {
           const directory = resolveSessionDirectory(command, effectiveCwd, this.sessionWorkspaceRoot, validation.parsed);
@@ -305,7 +304,7 @@ export class BashTool implements Disposable {
               content: `Change workspace from ${this.sessionWorkspaceRoot} to ${directory.target}`,
               detail: { cwd: effectiveCwd },
             }, 'bash');
-            if (!approval.confirmed) return { success: false, error: approval.feedback || 'Directory change requires approval' };
+            if (!approval.confirmed) return declinedCommand(approval, 'Directory change requires approval');
             const checked = resolveSessionDirectory(command, effectiveCwd, rootBefore, validation.parsed);
             if (signal?.aborted || this.sessionWorkspaceRoot !== rootBefore || this.currentDirectory !== cwdBefore || checked.target !== directory.target) {
               return { success: false, error: 'Directory changed during approval' };
@@ -335,22 +334,21 @@ export class BashTool implements Disposable {
       }
       const policy = await evaluateShellExecution(executionCommand, effectiveCwd, parsed);
       if (policy.action === 'deny') {
-        return refusedAction({ outcome: 'deny', source: 'shell-policy', scope: policy.approvalKey,
-          reason: `Command blocked by execution policy: ${policy.reason}` });
+        return shellRefusal(`Command blocked by execution policy: ${policy.reason}`, 'shell-policy', policy.approvalKey);
       }
 
       const final = await refusalBeforeQuestion(policy, validation.unknown, executionCommand, effectiveCwd);
       if (final?.gate === 'sandbox-availability') return sandboxPreparationRefusal(executionCommand, final.reason);
-      if (final) return { success: false, error: final.reason };
+      if (final) return shellRefusal(final.reason, final.gate);
       const unapproved = validation.unknown || policy.reviewOnly
         ? await reviewUnknown(executionCommand, effectiveCwd, reviewMotives(validation.reason, policy.sensitiveCommand),
           validation.reason ?? policy.reason, options?.refuseUnconfinedEscalation) : undefined;
-      if (unapproved) return { success: false, error: unapproved };
+      if (unapproved) return unapproved;
 
       // Scripts shipped by an imported skill are inert and never auto-approved.
       const importedScripts = await confirmImportedSkillScripts(executionCommand, effectiveCwd);
       if (importedScripts && !importedScripts.confirmed) {
-        return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+        return shellRefusal(importedScripts.error ?? 'Imported skill script not approved', 'imported-script');
       }
       // The approval (or allowlist entry) is bound to the file content: re-hash right before running.
       const pinChanged = (): ToolResult | null => {
@@ -364,15 +362,11 @@ export class BashTool implements Disposable {
 
       if (policy.action === 'sandbox' || policy.reviewOnly) {
         const sandboxRefusal = await trackedSecretShellRefusal(effectiveCwd);
-        if (sandboxRefusal) return { success: false, error: sandboxRefusal };
+        if (sandboxRefusal) return shellRefusal(sandboxRefusal, 'tracked-secret');
         if (policy.sensitiveCommand) {
           const sensitive = await confirmSensitiveSandbox(executionCommand, effectiveCwd, policy.approvalKey);
           if (!sensitive.confirmed) {
-            return {
-              success: false,
-              error: sensitive.feedback || 'Command execution cancelled by user',
-              actionDecision: sensitive.actionDecision,
-            };
+            return declinedCommand(sensitive, 'Command execution cancelled by user');
           }
         }
         const changedBeforeSandbox = pinChanged();
@@ -456,16 +450,13 @@ export class BashTool implements Disposable {
         );
 
         if (!confirmationResult.confirmed) {
-          return {
-            success: false,
-            error: describeSandboxAttempt(undefined, executionCommand, escalationReason, effectiveCwd) + (confirmationResult.feedback || 'Command execution cancelled by user'),
-            actionDecision: confirmationResult.actionDecision,
-          };
+          return declinedCommand(confirmationResult, 'Command execution cancelled by user',
+            describeSandboxAttempt(undefined, executionCommand, escalationReason, effectiveCwd));
         }
       }
 
       const hostRefusal = await trackedSecretShellRefusal(effectiveCwd);
-      if (hostRefusal) return { success: false, error: hostRefusal };
+      if (hostRefusal) return shellRefusal(hostRefusal, 'tracked-secret');
       if (!executableIdentitiesStillMatch(policy, effectiveCwd)) {
         return {
           success: false,
@@ -625,17 +616,17 @@ export class BashTool implements Disposable {
     }
     const workDir = cwd ?? this.currentDirectory;
     const refusal = await trackedSecretShellRefusal(workDir);
-    if (refusal) return { success: false, error: refusal };
+    if (refusal) return shellRefusal(refusal, 'tracked-secret');
     const importedScripts = await confirmImportedSkillScripts([cmd, ...args].map(word => this.escapeShellArg(word)).join(' '), workDir);
     if (importedScripts && !importedScripts.confirmed) {
-      return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+      return shellRefusal(importedScripts.error ?? 'Imported skill script not approved', 'imported-script');
     }
     // Never reinterpret argv through a shell. Only a genuinely missing native
     // backend can lead to a separate, exact host decision.
     // Only OSSandbox applies per-file read-only mounts and checks hard links.
     // Its Linux 'landlock' backend runs Bubblewrap with an extra seccomp filter,
     // unlike the standalone Landlock wrapper, which grants the whole tree.
-    const protectData = protectedUserDataPaths().length > 0;
+    const protectData = hasProtectedUserData();
     const nativeWrapper = isNativeSandboxEnabled() && !protectData;
     let sandbox: Awaited<ReturnType<typeof createSandboxForMode>> | undefined;
     try {
@@ -662,14 +653,14 @@ export class BashTool implements Disposable {
           detail: { cwd: workDir, sandboxEscalation: 'unavailable' },
           riskLevel: 'high', forcePrompt: true,
         }, 'bash');
-        if (!approval.confirmed) return { success: false, error: approval.feedback || 'Command execution cancelled by user' };
+        if (!approval.confirmed) return declinedCommand(approval, 'Command execution cancelled by user');
         sandbox = undefined;
       }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
     const hostRefusal = await trackedSecretShellRefusal(workDir);
-    if (hostRefusal) return { success: false, error: hostRefusal };
+    if (hostRefusal) return shellRefusal(hostRefusal, 'tracked-secret');
     const changedBeforeExec = importedScripts?.verifyUnchanged() ?? null;
     if (changedBeforeExec) return { success: false, error: changedBeforeExec };
     const policyEnv = this.argvEnvironment();
@@ -878,35 +869,36 @@ export class BashTool implements Disposable {
 
     const workDir = this.currentDirectory;
     const refusal = await trackedSecretShellRefusal(workDir);
-    if (refusal) return { success: false, error: refusal };
+    if (refusal) return shellRefusal(refusal, 'tracked-secret');
     try {
       // Explicit operands override rg globs. Check the spelling and the real
       // target, then pass the checked path (including after a session cd).
       const workspace = this.getSessionWorkspaceRoot();
       const resolved = path.resolve(workDir, files);
       const outside = { success: false, error: 'Cannot search outside the session workspace' };
-      if (!rootForms(workspace).some(root => isPathInside(resolved, root))) return outside;
+      const spelling = pathSpelling(resolved);
+      if (!rootForms(workspace).some(root => exactPath(spelling).inside(root))) return outside;
       const workspaceRoot = realPathOf(workspace);
       const roots = importedSkillRoots();
       const profile = sandboxProfilePath();
-      if (profile && isPathInside(profile, workspaceRoot)) roots.push(profile);
+      if (profile && restrictionPath(profile).inside(workspaceRoot)) roots.push(profile);
       const protectedPath = { success: false, error: 'Cannot search a protected path' };
-      if (classifySecretPath(resolved, workDir).secret || roots.some(root => isPathInside(resolved, root))) return protectedPath;
+      if (classifySecretPath(resolved, workDir).secret || roots.some(root => restrictionPath(resolved).inside(root))) return protectedPath;
       const target = realPathOf(resolved);
-      if (!isPathInside(target, workspaceRoot)) return outside;
-      if (classifySecretPath(target, workDir).secret || roots.some(root => isPathInside(target, root))) return protectedPath;
+      if (!exactPath(target).inside(workspaceRoot)) return outside;
+      if (classifySecretPath(target, workDir).secret || roots.some(root => restrictionPath(target).inside(root))) return protectedPath;
 
       // Prune directories before Seatbelt denies traversal. rg anchors globs
       // at its cwd, even when the operand names a subdirectory.
       // A parent or sibling of the session cwd may be outside its Git root.
       // Anchor both the read-only mount and rg globs above the search target.
       const current = realPathOf(workDir);
-      const cwd = isPathInside(target, current) ? current : workspaceRoot;
+      const cwd = exactPath(target).inside(current) ? current : workspaceRoot;
       if (cwd !== current) {
         const workspaceRefusal = await trackedSecretShellRefusal(cwd);
         if (workspaceRefusal) return { success: false, error: workspaceRefusal };
       }
-      const exclude = roots.filter(root => isPathInside(root, target)).map(root => {
+      const exclude = roots.filter(root => restrictionPath(root).inside(target)).map(root => {
         const relative = path.relative(cwd, root).split(path.sep).join('/');
         return '!/' + relative.replace(/[\\*?[\]{}]/g, '\\$&');
       });
@@ -923,7 +915,8 @@ export class BashTool implements Disposable {
       };
       // A masked file removed during the setup stops bwrap before rg starts.
       let result = await search();
-      for (let attempt = 1; attempt < SANDBOX_SETUP_ATTEMPTS && result.exitCode !== 0 && isBwrapMountFailure(result.stderr); attempt++) {
+      for (let attempt = 1; attempt < SANDBOX_SETUP_ATTEMPTS && result.setupCompleted === false
+        && !result.timedOut && !result.stdout && result.exitCode !== 0 && isBwrapMountFailure(result.stderr); attempt++) {
         result = await search();
       }
       if (!result.sandboxed || result.timedOut) {
@@ -937,7 +930,7 @@ export class BashTool implements Disposable {
         && result.stderr.trim().split('\n').every(line => {
           const missing = /^rg: (.+?): .*\(os error 2\)$/.exec(line.trim())?.[1];
           return missing !== undefined && path.resolve(cwd, missing) !== target
-            && isPathInside(path.resolve(cwd, missing), target);
+            && exactPath(path.resolve(cwd, missing)).inside(target);
         });
       if (result.exitCode === 0 || (result.exitCode === 1 && !result.stderr) || onlyVanished) {
         return { success: true, output: output || 'No matches found' };

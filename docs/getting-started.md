@@ -4,8 +4,8 @@
 
 - **Node.js** 22.23.4 or higher (`engines.node: >=22.23.4`, required for both the CLI and the **Cowork** desktop GUI)
 - **ripgrep** (recommended for faster search)
-- **Docker** (optional, required for CodeAct/sandbox execution)
-- **Git** (only for a source checkout; not required to install the npm package)
+- **Docker** (optional, for Docker-backed execution. Other sandbox backends have their own requirements.)
+- **Git** (for cloning, history and worktree features. The npm package can be installed without Git.)
 
 ```bash
 # macOS
@@ -20,7 +20,8 @@ winget install BurntSushi.ripgrep.MSVC
 choco install ripgrep
 ```
 
-The one-command installer (`install.sh`) runs on Linux and macOS only. On
+The one-command installer (`install.sh`) targets Linux and macOS. It recognizes
+x64, arm64 and armv7l and needs a compatible Node.js installation or download. On
 Windows, install natively with npm from PowerShell 7 / cmd.exe (Node.js 22.23.4 or
 newer): `npm install -g @phuetz/code-buddy@latest`. WSL2 is optional. After installing
 Node.js, open a new terminal and check `node --version` and `npm --version`.
@@ -48,11 +49,11 @@ For the published stable package instead (no source checkout):
 npm install -g @phuetz/code-buddy@latest
 ```
 
-The package name is scoped; `code-buddy` without `@phuetz/` is not published.
+Use the scoped package name shown above.
 The npm release can lag the source; check `buddy --version` after installation.
 Native add-ons (better-sqlite3, sharp, node-pty, tree-sitter, usearch, …) are
-optional dependencies. If one fails to compile, the matching feature falls back;
-the CLI still starts. npm 11 warns about unreviewed install scripts but still runs
+optional dependencies. If one fails to compile, its feature may be limited or unavailable.
+The core CLI can still run. npm 11 warns about unreviewed install scripts but still runs
 them by default; npm 12 blocks them with a warning by default. To enable
 an add-on during a global install, allow it by name, for example:
 
@@ -82,13 +83,12 @@ required cache entry is missing: stop there and obtain a complete cache before
 building. npm's offline flag does not constrain dependency install scripts;
 `npm ci --offline --ignore-scripts` also prevents those scripts from downloading
 native binaries, with the feature limits described in the workaround above.
-It also skips the workspace `prepare` script, so compile `companion-core`
-explicitly before the root build or typecheck. From a checkout with a complete
-cache, the sequence is:
+It also skips the workspace `prepare` script. The root build compiles
+`companion-core` first. If you typecheck before building, run
+`npm --workspace=@phuetz/companion-core run build` first. With a complete cache:
 
 ```bash
 npm ci --offline --ignore-scripts
-npm --workspace=@phuetz/companion-core run build
 npm run build
 node dist/cli-boot.js --version
 ```
@@ -124,8 +124,8 @@ buddy models roles
 buddy -p "Explain README.md" --output-format text
 ```
 
-`provider use ollama` keeps an installed choice or uses the same recommendation
-as `buddy doctor --fix`. It never pulls a model. If the check fails, start Ollama
+`buddy provider use ollama` keeps an installed choice or recommends an installed
+model. It does not download a model. If the check fails, start Ollama
 and check `ollama list` before retrying. You can also choose any installed name
 with `buddy provider model <name>`. [Local model selection](providers.md#choosing-a-local-model)
 covers the other servers and the warnings for unverified choices.
@@ -141,6 +141,10 @@ in cmd.exe, use `buddy -p "Explain README.md" > result.json`.
 
 ## Interactive terminal
 
+Choose a provider with `buddy onboard` or `buddy provider use`. The `buddy --setup`
+wizard has no provider menu. If the saved provider is a CLI with no address,
+pressing Enter at the URL prompt keeps the CLI provider and skips straight to the theme.
+
 `buddy --setup` needs input. If the input closes before the last answer, setup
 exits with a nonzero status and saves nothing. For scripts, use `buddy provider use`.
 
@@ -155,7 +159,7 @@ The compact Ink interface shows the active provider/model, edit permissions and 
 
 Starting `buddy` in your home directory or a drive root no longer runs deep cartography or starts background semantic indexing over your personal files. Open a project directory to enable project profiling. A ChatGPT subscription uses its Codex model family; stale API-only defaults such as GPT-4o are ignored in favor of the detected subscription default.
 
-## First Run — free, once a provider answers
+## First run with a local model or a subscription
 
 You do **not** need an API key, and you do **not** need to edit any environment
 variable. `buddy try` is a real coding-agent smoke test: before running it, you
@@ -169,12 +173,12 @@ With `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, or `GROK_API_KEY`, use
 ```bash
 buddy login          # ChatGPT subscription, no API key (opens a browser)
 buddy try            # ← after login: a real coding demo; duration depends on the model.
-                     #    Completes FizzBuzz against provided failing tests, then verifies it.
+                     #    Attempts FizzBuzz against failing tests, then checks the result.
 
 buddy onboard        # Interactive guided setup. If a free provider is detected,
                      #    it offers the quick path; on a blank machine, choose a provider.
                      #    Writes the config for you (no env var to type).
-buddy try            # prove the configured provider works
+buddy try            # test ChatGPT or Ollama. For an API key, see --use-api-key above.
 
 buddy                # Start chatting once a provider is configured.
 buddy --prompt "analyze the codebase structure"   # one-shot / headless (JSON on stdout)
@@ -183,8 +187,8 @@ buddy --prompt "analyze the codebase structure" --output-format text   # plain a
 
 On the first interactive launch, `buddy` offers local setup automatically when
 Ollama is already available. The coding demo starts with an unfinished function
-and real failing tests. The agent completes the function and runs the tests;
-Code Buddy then independently checks 30 outputs and that test cases executed.
+and real failing tests. The agent tries to complete the function and run the tests.
+Code Buddy independently checks 30 outputs and verifies that tests ran.
 
 `buddy login` needs an interactive terminal and a browser. If the browser does
 not open automatically, copy the complete URL printed in the terminal into its
@@ -193,8 +197,8 @@ when the login attempt ends (after five minutes). `--no-browser` does not start
 the sign-in at all and exits with an explanation; there is no device-code mode
 for ChatGPT. Without a display, use a local model instead (`buddy onboard`).
 
-`buddy try` is a real coding demo, not a timer: there is no fixed cutoff. A small
-or cold local model can take several minutes. The model must be able to **call tools**
+`buddy try` gives the agent up to 12 tool rounds. The independent verification
+has a 30-second timeout. A cold model can take several minutes. It must **call tools**
 (edit files, run commands): use a `qwen3` tag such as `qwen3:8b`, `devstral`, or
 `qwen2.5-coder:14b` and above. `qwen2.5:7b`, `qwen2.5-coder:7b` and `llama3` 8B can
 chat, but Code Buddy treats them as chat-only, so `buddy try` cannot go green with them.
@@ -204,21 +208,22 @@ job, configure provider environment variables and use `buddy doctor` for a
 non-interactive check. Without a configured provider, `buddy doctor` can report
 zero errors but still exit with status 1 because chatting is not ready.
 
-### The two $0 paths in detail
+### Local inference and subscription access
 
-- **Local & private (Ollama).** Install [Ollama](https://ollama.com), then run
-  `buddy onboard` — it detects the running server, offers to pull `qwen3:8b` (a
-  small model that can call tools) if you have none, and saves the choice.
-  Nothing leaves your machine. If you already ran `buddy login`, the ChatGPT login
-  wins over `OLLAMA_HOST` in the terminal: set `CODEBUDDY_PROVIDER=ollama` to force
-  the local model.
-- **ChatGPT subscription.** `buddy login` reuses your existing ChatGPT plan
-  through the Codex backend at **$0 marginal cost** — no key, no billing setup.
+- **Local inference (Ollama).** Start [Ollama](https://ollama.com) on this machine
+  and run `buddy onboard`. With an empty model list it can offer to download the
+  configured default (normally `qwen3:8b`). Set `CODEBUDDY_PROVIDER=ollama` to
+  select Ollama even with a ChatGPT login. Check `OLLAMA_HOST` and `OLLAMA_BASE_URL`.
+  Provider selection alone does not keep traffic on this machine. Install models
+  first, then see [local-only mode and its limits](providers.md#local-only-mode).
+- **ChatGPT subscription.** `buddy login` uses your plan through the Codex backend.
+  Your plan's usage limits apply.
 
 > Stuck? `buddy doctor` prints a ready / not-ready verdict first, then the checks.
-> **`buddy doctor --fix`** points a running Ollama at a suitable model **already
-> installed** and saves that choice; only when Ollama has no model at all does it
-> pull `qwen3:8b`. It does not install Ollama itself.
+> Stop affected processes first. [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
+> When offered, `buddy doctor --fix` selects an installed Ollama model or tries
+> to pull the configured default if the list is empty. It does not install Ollama
+> or replace another saved provider. To switch, run `buddy provider use ollama`.
 
 ### Advanced: bring your own API key
 
@@ -243,20 +248,19 @@ are opt-in and stay out of your way until you go looking for them.
 
 | Command | What it does |
 | ---------------------- | ------------------------------------------------------------ |
-| `buddy try` | Proof the configured free provider works through a real coding demo. |
+| `buddy try` | Run a coding demo with ChatGPT or Ollama by default. An explicit `--base-url` takes priority, and that endpoint may charge for use. |
 | `buddy onboard` | Interactive setup; uses a detected free path or asks you to choose one. |
-| `buddy login` | Sign in with a ChatGPT subscription ($0, no API key). |
+| `buddy login` | Sign in with a ChatGPT subscription (no API key). |
 | `buddy` | Start an interactive session. |
 | `buddy -p "…"` | One-shot / headless (great for scripts and CI). |
-| `buddy doctor [--fix]` | Am I ready? Auto-fix the fixable. |
+| `buddy doctor [--fix]` | Check readiness. For repairs, stop affected processes first. [Ollama download and deletion of `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs). |
 | `buddy doctor --json --offline` | Stable JSON report with no network call (no live key check, no OAuth refresh, no local probe) plus the Integrations section: LM Resizer protocol, Code Explorer freshness, MCP config, resource catalog, skills. `--integrations` adds that section to the text output. |
-| `buddy triage [--json] [--out <dir>]` | Listed in `buddy --help-all`. Local support bundle: offline doctor (no child process), versions, recent failed runs, a bounded masked log tail and config **key names** only, plus a prompt ≤ 8 KiB. Written 0600 in a fresh 0700 directory (default `~/.codebuddy/triage/`). Nothing is sent and no agent is started; a section the secret scanner still flags is withheld, and nothing is written if the scan fails. Review `prompt.md`, then run the printed command yourself. |
+| `buddy triage [--json] [--out <dir>]` | Listed in `buddy --help-all`. Local support bundle: offline doctor (no child process), versions, recent failed runs, a bounded masked log tail and config **key names** only, plus a prompt ≤ 8 KiB. Requests POSIX mode 0600 for files in a fresh 0700 directory (default `~/.codebuddy/triage/`). Nothing is sent and no agent is started; a section the secret scanner still flags is withheld, and nothing is written if the scan fails. Review `prompt.md`, then run the printed command yourself. |
 | `buddy --continue` | Resume your last session. |
 | `buddy --init` | Drop a `.codebuddy/` + `AGENTS.md` into the current repo. |
 
-Nothing above needs an environment variable. `buddy try` still needs a ChatGPT
-login or a reachable local model; everything advanced is gated behind
-its own opt-in flag, so the defaults stay small and predictable.
+You can start without setting environment variables. By default, `buddy try`
+looks for a ChatGPT login or a reachable Ollama model.
 
 ## Built-in Utilities & Migration
 
@@ -270,9 +274,9 @@ Code Buddy includes standalone CLI utilities for cost tracking, changelog genera
 | `buddy explain`     | One-shot repository explanation report (conventions, hotspots, risks) as Markdown or self-contained HTML | `--out <f.md\|.html>`, `--depth <quick\|deep>`, `--html` |
 | `buddy dev explain` | Summarise repository conventions, architecture, critical paths, and workflows from a fresh repo profile                        | `buddy dev explain`                                                                             |
 
-Run `buddy changelog` in a Git checkout. Outside a checkout it exits with
-“This directory is not a Git repository” followed by the directory path.
-For local installation npm pack creates an archive without the `.git` directory.
+Run `buddy changelog` in a Git checkout to read its history. Outside a
+checkout it reports “This directory is not a Git repository” and the path.
+Use `buddy changelog --self` to list up to five entries from the packaged changelog without Git. Use `--limit` to change the count (1–50).
 
 ## In-Chat Context & Code Intelligence: @file Mentions and LSP Tools
 
@@ -280,8 +284,8 @@ For local installation npm pack creates an archive without the `.git` directory.
 
 In interactive chat, mention files using `@path/to/file` (with fuzzy autocomplete and keyboard navigation):
 
-- **Project containment:** Absolute paths, symlinks escaping the project root, and path traversals (`..`) fail closed and are never sent to the model.
-- **Safety caps:** Binary files and files exceeding 100 KB are rejected.
+- **Project containment:** The resolver rejects absolute paths and paths that leave the project after normalization or symlink resolution. An internal `..` segment can resolve inside the project.
+- **Safety caps:** The default limit is 100 KiB per file. The resolver rejects suspected binary data and invalid UTF-8.
 - **Ephemeral context:** Resolved file content is injected ephemerally into the turn prompt and does not permanently inflate conversation history.
 
 ### Read-Only LSP Navigation Tools
@@ -294,23 +298,25 @@ Code Buddy connects to configured language servers to expose 5 read-only semanti
 - `lsp_symbols` — Return document outline (classes, functions, methods, variables).
 - `lsp_diagnostics` — Return compiler/typechecker diagnostics, errors, and warnings for a file.
 
-## Onboarding the Cowork GUI (Ollama, $0)
+<a id="onboarding-the-cowork-gui-ollama-0"></a>
+
+## Onboarding the Cowork GUI (Ollama)
 
 Code Buddy also has a desktop GUI — **Cowork**. It installs **only from a source
 checkout** of the repository (or from a Cowork AppImage built from it): the npm
 package carries no `cowork/` folder, and `buddy install-gui` run from an npm
-installation stops with an error and a non-zero exit code. From a checkout,
-`buddy install-gui` installs Cowork's dependencies, checks the Electron
-executable, rebuilds `better-sqlite3` and runs `npm run build:vite`; any failed
-step stops it without the success line. On Linux, do **not** run the
+installation stops with an error and a non-zero exit code. From the built checkout,
+run `node dist/cli-boot.js install-gui` to use that copy even if a global `buddy` is installed.
+It installs Cowork's dependencies, checks Electron, rebuilds `better-sqlite3`
+and runs `npm run build:vite`. A failed step stops the installation. On Linux, do **not** run the
 full packager (`npm run build:gui` / `cowork`'s `npm run build`): that path
 downloads standalone Node/Python runtimes and electron-builder installers.
 Follow [`cowork/DEV-LINUX.md`](../cowork/DEV-LINUX.md) (`npm run build:vite` in
-`cowork/`, then `buddy gui`). That script raises Node's heap limit; calling
+`cowork/`, then run `node dist/cli-boot.js gui` from the repository root). The `build:vite` script raises Node's heap limit. Calling
 Vite directly can stop with `JavaScript heap out of memory`. Plan for about
 6 GB of free RAM. On first launch a guided
 wizard takes you from zero to your first chat. Here is the full journey against a **local Ollama**
-model — no API key, $0. (The captures used `qwen2.5:7b-instruct`, which is fine for
+model without an API key. (The captures used `qwen2.5:7b-instruct`, which is fine for
 chat; for coding tasks pick a model that can call tools, such as a `qwen3` tag.) _(Screenshots are real captures from the
 Electron app, generated by `cowork/e2e/onboarding-ollama-screens.spec.ts`.)_
 
@@ -327,8 +333,8 @@ Electron app, generated by `cowork/e2e/onboarding-ollama-screens.spec.ts`.)_
    ![Onboarding — connect a provider](assets/onboarding/02-provider.png)
 
 3. **Pick a workspace.** Click **Choose a folder…** (native directory dialog — needs a graphical
-   session). Agents can only write inside this folder. Skipping it leaves the Electron
-   `default_working_dir`, and the first file-write is rejected as outside the workspace.
+   session). Choose a workspace before asking for file edits. The file tools
+   check writes against the workspace. A folder choice alone does not isolate external programs.
 
    ![Onboarding — workspace](assets/onboarding/03-workspace.png)
 
@@ -345,17 +351,17 @@ Electron app, generated by `cowork/e2e/onboarding-ollama-screens.spec.ts`.)_
 
    ![Onboarding — first prompt](assets/onboarding/06-first-prompt.png)
 
-7. **First response — real, local, $0.** The reply streams back from the model you saved, running
-   on local Ollama (in this capture `qwen2.5:7b-instruct`: 33 output tokens, ~6 s, cost **$0.0000**).
+7. **First response.** The reply streams from the model you saved in Cowork.
+   In this example, local Ollama ran `qwen2.5:7b-instruct` and returned 33 tokens in about six seconds.
    For coding tasks that edit files, the model must be able to call tools: a `qwen3` tag, or
    `qwen2.5-coder:14b` and above. `qwen2.5:7b` and `qwen2.5-coder:7b` can chat, but they cannot edit files.
 
    ![Onboarding — first response](assets/onboarding/07-first-response.png)
 
-> The CLI has the same guided flow: run `buddy onboard`. For an API key it calls the provider's
-> `/models` endpoint before saving the key. For Ollama it uses the local server's model list and
-> does not ask for a key; it downloads a model only if you accept the pull question
-> (see **First Run** above).
+> The CLI also offers guided setup with `buddy onboard`. It can check an API key
+> against the provider's `/models` endpoint. If the check cannot reach the service,
+> you can choose to save the key and verify later. For Ollama it queries the model
+> list and asks before downloading a model.
 
 ## Headless Mode (CI / Scripting)
 
@@ -415,12 +421,12 @@ directly and atomically to a file — handy when you only want the answer, not
 the full JSON envelope. `--output-schema <file>` takes a path to a JSON
 Schema file and validates the final response against it before exiting; a
 non-conforming response makes the process exit with code `1` instead of
-silently returning bad output. Combine with `--permission-mode dontAsk` to
-run a real task (file writes, `bash`) without interactive confirmation
-prompts in a script or CI job. `--auto-approve` is not enough for file edits
-in headless mode: the editor asks for an approval bound to that exact edit,
-the run refuses it and still exits `0`. Use `--permission-mode acceptEdits`
-or `dontAsk` instead.
+silently returning bad output. For routine edits in headless mode, use
+`--permission-mode acceptEdits`. With `dontAsk`, destructive tools can still
+require confirmation. Both modes retain workspace and policy checks.
+`--auto-approve` cannot satisfy a request for approval of the exact edit.
+Without an approval channel, a headless run refuses that edit and can still
+exit `0`. Check the files and verification results.
 
 ## Session Management
 
@@ -502,7 +508,7 @@ read-only feature of the default profile.
 # 1. First-time setup
 buddy onboard                # Interactive wizard. No API key needed for ChatGPT or Ollama.
 buddy doctor                 # Ready or not, then the failing checks
-buddy --setup                # Only if you want to paste an API key for a metered provider
+buddy --setup                # API base URL, API key, default model and UI theme
 buddy --init                 # Scaffold .codebuddy/ + AGENTS.md in current project
 
 # 2. Start coding
@@ -539,7 +545,7 @@ it does not bypass session ownership. Without an explicit owner, session API
 requests return 401. With an owner, sessions belonging to other users remain
 hidden unless they explicitly authorize that identity.
 
-Code Buddy autonomously reads files, writes code, runs commands, and fixes errors -- typically 5-15 tool calls per task (up to 50, or 400 in YOLO mode). After each edit, it can auto-commit (Aider-style), run linters, and execute tests automatically.
+The default tool budget is 50 rounds per turn, or 400 in YOLO mode. One round can include several calls. Use `--max-tool-rounds` to set the budget. Permissions and other limits still apply.
 
 For a ChatGPT-subscription-backed companion flow, run `buddy login`, then
 `buddy companion setup`, then switch to `/persona use companion` in chat. In
@@ -578,9 +584,9 @@ literally conscious.
 
 ## Auto-memory
 
-When `memoryEnabled` is on (default), the agent **proactively persists** facts it learns about you and your project to `.codebuddy/CODEBUDDY_MEMORY.md` (project-scoped) and `~/.codebuddy/memory.md` (user-scoped, all projects). No `/memory remember` typing required — the LLM is instructed to call the `remember` tool whenever it learns something non-obvious.
+With memory enabled, the model is prompted to use `remember` for useful facts. It may miss a fact. Use `/memory remember <key> <value>` to save it explicitly. The default files are `.codebuddy/CODEBUDDY_MEMORY.md` for project memory and `~/.codebuddy/memory.md` for user memory.
 
-Examples of what gets auto-persisted:
+Examples of facts worth saving:
 - "User prefers single quotes in JS"
 - "This project uses Vitest, not Jest"
 - "Build with `npm run build:gui` for the Electron app"
@@ -594,18 +600,21 @@ To inspect what's been persisted:
 > /status                     # See counts + last update at-a-glance
 ```
 
-Same UX pattern as Claude Code's auto-managed `MEMORY.md`. The agent re-reads these files into the system prompt at the start of every session, so what it learned yesterday stays available today. Edit the markdown by hand any time — Code Buddy parses it on next launch.
+Saved entries can be included in the prompt according to their scope and the available context budget. Use `/memory recent` to check what was saved.
 
 <a id="fleet"></a>
 
 ## Talking to other Code Buddy instances (Fleet)
 
+For access from another device, follow [Remote access over Tailscale](remote-access-tailscale.md).
+
 Code Buddy can connect to other Code Buddy instances over your network so multiple agents can share events live and invoke each other's LLMs. This is the **Fleet Hub**. Skip it until `buddy try` has exited 0.
 
 ### Quickstart
 
-A fleet peer is a second `buddy server` process plus a shared secret. `--no-auth`
-does not enable `peer.chat`.
+Each `buddy server` process serves HTTP and the `/ws` WebSocket on one port.
+Use a second process for a second peer. Use the same signing secret to start
+the target server and mint its token. `--no-auth` does not enable `peer.chat`.
 
 On the instance that should be observed and called:
 
@@ -615,21 +624,27 @@ the same value when minting tokens):
 
 ```powershell
 $env:JWT_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+$env:CODEBUDDY_OWNER_USER_ID = "operator"
 buddy server --port 3000 --host 127.0.0.1
 ```
 
 ```bash
 export JWT_SECRET="$(openssl rand -hex 32)"
-# Keep this value: without JWT_SECRET the server picks a new random secret on every start,
-# and every token minted before the restart stops working.
+# Keep the same secret for token creation. Without one, an authenticated production
+# server refuses to start. Development servers generate a new secret on restart.
+export CODEBUDDY_OWNER_USER_ID=operator     # other users do not get the owner's rights
 buddy server --port 3000 --host 127.0.0.1   # REST + the fleet WebSocket on /ws (use your LAN/VPN address for another machine)
 ```
 
-Mint a token with the **same** `JWT_SECRET`. `buddy fleet token` adds
-`fleet:listen` and `peer:invoke` to the default `user` scopes; `buddy token`
-keeps the four basic scopes. Use `--scopes` only when you need a custom set:
+Without `CODEBUDDY_OWNER_USER_ID`, every valid JWT counts as the host owner.
+[Separate users before sharing access](remote-access-tailscale.md#on-the-server).
+The default tokens can run the agent and its tools and consume model quota.
+
+Mint a token with the **same** `JWT_SECRET`. With the default `user` role, both
+commands include `chat`, `chat:stream`, `sessions` and `tools`. **`buddy token` adds `approvals`**, which can authorize confirmation replies. **`buddy fleet token` adds `fleet:listen` and `peer:invoke`** and omits `approvals`.
+A nonempty `--scopes` list replaces those defaults. A peer needs only these two:
 ```bash
-JWT_SECRET="<the same secret>" buddy fleet token --user demo --ttl 24h
+JWT_SECRET="<the same secret>" buddy fleet token --user demo --scopes fleet:listen,peer:invoke --ttl 24h
 ```
 
 On the instance that connects:
@@ -674,44 +689,48 @@ buddy fleet profiles
 buddy fleet policy review bash
 ```
 
-### Calling the OpenAI-compatible REST API (curl, local, $0)
+### Calling the OpenAI-compatible REST API with curl
 
 `buddy server` also exposes an OpenAI-compatible `/v1/chat/completions`
-route. In production it requires a `JWT_SECRET` and a signed bearer token
+route. For an authenticated production server, configure `JWT_SECRET`.
+Use a bearer token with the `chat` scope and add `chat:stream` for streaming
 (see [Security](security.md)).
 
-You can mint a signed bearer token with `buddy token`, or use `buddy fleet token`
-when the default token also needs `fleet:listen` and `peer:invoke`:
+[Check owner access and token lifetime](remote-access-tailscale.md#choose-a-token-for-normal-use)
+before issuing a token. You can mint a signed bearer token with `buddy token`, or use `buddy fleet token`
+for `fleet:listen` and `peer:invoke` instead of `approvals`.
 
 ```bash
-# Mint a token for local or peer use (prints JWT, expiry, PWA open URL)
-JWT_SECRET="your-secret" buddy token --user demo --url http://127.0.0.1:3000
+# Mint a token for your own use (prints JWT, expiry, PWA open URL).
+# --user must match CODEBUDDY_OWNER_USER_ID. Another user gets 403 on this API.
+JWT_SECRET="your-secret" buddy token --user operator --url http://127.0.0.1:3000
 
-# Or using the fleet subcommand:
-JWT_SECRET="your-secret" buddy fleet token --user demo --ttl 24h
+# For a fleet peer (no REST chat):
+JWT_SECRET="your-secret" buddy fleet token --user peer-node --scopes fleet:listen,peer:invoke --ttl 24h
 ```
 
-### Open the PWA on the phone in one command
+### Open the PWA on a phone
 
-With `CODEBUDDY_MOBILE_PWA=true` on the server, `buddy token` prints an
-open URL `<base>/__codebuddy__/mobile/#token=<jwt>`. Opening that link on
-the phone stores the JWT, clears the hash, and connects — no copy-paste.
+`buddy token` prints an open URL `<base>/__codebuddy__/mobile/#token=<jwt>`.
+Enable `CODEBUDDY_MOBILE_PWA=true` on the server to serve the PWA. Use a URL
+reachable from the phone and keep the link private. The PWA reads the token
+from the fragment and clears it.
 
 ```bash
 # Show the URL + an ANSI QR (needs `qrencode`)
-buddy token --env /etc/codebuddy/mobile.env --url https://your-host.example:3000 --qr
+buddy token --env /etc/codebuddy/mobile.env --user operator --url https://your-host.example:3000 --qr
 
 # Or send the open URL to your phone as a Telegram DM (expiry warning included)
-buddy token --env /etc/codebuddy/mobile.env --url https://your-host.example:3000 --telegram
+buddy token --env /etc/codebuddy/mobile.env --user operator --url https://your-host.example:3000 --telegram
 ```
 
 `--telegram` requires `CODEBUDDY_SENSORY_ALERT_TOKEN` and
 `CODEBUDDY_SENSORY_ALERT_CHAT`. Scripts should use `--json` and read `.token`
 / `.url`. The signing secret is never printed.
 
-For a quick local check against your own
-machine, start the server with `--no-auth` and bind it to loopback so it
-never leaves your machine:
+For a local check, bind the unauthenticated listener to loopback. This limits
+incoming connections. The server may still contact a remote model. Choose a
+local provider and see [local-only mode](providers.md#local-only-mode) to limit outgoing requests.
 
 ```bash
 buddy server --port 3721 --host 127.0.0.1 --no-auth
@@ -733,16 +752,16 @@ Use an installed model's exact name. `curl.exe` is a separate Windows executable
 `curl` can be a PowerShell alias in older shells. Stop the server with Ctrl+C in
 its terminal when finished.
 
-`--no-auth` is explicitly loopback-only — the server logs a warning if you
-combine it with a non-loopback `--host`. Drop `--no-auth` and set
-`JWT_SECRET` once you want the same endpoint reachable from another machine
-on your network (Fleet / A2A use cases above).
+By default `buddy server --no-auth` refuses to start on a non-loopback address.
+The unsafe override `CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` changes the
+refusal to a warning. For network access, keep authentication on, set
+`JWT_SECRET` and restrict access to trusted clients.
 
 ### Two stated objectives
 
 The fleet hub serves two complementary goals (per the design doc):
 1. **Real-time inter-AI collaboration** — multiple Claudes / Geminis observing the same project, exchanging messages
-2. **Pilot local LLMs from any peer** — Ollama on one node, prompted from another (free coding/reasoning over your Tailscale network)
+2. **Pilot local LLMs from any peer** — Ollama on one node, prompted from another over your Tailscale network
 
 ### Local swarm (no peers needed)
 
@@ -761,9 +780,11 @@ sub-agents and defaults to `1`.
 ### Self-improvement (`buddy improve`)
 
 `buddy improve status` shows coverage and autonomy. The `cycle`, `tools`,
-`skills`, and `loop` subcommands are `propose-only` by default. Set
-`CODEBUDDY_SELF_IMPROVE=true` (or `auto-apply`) and add `--apply` only when you
-want to keep an empirically validated improvement.
+`skills`, `strategies` and `loop` subcommands are `propose-only` by default. For a single
+run, set `CODEBUDDY_SELF_IMPROVE=true` and add `--apply` to keep validated changes.
+With the variable unset, these commands refuse `--apply`.
+**`CODEBUDDY_SELF_IMPROVE=auto-apply` can keep them without `--apply`.**
+Without the flag, `cycle` and `loop` do not commit lessons to the Git learning store.
 
 For a persistent lead-managed task list, `/team` uses the same transport:
 ```
@@ -791,8 +812,10 @@ Most providers need an env var **and** the matching base URL. Common pairs:
 - OpenAI: `export OPENAI_API_KEY=...`
 - Ollama (local): no key needed. Install from https://ollama.com, then
   `ollama pull qwen3:8b`, `export OLLAMA_HOST=http://127.0.0.1:11434`,
-  `export CODEBUDDY_PROVIDER=ollama` (needed if you ever ran `buddy login`), and
-  `buddy doctor --fix`. Avoid `llama3` 8B and `qwen2.5` under 14B for coding: Code
+  `export CODEBUDDY_PROVIDER=ollama` (to override an active ChatGPT login), and
+  `buddy doctor`. If you need `buddy doctor --fix`, stop affected processes first.
+  [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
+  Avoid `llama3` 8B and `qwen2.5` under 14B for coding: Code
   Buddy treats them as chat-only (no tool calls).
 
 Run `buddy doctor` to verify which keys are detected. Check the active provider mid-session with `/status`.
@@ -811,29 +834,31 @@ On PowerShell, use `$env:PERF_TIMING = 'true'`; on cmd.exe, use
 
 ### "Lock file exists" / stale session
 ```bash
-buddy doctor --fix          # Auto-removes stale lock files in .codebuddy/
+buddy doctor                # Inspect the findings
 ```
+In 2.4.1, `buddy doctor --fix` treats locks older than one hour as stale.
+Stop affected processes first. [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
 
 ### Permission prompts on every tool call
 Switch to a more autonomous mode:
 ```bash
 buddy --permission-mode acceptEdits   # Auto-approve safe edits
-buddy --yolo                          # Full autonomy (use with care, $100 cap)
+buddy --yolo                          # YOLO mode ($100 default budget, configurable up to $1,000)
 ```
 Or use `/yolo on` mid-session.
 
 ### Memory not persisting across sessions
-`.codebuddy/CODEBUDDY_MEMORY.md` appears in your project only once a memory has been saved (`/memory remember <key> <value>`, or the agent's `remember` tool); `buddy --init` does not create it. Run `/memory recent` to inspect what the current session has persisted. If `/memory recent` shows "never", make sure `memoryEnabled` is on in your config (default).
+`.codebuddy/CODEBUDDY_MEMORY.md` appears in your project only once a memory has been saved (`/memory remember <key> <value>`, or the agent's `remember` tool); `buddy --init` does not create it. Run `/memory recent` to inspect what the current session has persisted. If `/memory recent` shows "No memories yet.", make sure `memoryEnabled` is on in your config (default).
 
 ### Fleet: "AUTH_FAILED" or "Invalid credentials" when connecting to a peer
 1. The URL must end with `/ws` (`ws://host:3000/ws`).
-2. Both sides must use the same `JWT_SECRET`, exported before `buddy server` and
-   before `buddy fleet token`. Without it the server uses a random secret that
-   changes on every restart.
+2. The token issuer and the target server must use the same `JWT_SECRET`.
+   The connecting client only needs the token. Without the secret, an authenticated production server
+   refuses to start. In development the generated secret changes on each restart.
 3. Pass the token with `/fleet listen <url> --jwt <token>` (or
    `CODEBUDDY_FLEET_TOKEN`). `/fleet listen` needs the `fleet:listen` scope, and
    `/fleet send`, `/fleet chat` and `/fleet tool` need `peer:invoke`: mint it with
-   `--scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke`.
+   `--scopes fleet:listen,peer:invoke`. A peer needs no other scope.
 4. `--no-auth` never grants `peer:invoke`. Restart the server with authentication on.
 
 ### Fleet: connection drops repeatedly
@@ -847,7 +872,7 @@ binary is available.
 ### Stream errors mid-response (ECONNRESET, "socket hang up")
 Enable opt-in stream retry:
 ```bash
-export CODEBUDDY_STREAM_RETRY=1     # Exponential backoff, 4 attempts max
+export CODEBUDDY_STREAM_RETRY=1     # Exponential backoff, 4 attempts by default
 buddy
 ```
 Trade-off: a retried stream restarts from the beginning, so you may see duplicated content across the retry boundary. Stream retry is opt-in.
@@ -857,7 +882,7 @@ If Cowork reports that it cannot locate `better_sqlite3.node`, rebuild the
 native Electron module:
 
 ```bash
-buddy install-gui
+node dist/cli-boot.js install-gui  # from the built repository root
 ```
 
 For source checkouts you can also run:

@@ -115,35 +115,12 @@ OmniParser server and is not covered by the repo test suite.
 
 ## Real Evidence
 
-Real Windows tests are currently available under `scratch/`:
+The Windows checks used a Forms fixture (text input, lists, trees and buttons),
+Notepad (saved text), Excel (cell values), PowerPoint (slide text), Word
+(document text) and a confirmation dialog (Cancel). These checks require a
+Windows desktop. The test scripts and captured results are not distributed.
 
-- `computer-use-real-test.ts` drives a Windows Forms fixture through text input,
-  dropdown selection, checkbox, radio, tab, list item, slider value, tree item
-  expand/select, button click, and final visible-text assertion.
-- `computer-use-notepad-real-test.ts` drives the standard Desktop Notepad via the
-  profile workflow, saves the targeted text document without global keyboard
-  shortcuts, and verifies the file content.
-- `computer-use-excel-real-test.ts` writes and reads cells in a temporary Excel
-  workbook through COM, then saves the workbook.
-- `computer-use-powerpoint-real-test.ts` adds a slide and sets shape text in a temporary PowerPoint presentation through COM, then saves it.
-- `computer-use-word-real-test.ts` opens a temporary Word document, types text through COM, then saves it.
-- `computer-use-dialog-real-test.ts` opens a real Windows Forms dialog,
-  inspects the prompt, classifies Save/Delete/Cancel choices, and clicks the
-  safe Cancel path.
-- `computer-use-real-suite.ts` runs the four real Windows proofs in sequence
-  and writes a single summary.
-
-Latest evidence files:
-
-- `scratch/computer-use-real-test-result.json`
-- `scratch/computer-use-notepad-real-test-result.json`
-- `scratch/computer-use-excel-real-test-result.json`
-- `scratch/computer-use-powerpoint-real-test-result.json`
-- `scratch/computer-use-word-real-test-result.json`
-- `scratch/computer-use-dialog-real-test-result.json`
-- `scratch/computer-use-real-suite-result.json`
-
-The real suite is also available from Cowork's `Tests & executions` catalog as
+The suite is listed from Cowork's `Tests & executions` catalog as
 `Computer Use / real desktop suite`. It is marked manual and requires
 `CODEBUDDY_REAL_COMPUTER_USE`, because it really opens and controls desktop
 applications.

@@ -33,7 +33,7 @@ it('prints the frozen audit date in plain text', () => {
 const guide = readFileSync('docs/getting-started.md', 'utf8');
 it('documents changelog outside a Git checkout', () => {
   expect(guide).toContain('This directory is not a Git repository');
-  expect(guide).toContain('installation npm pack');
+  expect(guide).toContain('from the packaged changelog without Git');
 });
 it('points triage users to the full help', () => {
   expect(guide.split('\n').find(line => line.startsWith('| `buddy triage '))).toContain('buddy --help-all');

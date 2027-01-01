@@ -16,7 +16,7 @@ import type {
 } from '../security/tool-policy/types.js';
 import type { ToolFilterConfig } from '../utils/tool-filter.js';
 import { DEFAULT_POLICY_CONFIG } from '../security/tool-policy/types.js';
-import { PolicyResolver } from '../security/tool-policy/policy-resolver.js';
+import { ProfilePreview } from '../security/tool-policy/policy-rules.js';
 import { getToolGroups } from '../security/tool-policy/tool-groups.js';
 
 export const FLEET_DISPATCH_PROFILES = [
@@ -360,7 +360,7 @@ export function previewDispatchToolDecisions(
   profile: FleetDispatchProfile = 'balanced',
   tools: readonly string[],
 ): FleetDispatchToolDecision[] {
-  const resolver = new PolicyResolver(buildDispatchPolicyConfig(profile));
+  const resolver = new ProfilePreview(buildDispatchPolicyConfig(profile));
   return tools.map((tool) => {
     const decision = resolver.resolve(tool);
     const preview: FleetDispatchToolDecision = {

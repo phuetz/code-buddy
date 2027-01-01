@@ -121,7 +121,7 @@ Les futurs ledger/inbox/outbox des briques 4/5 doivent appeler `secretBoundary`
 leurs fichiers. Cette branche ne contient pas ces nouveaux registres ; leur
 raccordement doit être vérifié à l'assemblage. Ne pas lancer une recette externe
 avec des contenus réels tant que ce raccordement et l'activation de 6a ne sont
-pas qualifiés. Aucune fusion avant décision du pilote après publication.
+pas qualifiés.
 
 ## Preuves
 

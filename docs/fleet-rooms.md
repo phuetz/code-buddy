@@ -66,6 +66,7 @@ machine-readable prefixes. It is re-implemented in TypeScript on the existing
 3. Start the hub with rooms enabled and tell it the URLs members dial:
 
    ```bash
+   export CODEBUDDY_OWNER_USER_ID=operator   # members do not get the owner's rights
    CODEBUDDY_FLEET_ROOMS=true \
    CODEBUDDY_FLEET_ROOMS_AUDIENCE=ws://codebuddy-hub.example:3000/ws \
    buddy server --port 3000
@@ -76,7 +77,7 @@ machine-readable prefixes. It is re-implemented in TypeScript on the existing
    replayed to another.
 
 4. Give each member hub credentials with the `fleet:listen` scope (API key or
-   `buddy token`), exported as `CODEBUDDY_FLEET_API_KEY` or `CODEBUDDY_FLEET_TOKEN`.
+   `buddy fleet token --user member --scopes fleet:listen --ttl 1h`), exported as `CODEBUDDY_FLEET_API_KEY` or `CODEBUDDY_FLEET_TOKEN`.
 
 ## Use it
 

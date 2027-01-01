@@ -33,6 +33,8 @@ import {
   writeSync,
 } from 'node:fs';
 import path from 'node:path';
+import { exactPath } from './path-comparison.js';
+import { realPathOf, relativeInsideRoot } from './protected-project-paths.js';
 import TOML from '@iarna/toml';
 import { isNativeSandboxEnabled, type NativeSandboxCapabilities } from './native-sandbox.js';
 import { SECRET_PATTERNS } from './secret-patterns.js';
@@ -202,9 +204,9 @@ function errno(error: unknown): string {
 }
 
 function classifyPath(root: string, abs: string): 'ok' | 'missing' | 'symlink' | 'escape' {
-  const rel = path.relative(root, abs);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return 'escape';
-  const parts = rel === '' ? [] : rel.split(path.sep);
+  const rel = relativeInsideRoot(root, abs);
+  if (rel === null || rel.startsWith('..')) return 'escape';
+  const parts = rel === '' ? [] : rel.split('/');
   let cursor = root;
   for (const part of parts) {
     if (!part || part === '.' || part === '..') return 'escape';
@@ -220,7 +222,7 @@ function classifyPath(root: string, abs: string): 'ok' | 'missing' | 'symlink' |
 
 function insideRoot(abs: string, roots: string[]): boolean {
   const resolved = path.resolve(abs);
-  return roots.some((root) => resolved === root || resolved.startsWith(root + path.sep));
+  return roots.some((root) => exactPath(resolved).inside(root));
 }
 
 export function inspectAuditRoot(input: string): { ok: true; effective: string } | { ok: false; reason: string } {
@@ -234,7 +236,7 @@ export function inspectAuditRoot(input: string): { ok: true; effective: string }
   if (!stated.isDirectory() && !stated.isSymbolicLink()) return { ok: false, reason: 'not a directory' };
   let effective: string;
   try {
-    effective = realpathSync(input);
+    effective = realPathOf(input);
   } catch {
     return { ok: false, reason: 'not resolvable' };
   }
@@ -991,7 +993,7 @@ function realRoots(roots: string[]): string[] {
   for (const root of roots) {
     out.add(path.resolve(root));
     try {
-      out.add(realpathSync(root));
+      out.add(realPathOf(root));
     } catch {
       /* a root that cannot be resolved keeps only its stated form */
     }
@@ -1015,7 +1017,7 @@ export function fdInside(
 ): boolean {
   const allowed = realRoots(roots);
   const within = (candidate: string): boolean =>
-    insideRoot(candidate, allowed) || allowed.some((root) => candidate === root);
+    insideRoot(candidate, allowed);
   try {
     const via = realpathSync(path.join(procFdDir, String(fd)));
     return within(via);
@@ -1023,7 +1025,7 @@ export function fdInside(
     /* no /proc (macOS, BSD): fall back to identity */
   }
   try {
-    const real = realpathSync(expected);
+    const real = realPathOf(expected);
     const opened = fstatSync(fd);
     const named = lstatSync(real);
     return opened.dev === named.dev && opened.ino === named.ino && within(real);
@@ -1073,11 +1075,11 @@ function backupInRoot(
   }
   let backupsReal: string;
   try {
-    backupsReal = realpathSync(backups);
+    backupsReal = realPathOf(backups);
   } catch {
     return { ok: false, kind: 'refuse', message: 'backup directory is not resolvable' };
   }
-  if (!insideRoot(backupsReal, [profile]) && backupsReal !== profile) {
+  if (!insideRoot(backupsReal, [profile])) {
     return { ok: false, kind: 'refuse', message: 'backup directory escapes the profile' };
   }
   const dir = path.join(backupsReal, stamp);

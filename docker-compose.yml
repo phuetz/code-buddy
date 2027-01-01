@@ -1,6 +1,6 @@
 # Code Buddy — 24/7 server (the VPS / self-host path)
 #
-#   cp .env.example .env      # then set JWT_SECRET + at least one provider key/login
+#   cp .env.example .env      # then set JWT_SECRET, CODEBUDDY_OWNER_USER_ID + at least one provider key/login
 #   docker compose up -d      # build + run the HTTP/WebSocket server, restarts on reboot
 #   docker compose logs -f     # follow logs
 #   docker compose down        # stop (named volume 'codebuddy-data' is kept)
@@ -27,6 +27,8 @@ services:
       # JWT_SECRET is MANDATORY in production (server refuses to start without it).
       # Generate one with: openssl rand -hex 32
       JWT_SECRET: "${JWT_SECRET:?missing — generate with 'openssl rand -hex 32' and set it in .env}"
+      # Without it, every valid JWT counts as the host owner. Set it before sharing access.
+      CODEBUDDY_OWNER_USER_ID: ${CODEBUDDY_OWNER_USER_ID:-}
       # Bring at least one brain. Leave blank the ones you do not use.
       # Cheapest path is `buddy login` (ChatGPT OAuth) inside the container — see docs/install.md.
       GROK_API_KEY: ${GROK_API_KEY:-}

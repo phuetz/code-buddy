@@ -142,11 +142,13 @@ export async function runDocsPipeline(
     );
   } catch { /* manifest save non-critical */ }
 
-  // Reload docs context provider if it was loaded
+  // An in-flight scan may predate generation. Finish it before reading the new pages.
   try {
     const { getDocsContextProvider } = await import('./docs-context-provider.js');
     const dp = getDocsContextProvider();
-    if (dp.isLoaded) {
+    const root = path.resolve(cwd);
+    if (dp.loadingRoot === root) await dp.loadDocsIndex(root);
+    if ((!dp.loadingRoot || dp.loadingRoot === root) && dp.projectRoot === root) {
       await dp.loadDocsIndex(cwd);
       logger.debug('DocsContextProvider reloaded after doc generation');
     }

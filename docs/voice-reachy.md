@@ -6,7 +6,7 @@ Cette intégration Linux lance l'application Python de Reachy en processus voisi
 
 ## Installation isolée
 
-Depuis la racine du dépôt, choisir des chemins absolus sous `/data` pour `REACHY_HOME`, `REACHY_VENV`, `REACHY_CACHE` et `REACHY_TMP`, puis les créer. Ne pas installer les dépendances interdites : une installation générique `pip install .` ou `uv sync` sans exclusions les réintroduirait depuis le verrou historique.
+Depuis la racine du dépôt, choisir des chemins absolus distincts pour `REACHY_HOME`, `REACHY_VENV`, `REACHY_CACHE` et `REACHY_TMP`, puis les créer. Ne pas installer les dépendances interdites : une installation générique `pip install .` ou `uv sync` sans exclusions les réintroduirait depuis le verrou historique.
 
 ```sh
 env HOME="$REACHY_HOME" TMPDIR="$REACHY_TMP" UV_CACHE_DIR="$REACHY_CACHE" \
@@ -29,8 +29,8 @@ env HOME="$REACHY_HOME" TMPDIR="$REACHY_TMP" REACHY_MINI_SKIP_DOTENV=true \
 
 ```json
 {
-  "python": "/data/<dossier>/reachy-venv/bin/python",
-  "stateDir": "/data/<dossier>/etat",
+  "python": "/chemin/absolu/reachy-venv/bin/python",
+  "stateDir": "/chemin/absolu/etat",
   "engine": "local",
   "audioMode": "virtual",
   "realtimeUrl": "ws://127.0.0.1:8765/v1/realtime",
@@ -45,7 +45,7 @@ Conserver le chemin du Python **dans le venv**, sans résoudre son lien symboliq
 
 ## Essayer la voix
 
-Installer le venv Reachy et démarrer le moteur local comme indiqué ci-dessous. Remplacer `<dossier>` par le dossier choisi sous `/data` et faire correspondre le port de l'URL du profil à celui du moteur. Enregistrer le profil, affecter `REACHY_CONFIG` à son chemin absolu, choisir `"audioMode": "devices"` et renseigner les noms PipeWire de la source et de la sortie dans `inputNode` et `outputNode`. La commande `wpctl status -n` affiche les noms. Pour un premier échange, mettre un casque et poser une question simple à Lisa. Ajouter par exemple `list_directory` à `tools` pour lui demander de lister les fichiers du dossier où vous lancez Buddy. L'API d'outils authentifiée utilise le jeton dédié `CODEBUDDY_VOICE_REACHY_TOKEN` lorsqu'il est nécessaire.
+Installer le venv Reachy et démarrer le moteur local comme indiqué ci-dessous. Adapter `python` au chemin absolu de l’interpréteur du venv et `stateDir` au dossier d’état choisi et faire correspondre le port de l'URL du profil à celui du moteur. Enregistrer le profil, affecter `REACHY_CONFIG` à son chemin absolu, choisir `"audioMode": "devices"` et renseigner les noms PipeWire de la source et de la sortie dans `inputNode` et `outputNode`. La commande `wpctl status -n` affiche les noms. Pour un premier échange, mettre un casque et poser une question simple à Lisa. Ajouter par exemple `list_directory` à `tools` pour lui demander de lister les fichiers du dossier où vous lancez Buddy. L'API d'outils authentifiée utilise le jeton dédié `CODEBUDDY_VOICE_REACHY_TOKEN` lorsqu'il est nécessaire.
 
 ```sh
 CODEBUDDY_VOICE_REACHY=true CODEBUDDY_VOICE_REACHY_CONFIG="$REACHY_CONFIG" buddy server --host 127.0.0.1 --port 5799
@@ -92,7 +92,7 @@ env HOME="$S2S_HOME" HF_HOME="$S2S_HOME/.cache/huggingface" TORCH_HOME="$S2S_HOM
   --no_smart_turn
 ```
 
-Poids utilisés (environ 1,2 Go en tout, sous le budget de 2 Go) : faster-whisper small (MIT, 464 Mo, copié d'un cache local), Pocket TTS `french_24l` (CC-BY-4.0, 672 Mo) et la voix `estelle` (30 Mo), Silero VAD par `torch.hub` (MIT, 36 Mo avec le dépôt), données NLTK (22 Mo). Après le premier démarrage, `HF_HUB_OFFLINE=1` suffit. `qwen2.5:3b-instruct` n'appelle pas les outils et prétend avoir agi : utiliser `qwen3:4b-instruct` au minimum. Sur le même WAV répété, Whisper `small` a mal transcrit 3 essais sur 6 sur la machine de banc chargée ; `large-v3-turbo` (MIT, 1,6 Go, cache local) a transcrit 3 sur 3 mais avec 19 à 32 s de délai sous une charge moyenne de 51 : ni l'un ni l'autre n'est qualifié pour l'usage réel sur cette machine partagée. Smart Turn est coupé (pas de poids supplémentaire). Le VAD et le barge-in locaux de l'application restent désactivés : le VAD du moteur décide des tours.
+Poids utilisés (environ 1,2 Go en tout, sous le budget de 2 Go) : faster-whisper small (MIT, 464 Mo, copié d'un cache local), Pocket TTS `french_24l` (CC-BY-4.0, 672 Mo) et la voix `estelle` (30 Mo), Silero VAD par `torch.hub` (MIT, 36 Mo avec le dépôt), données NLTK (22 Mo). Après le premier démarrage, `HF_HUB_OFFLINE=1` suffit. `qwen2.5:3b-instruct` n'appelle pas les outils et prétend avoir agi : utiliser `qwen3:4b-instruct` au minimum. Sur le même WAV répété, Whisper `small` a mal transcrit 3 essais sur 6 sur la machine de banc chargée ; `large-v3-turbo` (MIT, 1,6 Go, cache local) a transcrit 3 sur 3 mais avec 19 à 32 s de délai sous une charge moyenne de 51 : ni l'un ni l'autre n'est qualifié pour l'usage réel dans ces conditions. Smart Turn est coupé (pas de poids supplémentaire). Le VAD et le barge-in locaux de l'application restent désactivés : le VAD du moteur décide des tours.
 
 Quand le cache Torch Hub ne contient pas le Silero historique, `CODEBUDDY_VOICE_REACHY_CACHED_VAD=true` demande au lanceur d'utiliser le modèle Silero ONNX fourni par faster-whisper, sans accès à Torch Hub. Fixer `HF_HUB_OFFLINE=1` et utiliser un chemin absolu de snapshot pour Whisper afin que l'essai utilise les poids présents localement.
 
@@ -100,21 +100,23 @@ Le lanceur conserve la valeur de `TORCHINDUCTOR_CACHE_DIR` fournie au démarrage
 
 ### Essai sur une RTX
 
-Dans la commande du moteur local, indiquer dans `--faster_whisper_stt_model_name` le chemin absolu du snapshot déjà en cache de `faster-whisper-large-v3-turbo`, remplacer `--faster_whisper_stt_device cpu` par `--faster_whisper_stt_device cuda` et choisir `--faster_whisper_stt_compute_type int8_float16`. CTranslate2 doit pouvoir charger cuBLAS 12 et cuDNN 9. Le synthétiseur Pocket reste sur CPU. Affecter `CUDA_VISIBLE_DEVICES` à l’UUID de la RTX et utiliser pour Ollama l’instance CUDA dédiée du harnais (`http://127.0.0.1:11500/v1`) avec un modèle qui figure déjà dans son inventaire. Cette configuration est à mesurer sur la carte.
+Dans la commande du moteur local, indiquer dans `--faster_whisper_stt_model_name` le chemin absolu du snapshot déjà en cache de `faster-whisper-large-v3-turbo`, remplacer `--faster_whisper_stt_device cpu` par `--faster_whisper_stt_device cuda` et choisir `--faster_whisper_stt_compute_type int8_float16`. CTranslate2 doit pouvoir charger cuBLAS 12 et cuDNN 9. Le synthétiseur Pocket reste sur CPU. Affecter `CUDA_VISIBLE_DEVICES` à l’UUID de la RTX et utiliser pour Ollama l’adresse locale de votre serveur compatible (suffixe `/v1`) avec un modèle qui figure déjà dans son inventaire. Cette configuration est à mesurer sur la carte.
 
 ## Recette reproductible
+
+Les deux dossiers de sortie sous `REACHY_TMP` doivent être nouveaux.
 
 ```sh
 env HOME="$REACHY_HOME" "$REACHY_VENV/bin/python" tests/sensory/reachy-policy-test.py
 env HOME="$REACHY_HOME" "$REACHY_VENV/bin/python" tests/sensory/reachy-live-test.py \
-  --python "$REACHY_VENV/bin/python" --sortie "$PWD/_qa/reachy-recette-neuve"
+  --python "$REACHY_VENV/bin/python" --sortie "$REACHY_TMP/reachy-recette-neuve"
 ```
 
 Recette réelle, moteur local démarré à part :
 
 ```sh
 env HOME="$REACHY_HOME" "$REACHY_VENV/bin/python" tests/sensory/reachy-local-engine-test.py \
-  --python "$REACHY_VENV/bin/python" --sortie "$PWD/_qa/reachy-moteur-local" \
+  --python "$REACHY_VENV/bin/python" --sortie "$REACHY_TMP/reachy-moteur-local" \
   --realtime-url ws://127.0.0.1:18765/v1/realtime --entree demande.wav \
   --phrase "Lisa, quels fichiers y a-t-il dans le dossier courant ?" \
   --tools list_directory view_file --temoin "Texte de la note"

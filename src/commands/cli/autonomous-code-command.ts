@@ -32,7 +32,7 @@ import {
 } from '../../agent/autonomous/agentic-coding-runner.js';
 import { checkpointExists, getCheckpointPath, loadCheckpoint } from '../../agent/autonomous/checkpoint-manager.js';
 import type { FleetDispatchProfile } from '../../fleet/dispatch-profile.js';
-import { foldPathCase } from '../../security/path-comparison.js';
+import { restrictionPath } from '../../security/path-comparison.js';
 import { rootForms } from '../../security/protected-project-paths.js';
 import { executePeerChain } from '../../tools/peer-chain-tool.js';
 import type { ToolResult } from '../../types/index.js';
@@ -2372,7 +2372,7 @@ export function registerAutonomousCodeCommand(program: Command): void {
           profile?.applyEdits || (profile?.runVerification && !runOptions.runVerification)));
         // Stored commands repeat output flags. While preserving a run, only a distinct
         // destination requests a copy. Compare both spellings, including directory aliases.
-        const outputKeys = (file: string) => rootForms(file).map(form => foldPathCase(form));
+        const outputKeys = (file: string) => rootForms(file).map(form => restrictionPath(form).key);
         const bundleFiles = (dir: string) => Object.values(deriveAgenticCodingProposalLoopArtifactBundlePaths(dir));
         const protectedManifests = destination ? [...manifests, destination] : [...manifests];
         // A named manifest can be the only inventory of a run stored outside its directory.

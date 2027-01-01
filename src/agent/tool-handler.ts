@@ -38,6 +38,8 @@ import type { FormalToolRegistry, IToolExecutionContext } from "../tools/registr
 // invariant `interactive dispatch ⊇ LLM exposition` on the production list.
 import { createInteractiveToolAdapters } from "../tools/registry/interactive-adapters.js";
 import { attachSubagentIsolationRuntime, type SubagentClient, type SubagentRecoveryReporter } from '../tools/registry/subagent-isolation.js';
+import { exactPath } from '../security/path-comparison.js';
+import { pathSpelling } from '../security/protected-project-paths.js';
 import { isConfinedTarget } from './workspace-confine.js';
 import type { CodeBuddyTool, CodeBuddyToolCall } from "../codebuddy/client.js";
 import { ToolResult } from "../types/index.js";
@@ -91,7 +93,8 @@ import {
   createCodeExecToolCallId,
 } from '../tools/code-exec-tool.js';
 import { getSandboxManager } from '../security/sandbox.js';
-import { checkCommand, sessionCommand } from '../tools/bash/command-review.js';
+import { refusalFeedback as cleanFeedback } from '../utils/refusal-feedback.js';
+import { checkCommand, declinedCommand, sessionCommand, shellRefusal } from '../tools/bash/command-review.js';
 import { resolve } from 'node:path';
 import {
   catalogFleetSafe,
@@ -503,7 +506,7 @@ export class ToolHandler {
     if (!/^cd(?:\s|$)/.test(command.trim())) return null;
     const directoryDecision = getPermissionModeManager().checkPermission(command, 'bash');
     if (!directoryDecision.allowed) {
-      return { success: false, error: `Permission denied: ${directoryDecision.reason}` };
+      return shellRefusal(`Permission denied: ${directoryDecision.reason}`, 'permission-mode');
     }
     try {
       if (!this.currentWorkingDirectory && scopedSessionDirectory()) {
@@ -521,7 +524,7 @@ export class ToolHandler {
       const directory = resolveSessionDirectory(command, baseCwd, this.sessionWorkspaceRoot, checked.parsed);
       if (!directory.inside) {
         if (confined || this.unconfinedShellEscalationRefused || this.subagentWorktreeRoot || unconfinedEscalationRefusedHere()) {
-          return { success: false, error: 'Cannot change directory outside the confined workspace' };
+          return shellRefusal('Cannot change directory outside the confined workspace', 'workspace');
         }
         const rootBefore = this.sessionWorkspaceRoot;
         const cwdBefore = this.currentWorkingDirectory;
@@ -531,7 +534,7 @@ export class ToolHandler {
           content: `Change workspace from ${rootBefore} to ${directory.target}`,
           detail: { cwd: baseCwd },
         }, 'bash');
-        if (!approval.confirmed) return { success: false, error: approval.feedback || 'Directory change requires approval' };
+        if (!approval.confirmed) return declinedCommand(approval, 'Directory change requires approval');
         if (this.sessionWorkspaceRoot !== rootBefore || this.currentWorkingDirectory !== cwdBefore ||
             resolveSessionDirectory(command, baseCwd, rootBefore, checked.parsed).target !== directory.target) {
           return { success: false, error: 'Directory changed during approval' };
@@ -1216,7 +1219,7 @@ export class ToolHandler {
     let consumed = false;
     return ConfirmationService.getInstance().withActionReviewer(async (options, type) => {
       if (consumed || type !== 'file' || !options.approvalKey ||
-          path.resolve(options.filename) !== target ||
+          !exactPath(pathSpelling(options.filename)).same(pathSpelling(target)) ||
           scope !== buildToolApprovalKey(toolName, args, this.getWorkingDirectory())) return;
       consumed = true;
       return { confirmed: true };
@@ -1390,7 +1393,7 @@ export class ToolHandler {
         toolName, toolArgs: args, content: toolArgsApprovalPreview(args),
         approvalKey: scope, detail: { cwd },
       }, 'tool');
-      return refuse(preview.feedback ?? 'Dry run: operation was not executed', 'deny', 'dry-run');
+      return refuse(cleanFeedback(preview.feedback) || 'Dry run: operation was not executed', 'deny', 'dry-run');
     }
 
     // Shell adapters own a more precise full-expression policy followed by a
@@ -1480,7 +1483,8 @@ export class ToolHandler {
           hookContext,
           new Error('User cancelled execution'),
         );
-        const detail = refusalFeedback ? `: ${refusalFeedback}` : '';
+        const feedback = cleanFeedback(refusalFeedback);
+        const detail = feedback ? `: ${feedback}` : '';
         return refuse(`User cancelled execution of "${toolName}"${detail}`,
           confirmationDecision?.outcome ?? 'deny', confirmationDecision?.source ?? 'confirmation');
       }
@@ -1927,7 +1931,8 @@ export class ToolHandler {
     let bashResult = directoryChange ?? await this.registry.execute("bash", args, context);
 
     // Auto-repair on failure
-    if (!bashResult.success && bashResult.error && !isTurnCancelled() && this.deps.repairCoordinator.isRepairEnabled()) {
+    const refused = bashResult.actionDecision && bashResult.actionDecision.outcome !== 'allow';
+    if (!refused && !bashResult.success && bashResult.error && !isTurnCancelled() && this.deps.repairCoordinator.isRepairEnabled()) {
       const repairResult = await this.deps.repairCoordinator.attemptRepair(
         bashResult.error,
         command

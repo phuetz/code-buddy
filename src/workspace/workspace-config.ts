@@ -1,3 +1,5 @@
+import { exactPath } from '../security/path-comparison.js';
+import { pathSpelling, realPathOf } from '../security/protected-project-paths.js';
 import { allowProjectConfig } from '../security/project-trust.js';
 import { readProjectFile } from '../security/project-file.js';
 import { withGitSafety } from '../utils/git-safety.js';
@@ -56,7 +58,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * git's `--show-toplevel` and every repo look like a symlink escape.
  */
 function canonicalPath(target: string): string {
-  return fs.realpathSync.native(target);
+  return realPathOf(target);
 }
 
 function isGitRepositoryRoot(candidate: string): boolean {
@@ -66,7 +68,7 @@ function isGitRepositoryRoot(candidate: string): boolean {
       withGitSafety(['-C', candidate, 'rev-parse', '--show-toplevel']),
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
     ).trim();
-    return canonicalPath(topLevel) === candidate;
+    return exactPath(canonicalPath(topLevel)).same(candidate);
   } catch {
     return false;
   }
@@ -109,7 +111,7 @@ export function resolveWorkspaceConfigPath(
 
 function parseWorkspaceConfig(configPath: string, homeDir = os.homedir()): RawWorkspaceConfig {
   const root = path.dirname(path.dirname(configPath));
-  const parsed = path.resolve(root) === path.resolve(homeDir)
+  const parsed = exactPath(pathSpelling(root)).same(pathSpelling(homeDir))
     ? readJsonAtomicSync<unknown | null>(configPath, null, { mode: 0o600 })
     : readProjectFile(root, 'workspace.json');
   if (!isRecord(parsed) || !Array.isArray(parsed.repos)) {

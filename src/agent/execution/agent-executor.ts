@@ -39,7 +39,8 @@ import { getImplementationTestLock } from "../../security/implementation-test-lo
 import { ChatEntry, StreamingChunk } from "../types.js";
 import type { ToolResult } from '../../types/index.js';
 import type { LessonItem } from '../lessons-tracker.js';
-import { ActionRefusalGuard } from '../../security/action-decision.js';
+import { refusalFeedback } from '../../utils/refusal-feedback.js';
+import { ActionRefusalGuard, refusedAction } from '../../security/action-decision.js';
 import { appendDesktopObservation, desktopScreenshot } from './desktop-observation.js';
 import { ToolHandler, normalizeHallucinatedLocalToolCall } from "../tool-handler.js";
 import { ToolSelectionStrategy, mergeAlwaysInclude, requiredToolsForQuery } from "./tool-selection-strategy.js";
@@ -2717,7 +2718,7 @@ export class AgentExecutor {
                 const streamPreHook = await runPreToolUseHook(process.cwd(), toolCall);
                 if (!streamPreHook.allowed) {
                   return {
-                    blockedContent: streamPreHook.feedback ?? 'Action blocked by PreToolUse hook',
+                    blockedContent: refusalFeedback(streamPreHook.feedback) || 'Action blocked by PreToolUse hook',
                     startedAt,
                     streamChunks: [],
                   };
@@ -2763,10 +2764,11 @@ export class AgentExecutor {
 
               if (outcome.blockedContent) {
                 observeSelection?.(toolCall.function.name, 'refused', false);
-                if (actionRefusals.observe({ success: false, actionDecision: {
+                const blocked = refusedAction({
                   outcome: 'deny', source: 'pre-tool-hook', scope: toolCall.id,
                   reason: outcome.blockedContent,
-                } })) actionRefusalsStopped = true;
+                });
+                if (actionRefusals.observe(blocked)) actionRefusalsStopped = true;
                 const relationshipBlocked = relationshipSafety &&
                   (isBlockedRelationshipInteractiveToolCall(toolCall) ||
                     unsafeRelationshipOutboundToolCall(toolCall));
@@ -2794,7 +2796,7 @@ export class AgentExecutor {
                   yield { type: 'tool_result', toolCall: redactedCall, toolResult };
                 } else {
                   hadVisibleHookRefusal = true;
-                  const toolResult: ToolResult = { success: false, error: outcome.blockedContent };
+                  const toolResult = blocked;
                   history.push({
                     type: 'tool_result',
                     content: outcome.blockedContent,

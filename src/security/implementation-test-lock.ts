@@ -6,6 +6,7 @@
  * (`--no-verify` doit le garder).
  */
 import path from 'node:path';
+import { restrictionPath } from './path-comparison.js';
 import { rootForms } from './protected-project-paths.js';
 import { matchGlob } from '../utils/glob-utils.js';
 
@@ -48,7 +49,7 @@ export function getImplementationTestLock(): ImplementationTestLock | null {
 
 export function matchesImplementationTestLock(relPosix: string): boolean {
   if (!armed) return false;
-  return armed.patterns.some((pattern) => matchGlob(relPosix, pattern));
+  return armed.patterns.some((pattern) => matchGlob(restrictionPath(relPosix).key, restrictionPath(pattern).key));
 }
 
 export function implementationTestLockMessage(rel: string): string {

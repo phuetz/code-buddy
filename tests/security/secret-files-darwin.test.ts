@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { checkSecretFileAccess, classifySecretPath, getHomeCredentialRoots } from '../../src/security/secret-files.js';
 import { findCredentialPathInCommand } from '../../src/tools/bash/command-validator.js';
-import { isPathInside } from '../../src/security/path-comparison.js';
+import { restrictionPath } from '../../src/security/path-comparison.js';
 
 const darwin = { platform: 'darwin' as const };
 const linux = { platform: 'linux' as const };
@@ -44,10 +44,10 @@ describe('garde des chemins sur un volume macOS insensible à la casse', () => {
   });
 
   it('respecte les frontières de répertoire sur les trois plateformes', () => {
-    expect(isPathInside('/Users/runner/.CodeBuddy/key.pem', '/Users/runner/.codebuddy', 'darwin')).toBe(true);
-    expect(isPathInside('/Users/runner/.CodeBuddy-other/key.pem', '/Users/runner/.codebuddy', 'darwin')).toBe(false);
-    expect(isPathInside('/home/runner/.CodeBuddy/key.pem', '/home/runner/.codebuddy', 'linux')).toBe(false);
-    expect(isPathInside('C:\\Users\\runner\\.CodeBuddy\\key.pem', 'c:\\users\\runner\\.codebuddy', 'win32')).toBe(true);
+    expect(restrictionPath('/Users/runner/.CodeBuddy/key.pem', 'darwin').inside('/Users/runner/.codebuddy')).toBe(true);
+    expect(restrictionPath('/Users/runner/.CodeBuddy-other/key.pem', 'darwin').inside('/Users/runner/.codebuddy')).toBe(false);
+    expect(restrictionPath('/home/runner/.CodeBuddy/key.pem', 'linux').inside('/home/runner/.codebuddy')).toBe(false);
+    expect(restrictionPath('C:\\Users\\runner\\.CodeBuddy\\key.pem', 'win32').inside('c:\\users\\runner\\.codebuddy')).toBe(true);
   });
 
   it('laisse lire un fichier public existant sans extension sous une racine de configuration', () => {

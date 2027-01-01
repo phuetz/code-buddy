@@ -22,7 +22,10 @@ async function refresh(caller: string, root: string): Promise<void> {
   if (caller === 'desktop') return new CodeBuddyEngineAdapter({ apiKey: '', model: 'test' }).reloadSkills();
   if (caller === 'discovery') {
     const result = await new SkillDiscoveryTool().execute({ query: 'demo', auto_install: true });
+    expect(result.success).toBe(true);
     expect(result.output).toContain('Auto-installed');
+    expect.soft(result.output).not.toContain('Tool registry refreshed');
+    expect.soft(result.output).toContain('Tool registry was not refreshed');
     return;
   }
   const source = path.join(root, '.codebuddy', 'skills');
@@ -47,8 +50,10 @@ describe('skill registry reload callers', () => {
     '%s only warns on a real reload failure', async caller => {
       const cwd = process.cwd();
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+      const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
       try {
-        for (const shutdown of [true, false]) {
+        for (const outcome of ['shutdown', 'failure', 'abort']) {
           const root = makeTmpDir('reload-caller-');
           try {
             process.chdir(root);
@@ -56,15 +61,21 @@ describe('skill registry reload callers', () => {
             vi.stubEnv('USERPROFILE', root);
             const registry = getSkillRegistry({ workspacePath: '', managedPath: '', bundledPath: '', watchEnabled: false });
             const published = vi.fn(() => {
-              if (shutdown) registry.shutdown();
+              if (outcome === 'shutdown') registry.shutdown();
+              else if (outcome === 'abort') throw new DOMException('other', 'AbortError');
               else throw new Error('publication failed');
             });
             registry.once('registry:reloaded', published);
             warn.mockClear();
+            info.mockClear();
+            debug.mockClear();
             await refresh(caller, root);
             expect(published).toHaveBeenCalledOnce();
             const warnings = warn.mock.calls.filter(([message]) => /reload|refresh/i.test(String(message)));
-            expect.soft(warnings).toHaveLength(shutdown ? 0 : 1);
+            expect.soft(warnings).toHaveLength(outcome === 'shutdown' ? 0 : 1);
+            const successes = [...info.mock.calls, ...debug.mock.calls]
+              .filter(([message]) => /reloaded|refreshed/i.test(String(message)));
+            expect.soft(successes).toHaveLength(0);
           } finally {
             resetSkillRegistry();
             vi.unstubAllEnvs();
@@ -73,6 +84,8 @@ describe('skill registry reload callers', () => {
           }
         }
       } finally {
+        debug.mockRestore();
+        info.mockRestore();
         warn.mockRestore();
       }
     },

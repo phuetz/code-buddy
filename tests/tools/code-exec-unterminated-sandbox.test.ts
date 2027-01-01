@@ -10,7 +10,9 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
-interface FakeOptions { emitClose: boolean }
+import { logger } from '../../src/utils/logger.js';
+
+interface FakeOptions { emitClose: boolean; deniedArgs?: string; reply?: (message: unknown) => void }
 const fakeOptions: FakeOptions = { emitClose: true };
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -37,8 +39,15 @@ vi.mock('node:child_process', async (importOriginal) => {
         return true;
       },
       send: (message: { type?: string }, callback?: (error: Error | null) => void) => {
+        if (message.type === 'tool_result') {
+          if (!fakeOptions.reply) throw new Error('IPC closed');
+          fakeOptions.reply(message);
+        }
         callback?.(null);
         if (message?.type === 'execute') {
+          if (fakeOptions.deniedArgs) {
+            child.emit('message', { type: 'tool_call', id: 1, toolName: 'read_file', argsJson: fakeOptions.deniedArgs });
+          }
           setTimeout(() => {
             child.emit('message', {
               type: 'done',
@@ -54,9 +63,49 @@ vi.mock('node:child_process', async (importOriginal) => {
   return { ...actual, spawn, default: { ...actual, spawn } };
 });
 
-const { CodeExecTool } = await import('../../src/tools/code-exec-tool.js');
+const { CodeExecTool, attachCodeExecRuntime } = await import('../../src/tools/code-exec-tool.js');
 
 describe('a sandbox process that never closes', () => {
+  it.each(['{}', 'null'])('records the denial before an IPC send throws (%s)', async args => {
+    fakeOptions.deniedArgs = args;
+    fakeOptions.emitClose = true;
+    const onToolDenied = vi.fn();
+    const context = attachCodeExecRuntime({ cwd: process.cwd() }, {
+      scopeId: 'denied', availableTools: args === '{}' ? [] : ['read_file'], executor: vi.fn(), onToolDenied,
+    });
+    try {
+      await new CodeExecTool().execute({ code: 'void 0' }, context);
+      expect(onToolDenied).toHaveBeenCalledOnce();
+    } finally { fakeOptions.deniedArgs = undefined; }
+  });
+
+  it.each(['{}', 'null'])('replies even when the denial observer throws (%s)', async args => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const reply = vi.fn();
+    const onToolDenied = vi.fn(() => { throw new Error('observer failed'); });
+    const executor = vi.fn();
+    const context = attachCodeExecRuntime({ cwd: process.cwd() }, {
+      scopeId: 'observer', availableTools: args === '{}' ? [] : ['read_file'], executor, onToolDenied,
+    });
+    fakeOptions.deniedArgs = args;
+    fakeOptions.emitClose = true;
+    fakeOptions.reply = reply;
+    try {
+      await new CodeExecTool().execute({ code: 'void 0' }, context);
+      expect(onToolDenied).toHaveBeenCalledOnce();
+      expect(executor).not.toHaveBeenCalled();
+      expect(reply).toHaveBeenCalledExactlyOnceWith({
+        type: 'tool_result', id: 1, ok: false,
+        error: args === '{}' ? 'Tool is not available from code_exec: read_file' : 'arguments must be an object',
+      });
+      expect(warn).toHaveBeenCalledExactlyOnceWith('code_exec denial observer failed');
+    } finally {
+      fakeOptions.deniedArgs = undefined;
+      warn.mockRestore();
+      fakeOptions.reply = undefined;
+    }
+  });
+
   it('is reported as a failure naming the unterminated sandbox, not as the script success', async () => {
     fakeOptions.emitClose = false;
 

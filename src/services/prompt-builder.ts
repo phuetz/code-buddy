@@ -236,7 +236,25 @@ export function buildKnowledgeIndexBlock(
   return lines.join('\n');
 }
 
+type DocsProvider = ReturnType<typeof import('../docs/docs-context-provider.js').getDocsContextProvider>;
+
 export class PromptBuilder {
+  /** The initial prompt and first turn consume the same project index. */
+  async getProjectDocs(): Promise<DocsProvider> {
+    // This singleton also feeds process-wide middleware. Keep its original
+    // process scope, even when a session has its own working directory.
+    const root = process.cwd();
+    const { getDocsContextProvider } = await import('../docs/docs-context-provider.js');
+    const provider = getDocsContextProvider();
+    if (provider.loadingRoot === root || !provider.isLoaded || provider.projectRoot !== root) {
+      await provider.loadDocsIndex(root);
+    }
+    if (provider.projectRoot !== root || process.cwd() !== root) {
+      throw new Error('Documentation project changed during indexing');
+    }
+    return provider;
+  }
+
   /**
    * Dedup registry for project-instruction files, recreated fresh at the start
    * of each system-prompt build. The JIT context pass reads it (via
@@ -658,11 +676,7 @@ export class PromptBuilder {
       // Inject generated documentation architecture summary
       if (gates.includeProjectDocs) {
         try {
-          const { getDocsContextProvider } = await import('../docs/docs-context-provider.js');
-          const docsProvider = getDocsContextProvider();
-          if (!docsProvider.isLoaded) {
-            await docsProvider.loadDocsIndex();
-          }
+          const docsProvider = await this.getProjectDocs();
           const architectureSummary = docsProvider.getArchitectureSummary();
           if (architectureSummary) {
             systemPrompt = this.appendPromptBlock(
@@ -1009,20 +1023,27 @@ Output formatting discipline:
       if (gates.includeCodingStyle) {
         try {
           const now = Date.now();
+          const cwd = this.config.cwd;
           const cached = this.codingStyleCache;
           let styleBlock: string;
           if (
             cached &&
-            cached.cwd === this.config.cwd &&
+            cached.cwd === cwd &&
             now - cached.analyzedAt < CODING_STYLE_CACHE_TTL_MS
           ) {
             styleBlock = cached.styleBlock;
           } else {
             const { getCodingStyleAnalyzer } = await import('../memory/coding-style-analyzer.js');
             const analyzer = getCodingStyleAnalyzer();
-            const profile = await analyzer.analyzeDirectory(this.config.cwd);
-            styleBlock = profile ? analyzer.buildPromptSnippet(profile) : '';
-            this.codingStyleCache = { cwd: this.config.cwd, styleBlock, analyzedAt: now };
+            const profile = await analyzer.analyzeDirectory(cwd);
+            const measured = profile ? analyzer.buildPromptSnippet(profile) : '';
+            // Keep the original key, without evicting a newer concurrent result.
+            // A late scan of the previous project must not block the active one.
+            const current = this.codingStyleCache;
+            if (current === cached || (cwd === this.config.cwd && current?.cwd !== cwd)) {
+              this.codingStyleCache = { cwd, styleBlock: measured, analyzedAt: now };
+            }
+            styleBlock = cwd === this.config.cwd ? measured : '';
           }
           if (styleBlock) {
             systemPrompt = this.appendPromptBlock(

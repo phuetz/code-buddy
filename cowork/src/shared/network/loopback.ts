@@ -1,5 +1,5 @@
-export { isLoopbackHostOrAddress, isLoopbackHostOrAddress as isLoopbackHostname } from '../../../../src/providers/model-egress';
-import { isLoopbackHostOrAddress } from '../../../../src/providers/model-egress';
+export { isLoopbackHostOrAddress, isLoopbackHostOrAddress as isLoopbackHostname } from '../../../../src/providers/loopback.js';
+import { isLoopbackHostOrAddress } from '../../../../src/providers/loopback.js';
 
 export function isLoopbackBaseUrl(baseUrl: string | undefined): boolean {
   const value = baseUrl?.trim();

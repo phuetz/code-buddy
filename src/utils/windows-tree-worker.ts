@@ -21,7 +21,7 @@ let failure: NodeJS.ErrnoException | undefined;
 let timer: NodeJS.Timeout | undefined;
 
 // Wake the parent to run taskkill while this thread keeps draining pipes.
-// Slot 0 is running (0), completed (1) or stopping (2).
+// Slot 0 is running (0), completed (1), stopping (2) or exited without a reply (3).
 // Slot 1 is idle (0), spawning (-1), cancelled (-2) or the live PID.
 function send(status: number | null, signal: string | null, error?: NodeJS.ErrnoException) {
   port.postMessage({
@@ -54,12 +54,16 @@ function start() {
   pid = child.pid ?? 0;
   const cancelled = Atomics.exchange(state, 1, pid) === -2;
   Atomics.notify(state, 1);
-  child.once('error', error => finish(null, null, error));
+  child.once('error', error => pid ? stop(error) : finish(null, null, error));
   if (cancelled) {
     child.kill('SIGKILL');
     return;
   }
   child.once('exit', () => Atomics.store(state, 1, 0));
+  port.once('message', request => {
+    if (request === 'kill' && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  });
+  port.unref();
   timer = setTimeout(() => stop(Object.assign(new Error('Command timed out'), { code: 'ETIMEDOUT' })), options.timeout);
   child.once('close', (code, signal) => finish(code, signal));
   const capture = (chunks: Buffer[]) => {
@@ -84,5 +88,6 @@ try {
 } catch (error) {
   Atomics.compareExchange(state, 1, -1, 0);
   Atomics.notify(state, 1);
-  finish(null, null, error as NodeJS.ErrnoException);
+  if (pid) stop(error as NodeJS.ErrnoException);
+  else finish(null, null, error as NodeJS.ErrnoException);
 }

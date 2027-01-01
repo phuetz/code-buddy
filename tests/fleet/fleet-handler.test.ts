@@ -6,6 +6,7 @@
  * need a live WS server.
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 const fleetListenerMock = vi.hoisted(() => {
@@ -501,6 +502,20 @@ describe('/fleet slash handler — Phase (d).5 V0.4.1', () => {
       expect(out).toContain('[hub]');
       // Timestamps formatted HH:mm:ss
       expect(out).toMatch(/\[\d{2}:\d{2}:\d{2}\]/);
+    });
+
+    it('selects the second peer with the history example from the guide', async () => {
+      for (const name of ['peer-a', 'peer-b']) {
+        await handleFleet(['listen', 'ws://peer:3000/ws', '--jwt', 'mock', '--name', name]);
+      }
+      fleetListenerMock.getEventHistoryMock.mockReturnValueOnce(
+        Array.from({ length: 6 }, (_, at) => ({ at, type: 'fleet:peer:heartbeat', payload: {} })),
+      );
+      const guide = readFileSync('docs/fleet-guide.md', 'utf8');
+      const example = guide.match(/^\/fleet (history 5\s+[^#\n]+)/m);
+      expect(example).toBeTruthy();
+      const result = await handleFleet(example![1]!.trim().split(/\s+/));
+      expect(result.entry?.content).toContain('"peer-b" — last 5 of 6');
     });
 
     it('respects /fleet history N to limit the rendered count', async () => {

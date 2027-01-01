@@ -1,24 +1,30 @@
 import { getShellConfiguration } from '../../src/utils/shell-configuration.js';
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, mkdirSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
+import type { SpawnOptions } from 'node:child_process';
 import { makeTmpDir, removeTmpDir } from '../helpers/tmp.js';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const spawned = vi.hoisted(() => [] as Array<{ args: string[]; detached?: boolean; proc: { pid?: number; emit: (event: string, value: unknown) => void; stdout: PassThrough; stderr: PassThrough; control: PassThrough } }>);
+vi.mock('fs', async original => {
+  const fs = await original<typeof import('fs')>();
+  return { ...fs, closeSync: vi.fn(fs.closeSync) };
+});
+
+const spawned = vi.hoisted(() => [] as Array<{ args: string[]; detached?: boolean; stdio?: SpawnOptions['stdio']; proc: { pid?: number; emit: (event: string, value: unknown) => void; stdout: PassThrough; stderr: PassThrough; control: PassThrough } }>);
 vi.mock('child_process', async (original) => ({
   ...(await original<typeof import('child_process')>()),
-  spawn: (_command: string, args: string[], options?: { detached?: boolean }) => {
+  spawn: vi.fn((_command: string, args: string[], options?: SpawnOptions) => {
     // A peer may hold its end open after the writer finishes.
     const control = new PassThrough({ autoDestroy: false });
     const proc = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true, unref: vi.fn(),
       control, stdio: [null, null, null, control],
     });
-    spawned.push({ args, proc, detached: options?.detached });
+    spawned.push({ args, proc, detached: options?.detached, stdio: options?.stdio });
     return proc;
-  },
+  }),
 }));
 
 vi.mock('../../src/utils/child-timeout.js', () => ({
@@ -26,7 +32,7 @@ vi.mock('../../src/utils/child-timeout.js', () => ({
 }));
 import { spawnTimed, stopTimedOutChild } from '../../src/utils/child-timeout.js';
 import { spawn } from 'child_process';
-import { buildBubblewrapArgs, OSSandbox, detectCapabilities, clearCapabilitiesCache } from '../../src/sandbox/os-sandbox.js';
+import { buildBubblewrapArgs, OSSandbox, detectCapabilities, clearCapabilitiesCache, setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
 
 const forced = (backend: string) => Object.assign(new OSSandbox(), { initialized: true, backend });
 
@@ -191,6 +197,120 @@ describe('launch lifetime', () => {
     spawned.length = 0;
   });
 
+  const probe = () => ({ landlock: false, bubblewrap: true, seatbelt: false, docker: false, recommended: 'bubblewrap' as const });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+
+  it('shares the bwrap help probe until capabilities are cleared', async () => {
+    setSandboxCapabilityProbe(probe);
+    try {
+      for (const reset of [() => {}, clearCapabilitiesCache, () => setSandboxCapabilityProbe(probe)]) {
+        reset();
+        const calls = spawned.length;
+        const pending = Promise.all([new OSSandbox().initialize(), new OSSandbox().initialize()]);
+        await tick();
+        for (const { proc } of spawned.slice(calls)) proc.emit('close', 0);
+        await pending;
+        // A successful help without the options is a cacheable answer too.
+        await new OSSandbox().initialize();
+        expect(spawned.slice(calls).map(call => call.args.at(-1))).toEqual(['--help']);
+      }
+    } finally { setSandboxCapabilityProbe(null); }
+  });
+
+  it.each(['rejection', 'missing command', 'nonzero exit'])('retries bwrap help after a %s and caches success', async failure => {
+    setSandboxCapabilityProbe(probe);
+    try {
+      if (failure === 'rejection') {
+        vi.mocked(spawn).mockImplementationOnce(() => { throw new Error('EMFILE'); });
+        await expect(new OSSandbox().initialize()).rejects.toThrow('EMFILE');
+      } else if (failure === 'missing command') {
+        // The Windows launcher throws a missing executable instead of emitting an error.
+        vi.mocked(spawn).mockImplementationOnce(() => { throw Object.assign(new Error('spawn ENOENT: bwrap'), { code: 'ENOENT' }); });
+        await new OSSandbox().initialize();
+      } else {
+        const first = new OSSandbox().initialize();
+        await tick();
+        spawned[0]!.proc.emit('close', 1);
+        await first;
+      }
+      const calls = spawned.length;
+      const retry = Promise.allSettled([new OSSandbox().initialize(), new OSSandbox().initialize()]);
+      await tick();
+      expect(spawned.slice(calls).map(s => s.args.at(-1))).toEqual(['--help']);
+      spawned[calls]!.proc.stdout.write('--info-fd --block-fd');
+      spawned[calls]!.proc.emit('close', 0);
+      expect((await retry).map(result => result.status)).toEqual(['fulfilled', 'fulfilled']);
+      await new OSSandbox().initialize();
+      expect(spawned).toHaveLength(calls + 1);
+    } finally { setSandboxCapabilityProbe(null); }
+  });
+
+  it('refreshes bwrap help on PATH change even while the old probe is pending', async () => {
+    setSandboxCapabilityProbe(probe);
+    try {
+      const old = new OSSandbox().initialize();
+      await tick();
+      vi.stubEnv('PATH', 'other' + delimiter + process.env.PATH);
+      const current = new OSSandbox().initialize();
+      await tick();
+      spawned[0]!.proc.emit('close', 1);
+      await old;
+      expect(spawned).toHaveLength(2);
+      spawned[1]!.proc.emit('close', 0);
+      await current;
+      await new OSSandbox().initialize();
+      expect(spawned).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); setSandboxCapabilityProbe(null); }
+  });
+
+  it.skipIf(process.platform !== 'linux' || !existsSync('/bin/true'))(
+    'ignores stale bwrap help when PATH changes after initialization', async () => {
+      setSandboxCapabilityProbe(probe);
+      try {
+        const box = new OSSandbox();
+        const pending = box.initialize();
+        await tick();
+        spawned[0]!.proc.stdout.write('--info-fd --block-fd');
+        spawned[0]!.proc.emit('close', 0);
+        await pending;
+        const first = box.exec('true');
+        const { proc, stdio } = spawned[1]!;
+        proc.emit('close', 0);
+        await first;
+        expect(stdio).toMatchObject({ 3: 'ignore', 4: 'pipe', 5: expect.any(Number) });
+        vi.stubEnv('PATH', 'other' + delimiter + process.env.PATH);
+        const second = box.exec('true');
+        spawned[2]!.proc.emit('close', 0);
+        await second;
+        expect(spawned[2]!.args).not.toContain('--info-fd');
+        expect(spawned[2]!.stdio).toEqual(['ignore', 'pipe', 'pipe']);
+      } finally { vi.unstubAllEnvs(); setSandboxCapabilityProbe(null); }
+    });
+
+  it.skipIf(process.platform !== 'linux' || process.arch !== 'x64' || !existsSync('/bin/true'))(
+    'closes seccomp despite a barrier close error and keeps the command result', async () => {
+      const box = Object.assign(forced('landlock'), { observeMounts: true, mountPath: process.env.PATH });
+      const run = box.exec('true');
+      const { proc, args } = spawned[0]!;
+      expect(args).toContain('--block-fd');
+      expect(args).toContain('--seccomp');
+      const real = await vi.importActual<typeof import('fs')>('fs');
+      const close = vi.mocked(closeSync).mockClear().mockImplementationOnce(fd => {
+        real.closeSync(fd);
+        throw new Error('late close error');
+      });
+      proc.stdout.write('done');
+      proc.emit('close', 0);
+      const result = await run;
+      expect(close).toHaveBeenCalledTimes(2);
+      expect(close.mock.calls[0]![0]).not.toBe(close.mock.calls[1]![0]);
+      expect(spawned[0]!.stdio).toMatchObject({
+        3: 'pipe', 4: 'pipe', 5: close.mock.calls[0]![0], 9: close.mock.calls[1]![0],
+      });
+      expect(result).toMatchObject({ exitCode: 0, stdout: 'done', sandboxed: true });
+      expect(spawned).toHaveLength(1);
+    });
+
   it('does not count or probe a pre-aborted tracked command', async () => {
     const box = new OSSandbox({ abortSignal: AbortSignal.abort() });
     const probe = vi.spyOn(box, 'isAvailable').mockResolvedValue(false);
@@ -307,16 +427,16 @@ describe('launch lifetime', () => {
   });
 
   it.skipIf(process.platform !== 'linux' || process.arch !== 'x64').each(['landlock', 'bubblewrap'])(
-    'tries a transient mount failure exactly three times in %s', async backend => {
+    'never retries without a launch signal in %s', async backend => {
       const box = forced(backend);
       const run = box.exec('true');
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        await vi.waitFor(() => expect(spawned).toHaveLength(attempt));
-        const { proc } = spawned[attempt - 1]!;
+      for (let attempt = 0; attempt < 3 && spawned[attempt]; attempt++) {
+        const { proc } = spawned[attempt]!;
         proc.stderr.write("bwrap: Can't mount fixture: No such file or directory");
         proc.emit('close', 1);
+        await new Promise(resolve => setImmediate(resolve));
       }
       expect(await run).toMatchObject({ exitCode: 1, backend, stderr: expect.stringContaining('fixture') });
-      expect(spawned).toHaveLength(3);
+      expect(spawned).toHaveLength(1);
     });
 });

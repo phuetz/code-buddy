@@ -14,7 +14,7 @@ ni le comportement des exécutables installés ni leur confinement.
 
 L’empreinte SHA-256 lie le chemin, le fichier entier (CRLF ramené à LF),
 les appels dans l’ordre et la fin exacte de la ligne, motifs compris. Les lignes
-certifiées incluent aussi les sources entières de `model-egress.ts` et
+certifiées incluent aussi les sources entières de `model-egress.ts`, `loopback.ts` et
 `git-safety.ts`. Leurs imports relatifs directs et les scripts nommés figurent
 dans `source-reviews.md`. Avant de s’appuyer sur une autre dépendance, l’ajouter à
 `dependencies` dans `scripts/launch-inventory.ts` et relire les décisions.
@@ -122,7 +122,7 @@ src/agent/autonomous/agentic-coding-edits.ts e370ae7ad7e50be6f2038873ecd2a67091e
 src/agent/autonomous/agentic-coding-runner.ts fbd1f3231773911418c1eaf0d4690d9bcf0c52bdd43fc797cc8728d77dcf2fe5 execAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git execFileAsync=U:L-git
 src/agent/autonomous/edit-proposal-producer.ts c4a704435a7040c6792a705e2259b183494cd02d9bc9cd5f6ce74b672f00efbc spawn=U:L-files spawn=U:L-git
 src/agent/autonomous/fleet-tick-handler.ts 708d673a8f4b5ddb0f357b4d7e363bcd0b1f21f304ca564a715b81eeb23ab60f execFileP=U:R-withGitSafety
-src/agent/autonomous/verification-loop.ts 8e8dce5749ef502e1579cf716a0337b67eeb8029793bff1cc1dd907b210fc87d execFileAsync=U:L-git
+src/agent/autonomous/verification-loop.ts 111059b82e4665a5f101ad4c5baebd3a49049e642e8e287c2b3659f159a90110 execFileAsync=U:L-git
 src/agent/background-tasks.ts 3121e6e9ba6be371c02bb4e1eccdc2bc96ad6bcdc42306ba03d47fb62ffb18ff spawn=U:P-command+hostCommandRefusalSync spawnSync=U:L-os spawnSync=U:L-os
 src/agent/dev-loop/dev-loop.ts 83de14e5cbdb0696359dd8927da746902b75f6a148b41af78520db9db026b9c8 runWindowsCommandSync=U:P-command+refuseTrackedSecretExecution spawnSync=U:P-command+refuseTrackedSecretExecution
 src/agent/dev-loop/structural-gate.ts 13b7a2b90be4865ed5c482a4111d65aa7213c3f7cf06fd9c0dea72fbf1cf9177 execFileAsync=U:L-git
@@ -189,7 +189,7 @@ src/commands/handlers/worktree-handlers.ts 3f6be2d95c995bb93838584fbcadfb4237242
 src/commands/influencer.ts a500dc568238db4f1f70be9832b80deaac385e98cb7c7cedb72001efd1b1c9c0 spawn=U:P-worker+assertHostLaunch
 src/commands/login-chatgpt.ts 81823c80dbd24d1febdf4d5e9c70409d2dc85003246cab7e60886844c76d569c open=U:P-open
 src/commands/login-xai.ts 14c950979edd5ec69256587b4ad7ba6c2e6fc40e28d3fea6011d93d89e3ff91b openModule.default=U:R-xai.beginLogin
-src/commands/ollama.ts dee57e00425b5292419f31a3a45f04fcfafaaf8c34fce6691fdd2fce16824cac spawn=controlled | runOllamaUpdatePlan appelle checkAutomaticNetwork sans condition avant spawn. Son exception rejette la promesse avant le lancement.
+src/commands/ollama.ts e4a6e6f5ea3ab3c0d87a8cf134e2d1329238faa0db08b83eff7101a9d7387fd6 spawn=controlled | runOllamaUpdatePlan appelle checkAutomaticNetwork sans condition avant spawn. Son exception rejette la promesse avant le lancement.
 src/commands/scrape.ts 28a92967889a00c6498d09cd0eeae210b636ad5df71f11e85aef92c85ad647f2 spawn=U:R-checkAutomaticNetwork
 src/commands/share.ts fd374e84a3719cd57970d79f3232ea88c7c71c7dd9ddda198b4cdecb1cbbc1c5 open=U:P-open
 src/commands/spec-next.ts c760691edf4225d0d107519645dbafc44eeedc1a97a37f0a159abca5e925804f execFileSync=U:L-git
@@ -295,9 +295,9 @@ src/providers/xai-oauth.ts f42270a7702d7dc6e465c3c20bfeac5f536fe45e160bcbfb4790c
 src/research/paper-qa/pdf-structure.ts 4dbc4c94c092baf2c3d06a7fab132ab2e840889bb0266f67f09ec226cdffd502 tesseractModule.createWorker=U:L-media+assertHostLaunch
 src/runtime/runtime-status.ts 0ff098fef7c72ae2c8881e5849f75c9c64f5a6e92266f99dcc52572e02388db5 execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os
 src/sandbox/auto-sandbox.ts 1f1571fb7750a767708402ef738554fbcbcfe89566076da18f83ffc7a8f99734 spawnSync=U:L-os
-src/sandbox/docker-sandbox.ts 9594085ad1dd9f36826a1c4b991824434828f864383ad0e3b318f0520f5a1124 execFile=U:L-os spawnSync=U:L-os execSync=U:L-os execSync=U:L-os spawnSync=U:L-os spawn=U:P-command
+src/sandbox/docker-sandbox.ts 5055196b9a2576648767d5e3de8f80f68c5705b2d3fb7d4e89cb256feea0ec6b execFile=U:L-os spawnSync=U:L-os execSync=U:L-os execSync=U:L-os spawnSync=U:L-os spawn=U:P-command
 src/sandbox/openshell-backend.ts 563d69ddafe9275f91cde1da93d2373a737e929aeeac77f72081c3cda36d4b97 spawn=U:P-command+refuseTrackedSecretExecution
-src/sandbox/os-sandbox.ts 65c1e27120eef0824ad6217c73e69e5a6a2e777144ece37bbcc33d741d8db380 spawnTimed=U:P-command spawn=U:P-command spawn=U:P-command spawn=U:L-git
+src/sandbox/os-sandbox.ts f9a6da892791231c6b7000c396b180466044a6796bd12f77c7f324e527b4147b spawnTimed=U:P-command spawn=U:P-command spawn=U:P-command spawn=U:L-git
 src/sandbox/ssh-sandbox.ts 1b1453958ebe0ba6f3844f33e13c1a22fe162f091cf00a4c5af6cfc027964a3c spawnSync=U:L-probe this.spawnImpl=U:R-isLoopbackHostOrAddress+assertHostLaunch this.spawnImpl=U:R-isLoopbackHostOrAddress
 src/scheduler/pre-check-runner.ts 97eef48751fb7c42f6ec1b11cc104b03b265389e4fa9a61a9a6fb8f5fa49008d spawnTimed=U:P-command+assertHostLaunch
 src/scheduler/script-runner.ts 923f55aa0691762e214ae30828d0a8fc4023eca39ef5ecd926a071a4a1b4fee1 spawnTimed=U:P-command+assertHostLaunch
@@ -306,12 +306,12 @@ src/scripting/builtins.ts 1f8640986b8b46ce6e01affa0a6222ce4750f299c0e4391cc8892c
 src/scripting/codebuddy-bindings.ts a90d76f2e6f5aabfea2b51b99de4da59db52df14ba81a4e88624509912d11e6e execFileSync=U:L-files execFileSync=U:L-files execFileSync=U:L-files execSync=U:L-git execSync=U:L-git execFileSync=U:L-git execFileSync=U:L-git execFileSync=U:L-git execFileSync=U:L-git execSync=U:L-git
 src/security/dependency-vuln-scanner.ts d843b822710e839b02e0922065aa036be9220509d8c443b5bccfc0374a07165e execSync=U:R-checkAutomaticNetwork
 src/security/host-command-sync.ts 14ba5950e0c47391c9393075bc42b64ef899009cc4472176e72204ff20090e97 execFileSync=U:L-git+importedHostRefusal
-src/security/native-sandbox.ts 0c35c86d1c58ab5ce78072493aed620ffbca58ae012bf27dba16ca98839a436c spawnSync=U:P-command run=U:P-command
+src/security/native-sandbox.ts 9f4d269cda970a913abb0a6836620826f87a9201ff90dc9a7858a74b67167058 spawnSync=U:P-command run=U:P-command
 src/security/powershell-parser.ts 1b1b72f0fb515a64b51b6b3bbbebeda39e5d93d80e6410e3d655d6fe8e70dd24 spawnSync=U:L-os
-src/security/project-tool.ts 2a13b9db90d07eb9889e06f1734e3c4ee3c292943cb1b3b00eaa46d0b5d10e51 execFileSync=U:L-probe+assertHostLaunch spawnTimed=U:P-project+assertHostLaunch
+src/security/project-tool.ts d4e0538fe95c732195f3881c2dc891b79796c978ef22d9ed38712857d17d9741 execFileSync=U:L-probe+assertHostLaunch spawnTimed=U:P-project+assertHostLaunch
 src/security/security-audit.ts 4a3390e2578c30d9d3673af5ce3b7341f7c8d3748958a161f2b9ffe7ec983200 execSync=U:L-os execSync=U:L-git execSync=U:R-checkAutomaticNetwork
-src/security/tracked-secret-shell.ts c68c23a1ffb2bae6819bacfac05dc63781f506ec3cfe7918f63ad24097777fd8 run=U:L-git
-src/security/user-data-scope.ts c90e20eb528a23c62929f699065da4fa972b76568ea11d0dc76ebd7c47f7b15d execFileSync=U:L-git
+src/security/tracked-secret-shell.ts 3d6f4198339b2aac5f50cd9537298f90c81ad536da68d6fa682945aa41a1a6f0 run=U:L-git
+src/security/user-data-scope.ts 630e151119bd4f02a77dbe61064473ecc843f21d68a1476f916f83aa14b4522d execFileSync=U:L-git
 src/sensory/conversation-stt.ts d79bb022086b103b478ab60a39c11b4ebb37a6d3adf4be75b04ee526b7ae4f4f spawn=U:P-worker
 src/sensory/elevenlabs-library.ts bf9a1854c3f6648f07fa34d308790fbd61a569cfa27bf153cafae7f7a0279062 spawnSync=U:L-media
 src/sensory/reachy-process.ts 069c71662d934d4aed25b9cb8a42aedaf1193a60fbf3223e0fe759cd9c9bcb1e spawn=U:R-checkAutomaticNetwork
@@ -337,16 +337,16 @@ src/templates/project-scaffolding.ts 9b90388900c6943666334af90c30e2d1a2eb6234ddd
 src/tools/app-server-tool.ts 492d6a07008966ae67c63b57ff25faa182f282316c5f09612a587e3caf53fa03 spawnSync=U:L-os spawn=U:P-command+refuseTrackedSecretExecution spawn=U:R-checkAutomaticNetwork+refuseTrackedSecretExecution
 src/tools/archive-tool.ts 406f0aa1fd0a7eb7b4c431c46f8eb932e7e652f87ccd283191d5c910dd59c995 execFile=U:L-files spawn=U:L-files spawn=U:L-files spawn=U:L-files spawn=U:L-files spawn=U:L-files spawn=U:L-helper
 src/tools/auto-commit.ts 4e9a80129b70f554aa45b7fdbd4310cfb57f26bd44b455da0d7f88f445217de4 execFileAsync=U:L-git
-src/tools/bash/bash-tool.ts 5dfe146d2b715da0caa18832396c0692b1272d3ee8c7a7ad6338c719a5731857 spawnTimed=U:P-command spawnTimed=U:P-command
+src/tools/bash/bash-tool.ts 318deb47987520fc404c3b256158f345bb5ac71bdfe50ff31914a9166a3ec0d0 spawnTimed=U:P-command spawnTimed=U:P-command
 src/tools/bash/rtk-rewrite.ts 54d692ac856dbb71321d74d699aaeaa677c133de41c7872202a76b66c9991ab7 spawn=U:L-helper+importedHostRefusal
-src/tools/bash/streaming-executor.ts e2f262681bd1cbea1296ba115fe2ebed4d1ba7e206aef280b735185d409a8177 spawnTimed=U:P-command
+src/tools/bash/streaming-executor.ts 5638fb9e60d473c0df8dff207ade8a76617b5aa1ee265a2589b7f3ef39a24b48 spawnTimed=U:P-command
 src/tools/browser-tool.ts cddade461f61e4bdf528862349ac8fac25939a17a4d7598cf43c8f9eedb66ed9 browserLauncher.launch=U:P-worker+assertHostLaunch
 src/tools/browser/playwright-tool.ts 47d43986e19c7fc0cd56ab16dd1a5ff1319c598020204e53392d78e883b112c1 chromium.launch=U:P-worker+assertHostLaunch
 src/tools/changelog-generator.ts 5badf87df8577b241e30f535e66eff08700071d365e5b692a040cdf2d83e6892 execSync=U:L-git execSync=U:L-git
 src/tools/clipboard-tool.ts 0f78de73a637970b79dd7a5e55fcab994e82487f6c0d350a7978d7239a04d8e3 execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os spawn=U:L-os spawn=U:L-os spawn=U:L-os spawn=U:L-os execSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os spawnSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os
 src/tools/code-exec-preflight.ts a24456d1b1ce9f3da4fb125fe80b28497186b31b54b96d37e92a77b9dac906da spawn=U:L-helper
-src/tools/code-exec-tool.ts 3543c23cfe87e794d8608f59d7baba3f726c9b22752ec721f6ce3b71838582ca spawn=U:P-command
-src/tools/code-formatter.ts 299f79ab6972b206df9b8a9a0fdb0423ee775531612292cc979c1403313def7b spawnSync=controlled spawnSync=U:L-files execSync=controlled | formatJavaScript place --offline avant prettier dans les arguments de npx en mode local. | checkFormatters ne sonde que les versions de Black par python -m et de Prettier et ESLint par npx. Les deux entrées npx commencent par le préfixe remplacé par npx --offline en mode local.
+src/tools/code-exec-tool.ts 2b027245f96091f2341479c328cc82e3126458c32f7d9b35d9f178d1981d7e6e spawn=U:P-command
+src/tools/code-formatter.ts d9dca3faf11a25c0d1a815afd2c18499c5b9abf13f220e2f3468ed455af000b1 spawnSync=controlled spawnSync=U:L-files execSync=controlled | formatJavaScript place --offline avant prettier dans les arguments de npx en mode local. | checkFormatters ne sonde que les versions de Black par python -m et de Prettier et ESLint par npx. Les deux entrées npx commencent par le préfixe remplacé par npx --offline en mode local.
 src/tools/codebase-replace-tool.ts b1a08e9dffed4a0165f0d06a1271aadf744ce7cfb1ec94f233362f2549aef760 execFileAsync=U:L-files execFileAsync=U:L-files
 src/tools/comment-watcher.ts 8106ad85b3f669954a71886c7745437aa7d15f4b1f5def0beb1ed5f85fc6a083 execFile=U:L-files
 src/tools/computer-control-tool.ts 0802bdfc632ddb54439a5a3eb015671a53fa60ff4657dca5d1e8f1c4ff84d669 execFile=U:L-os execFileAsync=U:L-os execFileAsync=U:L-os exec=U:L-os
@@ -360,7 +360,7 @@ src/tools/execute-code-rpc-invoker.ts 6d6328ca29621da02a0afca3669f7e427bb9567e58
 src/tools/execute-code-runner.ts 09d9c054f45d953b7c6febc27e9c086a4f31608228daf665356f04274e7eec63 spawnTimed=U:P-command
 src/tools/export-tool.ts 09113942a60b9a8b0b71606c1e24151b5adbd77255eb79645254a1821d845b8a execFileSync=U:L-files
 src/tools/git-summary-tool.ts 2eaa3e6404eb0a12b938a1aa606c0f9800ca167bee9fefa3f33834a049fa19ca execFileAsync=U:L-git
-src/tools/git-tool.ts 313799e13bde3e3f8f05f16b43cc54e159333318c076c8cafb9e2b3e393d2385 spawn=U:R-withGitSafety
+src/tools/git-tool.ts 0fe467c51bbef354718c293bae1ca98d6936c4ce477b4a6a9e673fe6036abcfb spawn=U:R-withGitSafety
 src/tools/gui-tool.ts 42196e98fdea4ba4502231c07a5274d8dbb7815a99c85c93122e84c635fdb932 execSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os execFileSync=U:L-os
 src/tools/kubernetes-tool.ts bdf0236cd54c820683b6881b939626ba862eff49b00d3d2ec562ef4928f6c27b spawn=U:R-checkAutomaticNetwork+importedHostRefusal spawn=U:R-checkAutomaticNetwork+importedHostRefusal
 src/tools/markdown-convert.ts eff77f763add895abe160d6712cee6c6c7903c1b44efe03b08cec33b6270d0cf this.spawnFn=U:L-files
@@ -374,7 +374,7 @@ src/tools/process-tool.ts 6a728f01f71dcfe94b342ed073f13bacc0d80d9eba0981bc1193de
 src/tools/qr-tool.ts c9adaba1b63baaa6359ec51dbd6959826e270d115aea8c856f6ce4f5b11db8c1 spawnSync=U:L-os
 src/tools/registry/code-graph-tools.ts 04327079d680ead209cae199d0422502cab110d0b48afa532456e5b48cf55383 execSync=U:L-git execSync=U:L-git
 src/tools/registry/lessons-tools.ts 7f1252d91e486e36287c5de2e4b17b4829f6eba25a1ffadadf091a49f53ba728 spawnTimed=U:P-command+assertHostLaunch
-src/tools/registry/subagent-isolation.ts fddf362e3895c680c759a4786d34ce7294438d97d8c9c84e890de00b370e7221 execFileAsync=U:L-git
+src/tools/registry/subagent-isolation.ts d9cec4ef21cb584f8b8a9df28d0ad2fe792f38910bc7933d2ce02c15b7e7c87c execFileAsync=U:L-git
 src/tools/screenshot-tool.ts 701aa4615739b2546a853bad15f377a195e9105b3b157c9c72a07aea949bbbc5 spawn=U:L-os execSync=U:L-os spawn=U:L-os spawn=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os spawn=U:L-os execAsync=U:L-os execAsync=U:L-os
 src/tools/search-diagnostics.ts d7024db1ef82dea3055ca234e5ff6ae079d7c4adfb4b9f92c5e76632d95255b0 spawn=U:L-files
 src/tools/search.ts d09370d58ebb95dea366faa799c25387dd3f1c9d60ab00ce5f3645793ad63963 spawn=U:L-files
@@ -388,7 +388,7 @@ src/tools/video/long-transcribe.ts 663c857af9ff2570e4db2f0036d153ee944316adfb4e3
 src/tools/video/media-fetch.ts 9b5a74535cac3df6b6c1ae7d935711ae8a21e7ff8a8012316ceedd0cec5de57e execFileSync=U:L-probe spawn=U:R-isLocalOnly resolveYtdlp=U:R-isLocalOnly resolveYtdlp=U:R-isLocalOnly
 src/tools/video/mermaid-render.ts 520900210fcbd988e07c0801caf047d11679a53b546a1439c8059e7631068c94 spawn=U:L-media
 src/tools/video/narration.ts 53906f4330f777e7e140ceb646d2fcbebce17ec61f6342fe59907348c78d851a spawn=U:L-media
-src/tools/video/scene-render.ts caad15dd875887b3dfa6dc98c364032edf1cc5d5f8c5191d5eb2810a9939d898 spawn=U:L-media
+src/tools/video/scene-render.ts a7e6328bc7fa046c9cd70e319c7fd63cc91aae7a3a70db68dc46a9eeaaeae884 spawn=U:L-media
 src/tools/video/youtube-master-quality.ts 4412d0128e8983c2e82d948b01e89b8126d9fe8a021f59286a9ab5bfd77baa0d execFile=U:L-media execFile=U:L-media
 src/tools/video/youtube-storyboard.ts e9eff576f388fa6d24536e3aed235e50500013cab0053291a89a8522480f2b1c spawn=U:R-isLocalOnly resolveYtdlp=U:R-isLocalOnly
 src/tools/vision/blender-render.ts 4684e91936d86bed1586543deaca05261eedb2bff459db59d3a2316b28728c39 spawn=U:L-media
@@ -402,7 +402,7 @@ src/ui/sound-notifications.ts 5343c74f829b2f42db5eb375257e117e61326c9c584d7c1000
 src/ui/status-line.ts e01976b71be3244401ea0dbd82a093c32dc6478443836a62e9abb8822b9153d8 execSync=U:P-command+assertHostLaunch
 src/undo/checkpoint-manager.ts 5f5a65ab0c9529552d24a36f8d025277a2a42f42cbdbe3bb5ed604bc064eae87 spawn=U:L-git
 src/utils/audio-player.ts dc183354a302947e711368092d8b4070872d6d58d0666bded557970e45e4d993 execFileAsync=U:L-media execFile=U:L-media
-src/utils/child-timeout.ts c9baf55da311d295092fc6aab08332110bca0d3cc1132e036a16fd4d1281f27e spawn=U:P-command spawn=U:P-command spawnSync=U:L-probe spawnSync=U:L-os spawnSync=U:L-os Worker=U:L-helper spawnSync=U:P-command
+src/utils/child-timeout.ts 41cf6a22b6049b718b14eedf9a55f48a54240ed453c4d69502e71c4a65108ceb spawn=U:P-command spawn=U:P-command spawnSync=U:L-probe spawnSync=U:L-os Worker=U:L-helper spawnSync=U:P-command
 src/utils/clipboard.ts 59124784c17deb2769616c60129088b99e6fe4769b1d0e08f164c2c3eafac31f execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os execSync=U:L-os
 src/utils/command-exists.ts ca6f12eabd189c284845ce39f9fe939c815eeea9835e7219368f4dc3691abbf3 runtime.spawn=U:L-probe
 src/utils/confirmation-service.ts da2c253f821e449b030b63c94a3b33a71979a2cb9b992be4d8a0f403001b57ee spawn=U:P-worker
@@ -410,14 +410,14 @@ src/utils/git-safety.ts 63f4cdebb21196c7719a4a57eede67da80d1196c9decaac9a8c118e3
 src/utils/shell-snapshot.ts 09067eb47e6440c9c26503ea640716a10f0dab6275d0b5cb0c6c09dec8ccce6c execSync=U:P-worker+assertHostLaunch
 src/utils/terminal-notifications.ts b118c17fa1ed6f287957f06cf26dcbd542320c22a7ec1ec7c34e1cc70caa34b3 spawn=U:L-os spawn=U:L-os spawn=U:L-os
 src/utils/windows-job.ts 5f690c6e639f95f420ed5a83116c2f5d180dc4d8cfca95751e06d61573e63891 execFileSync=U:L-helper execFileSync=U:L-probe
-src/utils/windows-tree-worker.ts f1d157c7bc8483ae6618bac6b929a277602f73c2c7996c420193ab34dcd6f960 spawn=U:P-command
+src/utils/windows-tree-worker.ts a9e6e2c18683040b4c9d99c10cce9855da15c7273d9df2bc921103cac216b612 spawn=U:P-command
 src/voice/local-tts.ts 4a80db91e968ca6ec1191a228d48d01e91443b55755825d0acaa007a8ea21bf9 spawn=U:P-worker spawn=U:P-worker
 src/voice/local-whisper.ts b8facffa12ce6d862f0e8eaf3c54b86338b065a296e44dd564a4e5600a578683 spawn=U:P-worker
 src/voice/speech-adapters.ts ef5c79966021d0c259557ccc694fd9085199d71dcc9a8f20b9021ff6ff8613b7 spawn=U:P-worker spawn=U:P-worker
 src/voice/speech-recognition.ts f3baffb9d27f04764ef92a2484d49fde6d7f7a569e61300a6c8081207a695f39 execFileAsync=U:P-worker
 src/voice/stt-gpu.ts d456cf4684ecc2ac13f4f29a53c12e4d36e1f940062920f54e27114c7079b8d6 execFile=U:P-worker
 src/widgets/widget-image-renderer.ts 16c636ace6f37d2724ad922f6ebd1bad71027e0563552cec81cdd157444442bf launch.call=U:P-worker+assertHostLaunch launch.call=U:P-worker+assertHostLaunch launcher.launch=U:P-worker+assertHostLaunch
-src/wizard/ollama-install.ts 71e7e1d8d33e2cc4fdd8a7e9a370c387568e1e225b7ef2db10da344b5920ff50 spawn=controlled | runInherited retourne une promesse résolue à null en mode local avant de créer le processus d’installation.
+src/wizard/ollama-install.ts 0b53e67e376be38a0f65efccb4dd8dee3c1e2ea69a8f79c0afe4cd4edd901f04 spawn=controlled | runInherited retourne une promesse résolue à null en mode local avant de créer le processus d’installation.
 src/wizard/onboarding.ts ba6dd9f340b2ef0073a28bc830ab811535cc3ad6dfb7b57ce51dc0fc75008b66 spawn=U:R-checkAutomaticNetwork
-src/workspace/workspace-config.ts 60f12221f5f9e10cc087f7929dca8a3e58f179cb0be98dd7938c8b70ab067e65 execFileSync=local | isGitRepositoryRoot ne demande à Git que rev-parse --show-toplevel dans le répertoire indiqué, avec les options de withGitSafety et sans shell.
+src/workspace/workspace-config.ts 32a7fcb08425363557706b1c71b4cf049652d3be16302bba495648673d383325 execFileSync=local | isGitRepositoryRoot ne demande à Git que rev-parse --show-toplevel dans le répertoire indiqué, avec les options de withGitSafety et sans shell.
 ```

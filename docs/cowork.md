@@ -105,16 +105,12 @@ unit tests, E2E checks, real-provider opt-in checks, and Hermes smoke bundles.
 The panel separates safe, manual, and real checks so public docs can cite
 exactly which proof was run.
 
-Internal validation record (not included in the public tree)
-
 ### Follow Autonomous Work
 
 Autonomous coding runs created by `buddy autonomous-code` are persisted in the
 core observability store. Cowork reads those runs from the same store and shows
 the status, completed workflow nodes, active node, approval state, and next
 action in the Executions tab.
-
-Internal validation record (not included in the public tree)
 
 Reproduction and privacy rules: [Autonomous Coding And Cowork Progress](autonomous-coding-cowork-progress.md).
 
@@ -202,22 +198,16 @@ external-channel interoperability. It shows secret-safe discovery status,
 dry-run preview actions, handoff draft creation, and separately confirmed live
 attach/send buttons.
 
-Internal validation record (not included in the public tree)
-
 ### Check Hermes From Cowork
 
 Hermes rows in the test runner rebuild the CLI, run real local smoke checks,
 and show reproducible command output without printing private checkout paths.
-
-Internal validation record (not included in the public tree)
 
 ### Review Tool Permissions
 
 Permission dialogs show the requested tool, input, scoped rule suggestion, and
 allow/deny choices before a command is approved. This is the normal supervised
 path for shell, file, and computer-use operations.
-
-Internal validation record (not included in the public tree)
 
 ## ChatGPT Subscription Route
 
@@ -297,7 +287,7 @@ the public evidence trail:
   default, so future opt-in replays do not regenerate publishable full-page
   screenshots.
 - Public Cowork QA Markdown and HTML links are checked so the GitHub-facing
-  docs do not point at untracked `scratch/` artifacts.
+  docs do not point at untracked temporary files.
 
 ### Hermes Local Smoke In Cowork
 
@@ -358,8 +348,7 @@ Latest local privacy proof on this branch:
 
 ## Screenshot And Video Privacy Policy
 
-Real Cowork tests can write Playwright screenshots under
-`docs/qa/code-buddy-studio/screenshots/`, and the GitHub README can embed public
+Real Cowork tests can write Playwright screenshots locally, and the GitHub README can embed public
 demo videos through `user-attachments` URLs. Treat screenshots and videos as QA
 evidence first, not public marketing assets.
 
@@ -398,13 +387,18 @@ companion and settings stills are the reviewed studio images below.
 
 ![Fleet command center](qa/code-buddy-studio/screenshots/07-fleet-command-center.jpg)
 
+## Skill licenses
+
+Check each skill's `SKILL.md` and any accompanying license file before reuse.
+For example, `xlsx` declares MIT.
+The `skill-creator` directory includes the Apache 2.0 license in `LICENSE.txt`.
+
 ## Useful Entry Points
 
 - [Cowork source README](../cowork/README.md)
 - [Cowork architecture](../cowork/ARCHITECTURE.md)
 - [Application validation guide](application-validation-guide.md)
 - [Autonomous coding + Cowork progress](autonomous-coding-cowork-progress.md)
-- Internal validation record (not included in the public tree)
 
 ## Troubleshooting
 

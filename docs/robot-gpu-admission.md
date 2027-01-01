@@ -14,15 +14,9 @@ Sur 16 303 Mio, préserver 3 072 Mio donne au plus 13 231 Mio occupés sur la ca
 
 Reachy enregistre son enfant Python comme charge voix. Les clients yeux, VLM et flotte peuvent utiliser l’API du même processus à mesure qu’ils intègrent leurs lanceurs. Le moteur Realtime, les runners Ollama, les autres processus Buddy et les descendants non suivis sont visibles dans la mémoire globale de la carte. La file ne s’étend pas à ces processus. L’admission contrôle le démarrage. Une allocation ultérieure ou une charge extérieure peut consommer la marge après le relevé. Les mesures globales et par PID viennent de deux lectures successives. La carte et les services tiers ne reçoivent aucune commande de limitation ni de nettoyage.
 
-## Banc privé
+## Conditions de mesure
 
-Confirmer le créneau hors jour rouge auprès du pilote. Dans la copie de travail, renseigner `HOME_QA` avec le HOME isolé, `UUID_GPU` avec l’UUID de la RTX 5070 Ti et `VERROU_GPU` avec le verrou convenu entre les intervenants. `flock -n` conserve le verrou jusqu’à la sortie du banc.
-
-```sh
-export HOME="$HOME_QA"
-export CODEBUDDY_ROBOT_GPU_BUDGET=true CODEBUDDY_ROBOT_GPU_UUID="$UUID_GPU"
-flock -n "$VERROU_GPU" \
-  npx --no-install tsx scripts/qa/robot-gpu-admission-bench.ts
-```
+Le banc de test n’est pas distribué. Utiliser un profil isolé et réserver
+le GPU pendant toute la mesure.
 
 Le banc lance deux petits processus CUDA privés. Il attend la fin spontanée de la charge hors admission, puis relève les compteurs. Les sorties agrégées associent des alias aux PID possédés. Si un autre banc consulte `/api/ps`, rapprocher le modèle résident et le runner NVML sur la même fenêtre. Garder ses octets VRAM comme deuxième mesure du même poste. L’attribution d’un appel demande une corrélation horodatée à un client identifié.

@@ -47,12 +47,19 @@ files:
   - '!**/.eslintrc*'
   - '!**/tsconfig.json'
 
+# The embedded engine reads this next to resources/dist, outside app.asar.
+extraResources:
+  - from: ../docs/feature-map.json
+    to: docs/feature-map.json
+
 # MCP servers and platform-specific resources are declared in each platform's
 # extraResources section below (win/mac/linux).
 
 # Sharp native modules must be unpacked for image processing.
 # Note: MCP servers are bundled with esbuild (all deps inlined), so no need to unpack MCP SDK
 asarUnpack:
+  - dist-electron/main/windows-tree-worker.js
+  - dist-electron/main/windows-tree-exit.js
   - node_modules/@img/**/*.node
   - node_modules/@img/**/*.dll
   - node_modules/@img/**/*.dylib

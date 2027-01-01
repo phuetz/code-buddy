@@ -8,7 +8,7 @@ Les achats et l'argent restent hors Alexa.
 ## Activation et contrat
 
 `CODEBUDDY_ALEXA_QUESTIONS=true` active la fonctionnalité sur **un seul** serveur
-Lisa, sur le récepteur livré et dans la Lambda. Sans cette variable : aucun
+Lisa, sur le récepteur et dans la Lambda. Sans cette variable : aucun
 accès à la boîte questions, aucun nouveau champ WS, aucune demande à l'ouverture
 de la skill. Le pont de confirmation historique reste utilisé.
 
@@ -98,31 +98,19 @@ réelle n'est exposé, aucune route Funnel n'est ajoutée. Le test utilise
 `media.example.invalid`. AudioPlayer et VideoApp sont étudiés dans le rapport,
 sans les activer ni ajouter de lecture audio/vidéo.
 
-## Livrables et rejeu
+## Rejeu
 
-`livrables/lisamaison.patch` est cumulatif depuis la skill originale du début
-du lot précédent. Ne pas l'appliquer sur une skill déjà patchée. Pour cette
-dernière, utiliser `lisamaison-questions.patch` après vérification.
-`recepteur.patch` part du récepteur réel non modifié ;
-`recepteur-questions.patch` part du récepteur livré au lot précédent.
-`lisa-android-questions.patch` est préparé depuis le dépôt Android de référence,
-sans modification de celui-ci. Le guide de mise en service détaillé est dans
-le partage du lot, `auteur/livrables/MISE-EN-SERVICE.md`.
-
-Préparer une copie minimale de la skill (jamais `lisa_config.py`) :
-le dossier source par défaut est `../alexa-skills/LisaMaison`, à côté du dépôt
-Code Buddy. L'option `--source /chemin/vers/LisaMaison` permet un autre emplacement.
-Dans un export public, fournir le patch cumulatif du lot avec `--patch /chemin/vers/lisamaison.patch`.
+Le récepteur, la skill et les correctifs pour les appareils ne figurent pas
+dans cet export. Ne copiez aucune configuration privée dans les essais.
+Pour vérifier le serveur dans un profil isolé, lancez
 
 ```sh
-python3 scripts/alexa-preparer-tests.py --destination _qa/alexa-questions/rejeu
-LISA_SKILL_COPY="$PWD/_qa/alexa-questions/rejeu" python -m unittest discover -s tests/alexa-questions -v
 npm test -- tests/server/shared-questions.test.ts tests/server/shared-question-bridge.test.ts tests/server/alexa-question-route.test.ts tests/server/mobile-confirmation.test.ts
 ```
 
 Le harnais démarre de vrais serveurs locaux avec clé et JWT fictifs et ferme
 ses propres écouteurs. Il n'utilise aucun compte, modèle, Telegram, Alexa ou
-service en marche. Les copies sources QA doivent être supprimées après rejeu.
+service en marche.
 
 Pour le rendu navigateur, lancer `node tests/alexa-questions/mobile-render.mjs`
 avec `CODEBUDDY_QUESTIONS_QA_DIR` pointant vers un dossier de preuves existant.

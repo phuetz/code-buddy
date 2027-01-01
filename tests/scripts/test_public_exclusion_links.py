@@ -37,9 +37,31 @@ class PublicExclusionTests(unittest.TestCase):
             (root / 'cowork').mkdir()
             (root / 'cowork' / 'README.md').write_text('[demo](../docs/qa/demo.gif)')
             result = LINKS.check_excluded_links(root, ['docs/qa/', 'docs/research/'])
-            self.assertEqual(len(result['failures']), 4)
+            links = [f for f in result['failures'] if f['reason'] == 'excluded target']
+            self.assertEqual(len(links), 4)
+            self.assertIn({'file': 'docs/sub/page.md', 'line': 6, 'reason': 'excluded path'},
+                          result['failures'])
             self.assertEqual({f['file'] for f in result['failures']},
                              {'docs/sub/page.md', 'docs/sub/page.html', 'cowork/README.md'})
+
+    def test_public_guides_check_examples_without_disclosing_the_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs' / 'nested').mkdir(parents=True)
+            (root / 'README.es.md').write_text('`scratch/demo.ts`\n')
+            (root / 'CHANGELOG.md').write_text('`~/example-private-tree`\n')
+            (root / 'docs/nested/page.md').write_text(
+                '```sh\ncat "$PWD/_qa/demo"\n```\n`docs/qa/hidden.jpg`\n'
+                'Tu travailles dans un worktree git\n`docs/qa/kept.jpg`\n'
+                'Sous `/data`\n`/tmp/example-proof-aB123x/`\n'
+                'HOME=/home/youruser/project\n`~/.codebuddy/settings.json`\n')
+            result = LINKS.check(root, ['scratch/', '_qa/', 'docs/qa/'], ['docs/qa/kept.jpg'])
+            self.assertEqual(len(result['failures']), 7)
+            self.assertNotIn('example-private-tree', json.dumps(result))
+            self.assertEqual({f['line'] for f in result['failures']}, {1, 2, 4, 5, 7, 8})
+
+    def test_public_guides_are_clean(self):
+        self.assertEqual(LINKS.check_public_text(ROOT, (), ()), [])
 
     def test_reports_a_kept_test_whose_script_is_left_out(self):
         with tempfile.TemporaryDirectory() as tmp:

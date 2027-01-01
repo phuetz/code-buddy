@@ -3,7 +3,7 @@
  * visual (rounded corners + drop shadow on a gradient) or an animated text card,
  * with a slow Ken Burns push, a cinematic vignette, burned karaoke captions and
  * the scene's narration muxed in. This is the "wow" recipe, native (spawn ffmpeg
- * + optional ImageMagick `convert`), fail-open, argv-testable — the productized
+ * + optional ImageMagick), fail-open, argv-testable — the productized
  * form of the earlier build_wow.py prototype.
  *
  * @module tools/video/scene-render
@@ -274,6 +274,7 @@ function run(
     let stdout = '';
     let stderr = '';
     let settled = false;
+    let timer: NodeJS.Timeout | undefined;
     const finish = (r: { code: number | null; stdout: string; stderr: string }): void => {
       if (settled) return;
       settled = true;
@@ -282,12 +283,12 @@ function run(
     };
     let child: ReturnType<typeof realSpawn>;
     try {
-      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     } catch (err) {
       finish({ code: null, stdout: '', stderr: err instanceof Error ? err.message : String(err) });
       return;
     }
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
       } catch {
@@ -302,9 +303,39 @@ function run(
   });
 }
 
-async function hasBinary(spawn: typeof realSpawn, bin: string): Promise<boolean> {
-  const { code } = await run(spawn, bin, ['-version'], 10_000);
-  return code === 0;
+interface ImageMagick {
+  convertBin: string;
+  identifyBin: string;
+  identifyArgs: string[];
+}
+
+async function findImageMagick(deps: RenderSceneDeps): Promise<ImageMagick | undefined> {
+  if (deps.noImageMagick) return undefined;
+  const spawn = deps.spawn ?? realSpawn;
+  const probe = async (bin: string, prefix: string[] = []) => {
+    const { code, stdout, stderr } = await run(spawn, bin, [...prefix, '-version'], 10_000);
+    // Windows also ships a completely unrelated convert.exe.
+    return code === 0 && /\bImageMagick\b/i.test(`${stdout}\n${stderr}`);
+  };
+  const isMagick = (bin: string) => /(?:^|[\\/])magick(?:\.exe)?$/i.test(bin);
+  const convertBin = deps.convertBin ?? (deps.identifyBin && isMagick(deps.identifyBin) ? deps.identifyBin : 'convert');
+  if (!deps.convertBin && !deps.identifyBin && await probe('magick') && await probe('magick', ['identify'])) {
+    return { convertBin: 'magick', identifyBin: 'magick', identifyArgs: ['identify'] };
+  }
+  const identifyBin = deps.identifyBin ?? (isMagick(convertBin) ? convertBin : 'identify');
+  // Never resolve the Windows filesystem converter through PATH, even when
+  // the caller explicitly supplied its bare name.
+  const systemConvert = (bin: string) => {
+    const normalized = path.win32.normalize(bin);
+    if (!/^convert(?:\.exe)?$/i.test(path.win32.basename(normalized))) return false;
+    return !path.win32.isAbsolute(normalized) || /^(system32|syswow64|sysnative)$/i.test(path.win32.basename(path.win32.dirname(normalized)));
+  };
+  if (process.platform === 'win32' && (systemConvert(convertBin) || systemConvert(identifyBin))) return undefined;
+  const identifyArgs = isMagick(identifyBin) ? ['identify'] : [];
+  if (await probe(identifyBin, identifyArgs) && await probe(convertBin)) {
+    return { convertBin, identifyBin, identifyArgs };
+  }
+  return undefined;
 }
 
 async function verifyVideoArtifact(
@@ -349,7 +380,7 @@ async function verifyVideoArtifact(
 async function composeFramedStill(
   input: RenderSceneInput,
   stillPath: string,
-  deps: Required<Pick<RenderSceneDeps, 'spawn' | 'convertBin' | 'identifyBin'>>,
+  deps: ImageMagick & { spawn: typeof realSpawn },
   w: number,
   h: number
 ): Promise<boolean> {
@@ -387,7 +418,8 @@ async function composeFramedStill(
       ).code !== 0
     )
       return false;
-    const dim = await run(deps.spawn, deps.identifyBin, ['-format', '%w %h', resized]);
+    const dim = await run(deps.spawn, deps.identifyBin, [...deps.identifyArgs, '-format', '%w %h', resized]);
+    if (dim.code !== 0) return false;
     const [iw, ih] = dim.stdout.trim().split(/\s+/).map(Number);
     if (!iw || !ih) return false;
     const roundArgs = [
@@ -492,18 +524,16 @@ async function composeStill(
   deps: RenderSceneDeps,
   w: number,
   h: number,
-  useIM: boolean
+  imageMagick: ImageMagick | undefined
 ): Promise<boolean> {
   const spawn = deps.spawn ?? realSpawn;
-  const convertBin = deps.convertBin ?? 'convert';
-  const identifyBin = deps.identifyBin ?? 'identify';
   const c0 = input.c0 ?? (input.visual.kind === 'image' ? '#0f2027' : '#0f2027');
   const c1 = input.c1 ?? '#2c5364';
 
-  if (useIM && input.visual.kind === 'image' && input.visual.imagePath) {
-    return composeFramedStill(input, stillPath, { spawn, convertBin, identifyBin }, w, h);
+  if (imageMagick && input.visual.kind === 'image' && input.visual.imagePath) {
+    return composeFramedStill(input, stillPath, { spawn, ...imageMagick }, w, h);
   }
-  if (useIM) {
+  if (imageMagick) {
     const args = buildHeroCardArgs({
       width: w,
       height: h,
@@ -514,7 +544,7 @@ async function composeStill(
       outPath: stillPath,
       big: true,
     });
-    return (await run(spawn, convertBin, args)).code === 0;
+    return (await run(spawn, imageMagick.convertBin, args)).code === 0;
   }
   // ffmpeg fallback: gradient + title (via textfile to dodge drawtext escaping)
   const titleFile = `${stillPath}.txt`;
@@ -561,10 +591,11 @@ export async function renderScene(
   const workDir = deps.workDir ?? path.dirname(input.outPath);
   await fs.mkdir(workDir, { recursive: true }).catch(() => undefined);
 
-  const useIM = !deps.noImageMagick && (await hasBinary(spawn, deps.convertBin ?? 'convert'));
+  const imageMagick = await findImageMagick(deps);
   const stillPath = path.join(workDir, `${input.id}.still.png`);
-  if (!(await composeStill(input, stillPath, deps, w, h, useIM))) {
-    return { ok: false, outPath: input.outPath, error: 'still composition failed' };
+  if (!(await composeStill(input, stillPath, deps, w, h, imageMagick))) {
+    return { ok: false, outPath: input.outPath, error: imageMagick
+      ? 'ImageMagick still composition failed' : 'ffmpeg fallback still composition failed' };
   }
 
   let assPath: string | undefined;

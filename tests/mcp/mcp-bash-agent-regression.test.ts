@@ -11,7 +11,7 @@ import { setSandboxCapabilityProbe } from '../../src/sandbox/os-sandbox.js';
 import { writeFixtureCommand } from '../helpers/shell-write-fixture.js';
 import { ConfirmationService, type ConfirmationOptions } from '../../src/utils/confirmation-service.js';
 import { clearSandboxEscalationBridge, isSandboxUnavailableEscalation } from '../helpers/sandbox-escalation-bridge.js';
-import { removeTestDir } from '../helpers/tmp.js';
+import { removeTestDir, vitestHomeParent } from '../helpers/tmp.js';
 
 const disposables: string[] = [];
 
@@ -24,8 +24,7 @@ describe('escalade shell hors du serveur MCP', () => {
 
   it('la boucle agent hors MCP exige une approbation précise avant l escalade', async () => {
     // A late analytics save can recreate HOME after teardown. Vitest cleans this parent after worker exit.
-    const base = process.env.CODEBUDDY_VITEST_HOME_PARENT || os.tmpdir();
-    const homeDir = fs.mkdtempSync(path.join(base, 'agent-bash-home-'));
+    const homeDir = fs.mkdtempSync(path.join(vitestHomeParent(), 'agent-bash-home-'));
     const codebuddyHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bash-cbhome-'));
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bash-espace-'));
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bash-hors-'));

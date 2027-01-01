@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { repositoryRoots } from '../security/tracked-secret-shell.js';
-import { isPathInside } from '../security/path-comparison.js';
+import { restrictionPath } from '../security/path-comparison.js';
 import { realPathOf, rootForms } from '../security/protected-project-paths.js';
 import { getWorkspaceIsolation } from '../workspace/workspace-isolation.js';
 import { getNativeSandboxAdditionalPaths } from '../security/native-sandbox.js';
@@ -37,7 +37,7 @@ export function trustedRtk(cwd: string, candidates: string[], mode: 'direct' | '
       ...getNativeSandboxAdditionalPaths()];
     const roots = [...repositoryRoots(dirs), ...dirs.flatMap(rootForms)];
     const outside = (file: string) => !/(?:^|[/\\])node_modules[/\\]\.bin(?:[/\\]|$)/i.test(file)
-      && roots.every(root => !isPathInside(file, root));
+      && roots.every(root => !restrictionPath(file).inside(root));
     for (const candidate of candidates) {
       if (!isExecutableFile(candidate)) continue;
       if (fullyQualified(candidate) && outside(candidate)) {

@@ -522,9 +522,12 @@ links are skipped on create.
 
 ### Setup
 
+Before running `buddy doctor --fix`, stop affected processes first.
+[Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
+
 ```bash
 buddy onboard          # Interactive setup wizard
-buddy doctor [--fix]   # Environment diagnostics (--fix for auto-migration)
+buddy doctor           # Environment diagnostics
 buddy speak [text] [--voice <name>] [--list-voices] [--speed <n>]
 buddy assistant show
 buddy assistant set <key> <value>

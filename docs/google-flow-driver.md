@@ -77,16 +77,9 @@ placés dans le dossier `imported` voisin du handoff. L'import revérifie le jeu
 exact de MP4, leur format, leur résolution et leur audio, puis les laisse en
 `pending-human-review`. Il ne publie rien.
 
-Si le runner a été interrompu après les téléchargements mais avant l'import,
-relancez explicitement l'import existant une fois que le dossier contient
-exactement un MP4 par job :
-
-```bash
-npx tsx scripts/mysoulmate/import-google-flow-results.ts \
-  --handoff /chemin/absolu/vers/google-flow-handoff.json \
-  --results-dir /chemin/absolu/vers/flow-results \
-  --output-dir /chemin/absolu/vers/imported
-```
+Si le processus s’interrompt avant l’import, conserver les MP4 et le journal.
+Vérifier la liste des fichiers et leurs empreintes avant toute reprise.
+L’outil d’import séparé n’est pas distribué avec le pilote.
 
 ## Maintenance et garde-fous
 

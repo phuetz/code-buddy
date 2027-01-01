@@ -36,7 +36,7 @@ import {
 } from './edit-fingerprints.js';
 import { createAuxiliaryClient } from '../../providers/auxiliary-llm.js';
 import { getCostTracker } from '../../utils/cost-tracker.js';
-import { isSamePath } from '../../security/path-comparison.js';
+import { restrictionPath } from '../../security/path-comparison.js';
 import { rootForms } from '../../security/protected-project-paths.js';
 import { getCheckpointPath, saveCheckpoint, loadCheckpoint, type AgenticCodingCheckpoint } from './checkpoint-manager.js';
 
@@ -419,7 +419,7 @@ export async function runVerificationAndSelfCorrectionLoop(
     if (!runId) return;
     if (resumeError && options.resume) {
       const rejected = rootForms(getCheckpointPath(options.resume));
-      if (rootForms(getCheckpointPath(runId)).some(file => rejected.some(saved => isSamePath(file, saved)))) return;
+      if (rootForms(getCheckpointPath(runId)).some(file => rejected.some(saved => restrictionPath(file).same(saved)))) return;
     }
     await saveCheckpoint({
       runId,

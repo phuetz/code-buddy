@@ -6,7 +6,6 @@
 
 import type { ToolResult } from '../../types/index.js';
 import type { ITool, ToolSchema, IToolMetadata, IValidationResult, ToolCategoryType } from './types.js';
-import { BrowserTool } from '../browser/playwright-tool.js';
 import { BrowserExecuteTool } from './misc-tools.js';
 import { WebTestTool } from './web-test-tool.js';
 
@@ -45,6 +44,7 @@ function requireNumber(data: Record<string, unknown>, key: string): number | nul
  * Reset the shared BrowserTool instance
  */
 export async function resetBrowserInstance(): Promise<void> {
+  const { BrowserTool } = await import('../browser/playwright-tool.js');
   await BrowserTool.resetInstance();
   await hermesBrowser.dispose?.();
   const { resetBrowserManager, resetBrowserTool } = await import('../../browser-automation/index.js');

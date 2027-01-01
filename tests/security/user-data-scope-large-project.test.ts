@@ -46,7 +46,7 @@ function writeRefused(relative: string, scope: ReturnType<typeof createUserDataS
 }
 
 beforeEach(() => {
-  base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cb-data-scope-large-')));
+  base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cb-data-scope-large-')));
   root = path.join(base, 'project');
   fs.mkdirSync(root);
   // A non-repository fixture must not discover a repository above the temporary directory.

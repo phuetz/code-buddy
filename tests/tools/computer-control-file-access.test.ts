@@ -12,6 +12,20 @@ import { ViewFileTool } from '../../src/tools/registry/text-editor-tools.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
 import { makeTmpDir, removeTmpDirAsync, repoScratchRoot } from '../helpers/tmp.js';
 
+// A refused path also triggers an asynchronous speech notification. Do not
+// launch hundreds of PowerShell processes (or speak) while testing file access.
+vi.mock('child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('child_process')>();
+  return {
+    ...actual,
+    execFile: (file: string, ...args: unknown[]) => {
+      if (file === 'powershell' && Array.isArray(args[0]) &&
+        args[0].some(arg => typeof arg === 'string' && arg.includes('System.Speech'))) return;
+      return Reflect.apply(actual.execFile, actual, [file, ...args]);
+    },
+  };
+});
+
 type Result = { success: boolean; error?: string };
 const source = fs.readFileSync(path.join(process.cwd(), 'src', 'tools', 'computer-control-tool.ts'), 'utf8');
 
@@ -51,6 +65,8 @@ describe('paths of the actions', () => {
   let before: string;
   let seen: Array<{ filePath?: string; saveAsPath?: string }>;
   let tool: ComputerControlTool;
+  // These matrices repeat real file checks for both scopes and macro playback.
+  const matrixTimeout = process.platform === 'darwin' ? 120_000 : undefined;
   const actionsOf = (access: string) => (Object.keys(ACTION_FILE_ACCESS) as ComputerAction[]).filter(action => ACTION_FILE_ACCESS[action] === access);
   const limited = <T>(work: () => T): T => getWorkspaceIsolation().sessionScope(session, session)(work);
   const plain = <T>(work: () => T): T => work();
@@ -103,7 +119,7 @@ describe('paths of the actions', () => {
         }
       }
     }
-  });
+  }, matrixTimeout);
 
   it('a macro replayed from the disk is checked too', async () => {
     const steps = (filePath: string) => [{ action: 'save_app_document', appName: 'notepad', filePath, confirmDangerous: true }];
@@ -144,7 +160,7 @@ describe('paths of the actions', () => {
         }
       }
     }
-  });
+  }, matrixTimeout);
 
   it('saving under another name only reads the first document', async () => {
     const saving = ['excel_save_workbook', 'powerpoint_save_presentation', 'word_save_document'] as const;
@@ -163,7 +179,7 @@ describe('paths of the actions', () => {
       expect((await act(enter, 'save_app_document', { filePath: model, saveAsPath: 'copie.xlsx' })).success).toBe(false);
       expect(seen).toEqual([]);
     }
-  });
+  }, matrixTimeout);
 
   it('an Office action that writes opens the document first: it must be allowed to read it too', async () => {
     const office = actionsOf('write').filter(action => action !== 'save_app_document');
@@ -199,7 +215,7 @@ describe('paths of the actions', () => {
       expect((await act(enter, 'save_app_document', { filePath: 'secrets.csv' })).success).toBe(true);
       seen.length = 0;
     }
-  });
+  }, matrixTimeout);
 
   it('opening a file that does not exist creates it: this is a write', async () => {
     for (const enter of [plain, limited]) {

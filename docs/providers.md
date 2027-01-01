@@ -130,7 +130,7 @@ For local providers the catalog normalizes host-only values to OpenAI-compatible
 
 Three things decide whether a free local model can actually *drive the
 agent* (edit files, call tools) instead of just chatting. All three were
-validated end-to-end in the Internal validation record (not included in the public tree):
+tested together:
 
 1. **Force the provider.** Auto-detection prefers an active ChatGPT
    login over `OLLAMA_HOST` — set `CODEBUDDY_PROVIDER=ollama`
@@ -390,7 +390,8 @@ Start the server and install a chat model, then run `buddy provider use ollama`,
 `buddy provider use lmstudio`, `buddy provider use lemonade` or `buddy provider use vllm`.
 The command checks that server without sending a key. It keeps a saved choice
 that the server still lists. Ollama uses the same tool support, size and memory
-checks as `buddy doctor --fix`. The other servers list models already served
+checks as `buddy doctor --fix`. Stop affected processes first. [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
+The other servers list models already served
 through their OpenAI-compatible API and may omit weight sizes.
 
 If the server does not answer, has no models or offers no suitable automatic

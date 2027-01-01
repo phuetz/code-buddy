@@ -153,7 +153,7 @@ export async function initializeAllSkills(projectRoot?: string): Promise<{
   // via the unified interface. Only register those not already present.
   for (const skillName of manager.getAvailableSkills()) {
     if (!registry.get(skillName)) {
-      const legacySkill = manager.getSkill(skillName);
+      const legacySkill = manager.getInMemorySkill(skillName);
       if (legacySkill) {
         registry.assertLoaded();
         registry.registerLegacySkill(legacySkill, 'workspace');

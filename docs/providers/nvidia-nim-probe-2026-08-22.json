@@ -132,7 +132,7 @@
   {
    "status": "HTTP 404",
    "ms": 148,
-   "answer": "{\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '84bf12ff-edbd-4435-baea-0fa6a7453d2e': Not found for account 'ZMKZ5LOsvfOvxiekHqQYNaCfgmPooHMUBEQVFDCS3x8'",
+   "answer": "{\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '84bf12ff-edbd-4435-baea-0fa6a7453d2e': Not found for account '<redacted>'",
    "code": 404,
    "model": "nvidia/llama-3.1-nemotron-ultra-253b-v1",
    "listed": true
@@ -236,7 +236,7 @@
   {
    "status": "HTTP 404",
    "ms": 152,
-   "answer": "{\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '23d4f03a-b8a6-4adb-a183-7daa083a09cc': Not found for account 'ZMKZ5LOsvfOvxiekHqQYNaCfgmPooHMUBEQVFDCS3x8'",
+   "answer": "{\"status\":404,\"title\":\"Not Found\",\"detail\":\"Function '23d4f03a-b8a6-4adb-a183-7daa083a09cc': Not found for account '<redacted>'",
    "code": 404,
    "model": "moonshotai/kimi-k2.6",
    "listed": true

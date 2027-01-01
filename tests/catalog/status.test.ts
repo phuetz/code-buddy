@@ -1,13 +1,18 @@
 import { Command } from 'commander';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildCatalog, currentCatalogSourceDigest, renderCatalogMarkdown, STALE_PROOF_REASON } from '../../src/catalog/status.js';
 import { checkoutRevision, installedPackageVersion, registerCatalogCommands } from '../../src/commands/cli/catalog-command.js';
+
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, readFileSync: vi.fn(fs.readFileSync) };
+});
 
 const REVISION = 'a'.repeat(40);
 const OLD_REVISION = 'b'.repeat(40);
@@ -158,6 +163,17 @@ describe('catalog states and evidence', () => {
     expect(feature.lastProof).toMatchObject({ date: '2026-09-26T12:00:00Z', revision: REVISION, artifact: 'docs/preuves/trace.log' });
   });
 
+  it('reads the CLI source only once for wiring and discovery', () => {
+    const root = fixture();
+    const file = realpathSync(path.join(root, 'src/index.ts'));
+    appendFileSync(file, "\nprogram.command('additional');");
+    const read = vi.mocked(readFileSync).mockClear();
+    const catalog = buildCatalog({ root });
+    expect(catalog.features[0]!.states.wired).toBe('vrai');
+    expect(catalog.features.some(feature => feature.id === 'cli:additional')).toBe(true);
+    expect(read.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
+  });
+
   it('does not mistake a commented or missing wiring hop for a reachable feature', () => {
     const root = fixture();
     put(root, 'src/index.ts', "// addLazyCommandGroup(program, 'feature'\nregisterFeatureCommands(program);");
@@ -172,6 +188,55 @@ describe('catalog states and evidence', () => {
     const root = fixture();
     put(root, 'src/index.ts', "const example = \"addLazyCommandGroup(program, 'feature'\"; registerFeatureCommands(program);");
     expect(buildCatalog({ root, revision: REVISION }).features[0]!.states.wired).toBe('faux');
+  });
+
+  it('finds real wiring after an apostrophe in a regex and a division', () => {
+    const root = fixture();
+    put(root, 'src/commands/feature.ts', [
+      "const diagnostic = /^bwrap: Can't [a/b]+\\/file/i;",
+      "const ratio = total / count; program.command('status');",
+    ].join('\n'));
+    expect(buildCatalog({ root }).features[0]!.states.wired).toBe('vrai');
+  });
+
+  it.each([
+    "const pattern = /program.command('status')/;",
+    "const example = `outer ${`program.command('status')`}`;",
+  ])('does not count literal text as wiring in %s', source => {
+    const root = fixture();
+    put(root, 'src/commands/feature.ts', source);
+    expect(buildCatalog({ root }).features[0]!.states.wired).toBe('faux');
+  });
+
+  it.each([
+    ['tsx', '<div>\n    <FeaturePanel />\n</div>', '<div><FeaturePanel /></div>', 'vrai'],
+    ['jsx', '<div>  <FeaturePanel /> </div>', '<div><FeaturePanel /></div>', 'faux'],
+    ['tsx', '<p>\n  Titre\n</p>', '<p>Titre</p>', 'vrai'],
+    ['jsx', '<p>  Un\t mot  \r\n\r\n  puis\r la fin </p>', '<p>  Un  mot puis la fin </p>', 'vrai'],
+    ['tsx', '<span><A /> <B /></span>', '<span><A /><B /></span>', 'faux'],
+    ['jsx', '<section>\u00a0</section>', '<section></section>', 'faux'],
+    ['tsx', "<p>program.command('status')</p>", ".command('status')", 'faux'],
+    ['jsx', "<><p>L'état</p><FeaturePanel /></>", '<FeaturePanel />', 'vrai'],
+    ['tsx', '<><p>https://example.test</p><FeaturePanel /></>', '<FeaturePanel />', 'vrai'],
+    ['jsx', '<><p>/*</p><FeaturePanel /></>', '<FeaturePanel />', 'vrai'],
+    ['tsx', '<><Comp label="a\nb" /><FeaturePanel /></>', '<FeaturePanel />', 'vrai'],
+    ['tsx', "<p>{program?.command('status')}</p>", ".command('status')", 'vrai'],
+    ['ts', "function f(): Promise<Array<T>> { return program?.command('status') }", ['Array<T>', ".command('status')"], 'vrai'],
+    ['ts', 'const f = x => x === 3.14', '> x === 3.', 'vrai'],
+    ['ts', "const s = `x ${program.command('status')} y`", ".command('status')", 'vrai'],
+    ['ts', 'const s = `a ${ x } b ${y}`', '`a ${x} b ${ y }`', 'vrai'],
+    ['ts', 'const x = a / b / c;', '/ b / c', 'vrai'],
+    ['js', 'if (ok) /foo/g.test(s)', '(ok) /foo/g.test(s)', 'vrai'],
+    ['ts', "const s = `x ${program.command('status')} unfinished", ".command('status')", 'vrai'],
+  ] as const)('checks %s wiring in %s for %s', (extension, source, contains, expected) => {
+    const root = fixture();
+    const file = 'src/example.' + (extension === 'js' ? 'ts' : extension);
+    put(root, extension === 'js' ? 'dist/example.js' : file, source);
+    put(root, 'docs/catalog/inventory.json', JSON.stringify({
+      schemaVersion: 1, features: [{ id: 'feature', title: 'Feature',
+        entrypoint: { kind: 'cli', checks: [contains].flat().map(fragment => ({ file, contains: fragment })) } }],
+    }));
+    expect(buildCatalog({ root }).features[0]!.states.wired).toBe(expected);
   });
 
   it('marks declared code absent from the artifact as false', () => {

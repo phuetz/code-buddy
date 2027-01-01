@@ -13,6 +13,9 @@ import path from 'node:path';
 
 export default function setup(): () => void {
   process.env.CODEBUDDY_VITEST_CALLER_HOME ||= os.homedir();
+  // POSIX chdir and Git return the physical directory (macOS /var → /private/var).
+  // Set it before creating any HOME or worker. Keep Windows TEMP/TMP and 8.3 names intact.
+  if (process.platform !== 'win32') process.env.TMPDIR = fs.realpathSync.native(os.tmpdir());
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'codebuddy-vitest-run-'));
   process.env.CODEBUDDY_VITEST_HOME_PARENT = parent;
   return () => {

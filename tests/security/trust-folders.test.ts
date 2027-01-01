@@ -41,7 +41,7 @@ describe('TrustFolderManager', () => {
   });
 
   it('should trust explicitly added folders', () => {
-    const testDir = '/tmp/test-trusted';
+    const testDir = fs.mkdtempSync(path.join(isolatedHome, 'test-trusted-'));
     expect(manager.trustFolder(testDir)).toBe(true);
     expect(manager.isTrusted(testDir)).toBe(true);
     expect(manager.isTrusted(path.join(testDir, 'sub', 'file.txt'))).toBe(true);
@@ -60,7 +60,7 @@ describe('TrustFolderManager', () => {
   });
 
   it('should untrust folders', () => {
-    const testDir = '/tmp/test-untrust';
+    const testDir = fs.mkdtempSync(path.join(isolatedHome, 'test-untrust-'));
     manager.trustFolder(testDir);
     expect(manager.isTrusted(testDir)).toBe(true);
 
@@ -79,11 +79,10 @@ describe('TrustFolderManager', () => {
   });
 
   it('should list trusted folders', () => {
-    manager.trustFolder('/tmp/a');
-    manager.trustFolder('/tmp/b');
+    const dirs = ['a', 'b'].map(name => fs.mkdtempSync(path.join(isolatedHome, name)));
+    for (const dir of dirs) expect(manager.trustFolder(dir)).toBe(true);
     const folders = manager.getTrustedFolders();
-    expect(folders).toContain(path.resolve('/tmp/a'));
-    expect(folders).toContain(path.resolve('/tmp/b'));
+    for (const dir of dirs) expect(folders).toContain(fs.realpathSync.native(dir));
   });
 
   describe('isReadableSkillsPath (read-only skills exception)', () => {

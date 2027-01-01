@@ -5,6 +5,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import * as ranking from '../../src/wizard/local-model-ranking.js';
 import { runDoctorChecks } from '../../src/doctor/index.js';
 import { runIntegrationChecks } from '../../src/doctor/integrations.js';
 import { SettingsManager } from '../../src/utils/settings-manager.js';
@@ -83,6 +84,8 @@ describe('doctor on a virgin profile', () => {
     }
 
     try {
+      // A replacement for a stale tag must fit in free RAM, unlike a saved tag.
+      vi.spyOn(ranking, 'availableMemoryBytes').mockReturnValue(8 * 2 ** 30);
       const first = await readiness();
       expect(first?.message).toContain('settings field "model" is missing');
       expect(first?.message).toContain('settings field "defaultModel" is missing');
@@ -148,6 +151,7 @@ describe('doctor on a virgin profile', () => {
       writeFileSync(settings, JSON.stringify(other));
       expect(await readiness()).toMatchObject({ fixable: true });
     } finally {
+      vi.restoreAllMocks();
       vi.unstubAllEnvs();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }

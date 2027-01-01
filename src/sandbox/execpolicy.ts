@@ -14,7 +14,8 @@ import { createHash } from 'node:crypto';
 import { programName } from '../security/normalized-command-paths.js';
 import { analyzeShellCommand, projectRoots, refusalWords, refusedByRule } from '../security/command-analysis.js';
 import { systemProgram } from '../security/command-forms.js';
-import { isPathInside } from '../security/path-comparison.js';
+import { approvalDirectory, createPathLookup } from '../security/protected-project-paths.js';
+import { exactPath, restrictionPath } from '../security/path-comparison.js';
 
 // ============================================================================
 // Types
@@ -528,8 +529,13 @@ export class ExecPolicy extends EventEmitter {
    * Evaluate command against policy
    */
   evaluate(command: string, args: string[] = [], workDir: string = process.cwd()): PolicyEvaluation {
+    return this.evaluateWithLookup(command, args, workDir, createPathLookup());
+  }
+
+  private evaluateWithLookup(command: string, args: string[], workDir: string,
+    lookup: ReturnType<typeof createPathLookup>): PolicyEvaluation {
     const dangerous = this.config.detectDangerous && this.detectDangerous([command, ...args].join(' '));
-    const rule = !dangerous && this.rules.filter(r => r.enabled && this.matchesRule(command, args, workDir, r))
+    const rule = !dangerous && this.rules.filter(r => r.enabled && this.matchesRule(command, args, workDir, r, lookup))
       .sort((a, b) => this.actionRank(b.action) - this.actionRank(a.action) || b.priority - a.priority)[0];
     const evaluation = dangerous
       ? this.makeEvaluation(command, args, workDir, 'deny', `Dangerous pattern detected: ${dangerous.description} (${dangerous.severity})`)
@@ -543,8 +549,9 @@ export class ExecPolicy extends EventEmitter {
   /** True when this bundled rule is the only one that asks: no operator rule says so too. */
   isOnlyAskingRule(id: string, { command, args, workDir }: PolicyEvaluation): boolean {
     if (this.checkPrefix([command, ...args], workDir)) return false;
+    const lookup = createPathLookup();
     const asking = this.rules.filter(
-      (rule) => rule.enabled && rule.action === 'ask' && this.matchesRule(command, args, workDir, rule),
+      (rule) => rule.enabled && rule.action === 'ask' && this.matchesRule(command, args, workDir, rule, lookup),
     );
     return asking.length > 0 && asking.every((rule) => rule.id === id);
   }
@@ -627,6 +634,10 @@ export class ExecPolicy extends EventEmitter {
    * Prefix rules are checked first (longest-match wins).
    */
   evaluateArgv(argv: string[], workDir: string = process.cwd()): PolicyEvaluation {
+    return this.evaluateArgvWithLookup(argv, workDir, createPathLookup());
+  }
+
+  private evaluateArgvWithLookup(argv: string[], workDir: string, lookup: ReturnType<typeof createPathLookup>): PolicyEvaluation {
     const command = argv[0] ?? '';
     const args = argv.slice(1);
 
@@ -648,7 +659,7 @@ export class ExecPolicy extends EventEmitter {
     }
 
     // 2. Fall through to pattern-based evaluation
-    return this.evaluate(command, args, workDir);
+    return this.evaluateWithLookup(command, args, workDir, lookup);
   }
 
   evaluateShellCommand(shellCommand: string, workDir = process.cwd(), shell?: string,
@@ -657,10 +668,11 @@ export class ExecPolicy extends EventEmitter {
     const segmentEvaluations: PolicyEvaluation[] = [];
 
     type Words = Pick<typeof parsed.commands[number], 'name' | 'args' | 'operands' | 'verbIndex'>;
+    let lookup = createPathLookup();
     const denial = ({ name, args, operands, verbIndex }: Words, dirs: Iterable<string>) => {
       const forms = verbIndex ? [args, args.slice(verbIndex), operands] : [args, operands];
       for (const cwd of dirs) {
-        const rule = this.rules.find(r => r.enabled && r.action === 'deny' && forms.some(words => this.matchesRule(name, words, cwd, r)));
+        const rule = this.rules.find(r => r.enabled && r.action === 'deny' && forms.some(words => this.matchesRule(name, words, cwd, r, lookup)));
         if (rule) return { ...this.makeEvaluation(name, args, cwd, 'deny', 'Denied by rule: ' + rule.name), matchedRule: rule };
       }
       return undefined;
@@ -669,7 +681,10 @@ export class ExecPolicy extends EventEmitter {
       const { command, name, args, cwd, lexicalCwd } = cmd;
       const argv = [systemProgram(command) ? name : command, ...args];
       parsedSegments.push(argv);
-      segmentEvaluations.push(denial(cmd, new Set([cwd, lexicalCwd])) ?? this.evaluateArgv(argv, cwd));
+      // A synchronous audit listener can change the filesystem between segments.
+      const audited = this.config.auditLog && this.listenerCount('audit') > 0;
+      segmentEvaluations.push(denial(cmd, new Set([cwd, lexicalCwd])) ?? this.evaluateArgvWithLookup(argv, cwd, lookup));
+      if (audited) lookup = createPathLookup();
     }
     for (const words of refusalWords(parsed)) {
       const deny = denial(words, parsed.uncertainDirs);
@@ -950,14 +965,14 @@ export class ExecPolicy extends EventEmitter {
   }
 
   private buildApprovalKey(command: string, workDir: string, segments: string[][]): string {
-    const canonicalCwd = path.resolve(workDir);
+    const canonicalCwd = approvalDirectory(workDir);
     const digest = createHash('sha256')
       .update(JSON.stringify({ cwd: canonicalCwd, command: command.trim(), segments }))
       .digest('hex');
     return `shell:${digest}`;
   }
 
-  private matchesRule(command: string, args: string[], workDir: string, rule: PolicyRule): boolean {
+  private matchesRule(command: string, args: string[], workDir: string, rule: PolicyRule, lookup: ReturnType<typeof createPathLookup>): boolean {
     const matches = rule.isRegex ? new RegExp(rule.pattern).test(command)
       : this.matchGlob(command, rule.pattern) || (rule.action === 'deny' && this.matchGlob(programName(command), programName(rule.pattern)));
     if (!matches || !rule.constraints) return matches;
@@ -966,9 +981,25 @@ export class ExecPolicy extends EventEmitter {
     const test = (pattern: string) => new RegExp(pattern).test(text);
     if (allowedArgs && (rule.action === 'deny' || args.length) && !allowedArgs.some(test)) return false;
     if (deniedArgs?.some(test)) return false;
-    const inside = (dir: string) => isPathInside(workDir, dir.replace(/(?<=[^:])[/\\]+$/, ''));
-    if (allowedDirs && !allowedDirs.some(inside)) return false;
-    return !deniedDirs?.some(inside);
+    if (!allowedDirs && !deniedDirs) return true;
+    const restricts = rule.action === 'deny' || rule.action === 'ask';
+    const work = lookup.forms(workDir);
+    const inside = (dir: string, restrictive: boolean) => {
+      const clean = dir.replace(/(?<=[^:])[/\\]+$/, '');
+      if (restrictive) {
+        const roots = lookup.forms(clean);
+        return restrictionPath(workDir).inside(clean) || work.some(w => roots.some(root => restrictionPath(w).inside(root)));
+      }
+      // Resolving an alias must not create an exception to an existing
+      // refusal. Require the original membership test before real paths.
+      if (restricts && !exactPath(workDir).inside(clean)) return false;
+      const real = lookup.canonical(workDir);
+      const root = lookup.canonical(clean);
+      return Boolean(real && root && exactPath(real).inside(root) &&
+        exactPath(lookup.spelling(workDir)).inside(lookup.spelling(clean)));
+    };
+    if (allowedDirs && !allowedDirs.some(dir => inside(dir, restricts))) return false;
+    return !deniedDirs?.some(dir => inside(dir, !restricts));
   }
 
   private matchGlob(str: string, pattern: string): boolean {

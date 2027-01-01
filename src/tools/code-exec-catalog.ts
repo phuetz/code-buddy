@@ -30,6 +30,8 @@ export interface CodeExecRuntime {
   toolCatalog?: readonly ToolCatalogEntry[];
   parallelTools?: readonly string[];
   onOutput?: (delta: string) => void;
+  /** The bridge refused a call before it could reach the executor. */
+  onToolDenied?: () => void;
   resultFormat?: 'structured' | 'legacy';
   executor: ToolExecutor;
   abortSignal?: AbortSignal;

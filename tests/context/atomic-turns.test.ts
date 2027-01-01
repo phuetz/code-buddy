@@ -471,7 +471,8 @@ for (const mode of ['legacy', 'enhanced', 'v3', 'in-place']) {
       }
     } finally { manager.dispose(); }
     expect(failures).toEqual([]);
-  }, onWindows(120_000, 30_000));
+  // 183 consecutive compactions with the same manager. Darwin CI reached 34 s.
+  }, process.platform === 'darwin' ? 90_000 : onWindows(120_000, 30_000));
 }
 
 it('repeated compaction: preserves real text, active instructions and a pending call', () => {
@@ -547,5 +548,6 @@ for (const mode of ['legacy', 'enhanced', 'v3', 'in-place']) {
         }
       }
     } finally { manager.dispose(); }
-  }, onWindows(120_000, 30_000));
+  // The same 183 compactions as above.
+  }, process.platform === 'darwin' ? 90_000 : onWindows(120_000, 30_000));
 }

@@ -24,7 +24,7 @@ import { getSlashCommandManager, SlashCommand } from '../commands/slash-commands
 import { createLogger, Logger } from '../utils/logger.js';
 import { allowProjectConfig } from '../security/project-trust.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
-import { isPathInside } from '../security/path-comparison.js';
+import { exactPath } from '../security/path-comparison.js';
 import { readJsonAtomicSync, readJsonAtomic, writeJsonAtomic } from '../utils/atomic-write.js';
 import { getCodeBuddyProfilePath } from '../utils/codebuddy-home.js';
 import { IsolatedPluginRunner, IsolatedPluginHook, createIsolatedPluginRunner } from './isolated-plugin-runner.js';
@@ -389,7 +389,7 @@ export class PluginManager extends EventEmitter {
       // copy of that ID. Workers provide lifecycle isolation, not an OS boundary.
       const realPluginPath = canonicalViaExistingAncestor(normalizedPath);
       const userPluginDir = canonicalViaExistingAncestor(path.join(os.homedir(), '.codebuddy', 'plugins'));
-      const isUserPlugin = realPluginPath && userPluginDir && isPathInside(realPluginPath, userPluginDir);
+      const isUserPlugin = realPluginPath && userPluginDir && exactPath(realPluginPath).inside(userPluginDir);
       if (!isUserPlugin && !allowProjectConfig(
         pluginProjectRoot(realPluginPath ?? normalizedPath), `plugin ${normalizedPath}`,
       )) {

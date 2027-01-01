@@ -2,10 +2,13 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fetch, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { expect, it, vi } from 'vitest';
-import { configureProxy } from '../../src/utils/proxy-support.js';
+import { configureProxy, shouldBypassProxy } from '../../src/utils/proxy-support.js';
 
 it('reaches a loopback provider directly while proxying other origins', async () => {
   const provider = createServer((_request, response) => response.end('provider fixture'));
+  // Darwin only binds configured loopback addresses. Keep a direct request
+  // outside NO_PROXY there too, and check the whole 127/8 decision separately.
+  const secondHost = process.platform === 'darwin' ? '127.0.0.1' : '127.0.0.2';
   const otherLoopback = createServer((_request, response) => response.end('other loopback'));
   let proxyConnections = 0;
   const proxy = createServer();
@@ -24,12 +27,12 @@ it('reaches a loopback provider directly while proxying other origins', async ()
     }
     await new Promise<void>((resolve, reject) => {
       otherLoopback.once('error', reject);
-      otherLoopback.listen(0, '127.0.0.2', resolve);
+      otherLoopback.listen(0, secondHost, resolve);
     });
     const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
     vi.stubEnv('HTTP_PROXY', proxyUrl);
     vi.stubEnv('HTTPS_PROXY', proxyUrl);
-    vi.stubEnv('NO_PROXY', '127.0.0.1');
+    vi.stubEnv('NO_PROXY', 'fixture.invalid');
     configureProxy();
     await vi.waitFor(() => expect(getGlobalDispatcher()).not.toBe(previous));
 
@@ -39,7 +42,8 @@ it('reaches a loopback provider directly while proxying other origins', async ()
     expect(await reply.text()).toBe('provider fixture');
     expect(proxyConnections).toBe(0);
 
-    const second = await fetch(`http://127.0.0.2:${(otherLoopback.address() as AddressInfo).port}/`, {
+    expect(shouldBypassProxy('127.0.0.2')).toBe(true);
+    const second = await fetch(`http://${secondHost}:${(otherLoopback.address() as AddressInfo).port}/`, {
       signal: AbortSignal.timeout(2000),
     });
     expect(await second.text()).toBe('other loopback');

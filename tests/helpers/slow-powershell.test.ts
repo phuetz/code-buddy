@@ -3,10 +3,10 @@ import { answered } from './slow-powershell.js';
 
 const slow = { valid: false, reason: 'PowerShell parser refused command: PowerShell parser timed out' };
 
-it('asks again only when PowerShell ran out of time, and three times at most', () => {
+it('asks again only when PowerShell ran out of time, and never more than allowed', () => {
   const run = (...answers: unknown[]) => {
     let asked = 0;
-    const answer = answered(() => answers[Math.min(asked++, answers.length - 1)]);
+    const answer = answered(() => answers[Math.min(asked++, answers.length - 1)], 3);
     return { asked, answer };
   };
   const refused = { valid: false, reason: 'useradd is refused' };

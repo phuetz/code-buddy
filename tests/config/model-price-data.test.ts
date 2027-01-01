@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import bundled from '../../src/config/data/model-prices.json' with { type: 'json' };
-import { MODEL_PRICE_DATA, TOML_MODEL_DATA, parseModelPriceData } from '../../src/config/model-price-data.js';
+import * as fallbacks from '../../src/config/model-fallbacks.js';
+import { MODEL_ALIASES, MODEL_PRICE_DATA, TOML_MODEL_DATA, parseModelPriceData } from '../../src/config/model-price-data.js';
 
 function withPrice(row: Record<string, unknown>): unknown {
   return { ...structuredClone(bundled), prices: { 'modele-x': row } };
@@ -22,6 +26,50 @@ describe('données de prix des modèles', () => {
       expect(row.source.trim()).not.toBe('');
       expect(row.checkedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
       expect(typeof row.verified).toBe('boolean');
+    }
+  });
+
+  it('resolves only the requested role, never the whole table', () => {
+    const read = vi.spyOn(fallbacks, 'getAnthropicFallbackModel');
+    try {
+      expect(Object.keys(TOML_MODEL_DATA)).toEqual(Object.keys(bundled.tomlModels));
+      expect(MODEL_ALIASES['absent']).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      expect(MODEL_ALIASES.sonnet).toBeTruthy();
+      expect(TOML_MODEL_DATA['claude-opus']?.model_id).toBeTruthy();
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('keeps dynamic TOML roles configurable and static rows as data properties', () => {
+    for (const [name, row] of Object.entries(bundled.tomlModels)) {
+      const descriptor = Object.getOwnPropertyDescriptor(TOML_MODEL_DATA, name);
+      expect(descriptor?.enumerable).toBe(true);
+      expect(descriptor?.configurable).toBe(true);
+      if ('fallbackRole' in row) expect(descriptor?.get).toBeTypeOf('function');
+      else expect(descriptor?.value).toEqual(row);
+    }
+    const spy = vi.spyOn(TOML_MODEL_DATA, 'claude-opus', 'get');
+    try {
+      const home = mkdtempSync(join(homedir(), 'price-data-'));
+      vi.stubEnv('CODEBUDDY_HOME', home);
+      vi.stubEnv('ANTHROPIC_MODEL', 'test-default');
+      vi.stubEnv('CODEBUDDY_ANTHROPIC_ARCHITECT_MODEL', 'test-architect');
+      vi.stubEnv('CODEBUDDY_ANTHROPIC_LIGHT_MODEL', 'test-light');
+      expect(TOML_MODEL_DATA['claude-opus']?.model_id).toBe('test-architect');
+      expect(TOML_MODEL_DATA['claude-sonnet']?.model_id).toBe('test-default');
+      expect(TOML_MODEL_DATA['claude-haiku']?.model_id).toBe('test-light');
+      const models = join(home, '.codebuddy', 'models');
+      mkdirSync(models, { recursive: true });
+      writeFileSync(join(models, 'fallbacks.json'), JSON.stringify({ roles: { architect: { anthropic: 'from-file' } } }));
+      vi.stubEnv('CODEBUDDY_ANTHROPIC_ARCHITECT_MODEL', undefined);
+      expect(TOML_MODEL_DATA['claude-opus']?.model_id).toBe('from-file');
+      expect(spy).toHaveBeenCalledTimes(2);
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllEnvs();
     }
   });
 

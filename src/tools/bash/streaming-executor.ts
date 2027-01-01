@@ -17,7 +17,7 @@ import { getFilteredEnv } from './command-validator.js';
 import { getShellEnvPolicy } from '../../security/shell-env-policy.js';
 import { CONTROLLED_SUBPROCESS_ENV } from './env-overrides.js';
 import { getShellConfiguration } from '../../utils/shell-configuration.js';
-import { checkCommand, checkedRewrite, reviewMotives, reviewUnknown } from './command-review.js';
+import { checkCommand, checkedRewrite, declinedCommand, reviewMotives, reviewUnknown, shellRefusal } from './command-review.js';
 import {
   confirmSensitiveSandbox,
   evaluateShellExecution,
@@ -55,12 +55,12 @@ export async function* executeStreaming(
   }
   const cwd = deps.getCurrentDirectory();
   const refusal = await trackedSecretShellRefusal(cwd);
-  if (refusal) return { success: false, error: refusal };
+  if (refusal) return shellRefusal(refusal, 'tracked-secret');
   const sandbox = deps.getSandboxManager();
   const validation = checkCommand(command, cwd, sandbox);
   command = validation.command;
   if (!validation.valid && !validation.unknown) {
-    return { success: false, error: `Command blocked: ${validation.reason}` };
+    return shellRefusal(`Command blocked: ${validation.reason}`, validation.gate);
   }
   const { command: executionCommand, parsed } = validation.unknown ? validation : await checkedRewrite(validation, cwd, sandbox);
 
@@ -71,21 +71,21 @@ export async function* executeStreaming(
     return { success: false, error: 'Command aborted by user' };
   }
   if (policy.action === 'deny') {
-    return { success: false, error: `Command blocked by execution policy: ${policy.reason}` };
+    return shellRefusal(`Command blocked by execution policy: ${policy.reason}`, 'shell-policy', policy.approvalKey);
   }
 
   const final = await refusalBeforeQuestion(policy, validation.unknown, executionCommand, cwd);
   if (final?.gate === 'sandbox-availability') return sandboxPreparationRefusal(executionCommand, final.reason);
-  if (final) return { success: false, error: final.reason };
+  if (final) return shellRefusal(final.reason, final.gate);
   const unapproved = validation.unknown || policy.reviewOnly
     ? await reviewUnknown(executionCommand, cwd, reviewMotives(validation.reason, policy.sensitiveCommand),
       validation.reason ?? policy.reason, deps.refuseUnconfinedEscalation) : undefined;
-  if (unapproved) return { success: false, error: unapproved };
+  if (unapproved) return unapproved;
 
   // Scripts shipped by an imported skill are inert and never auto-approved.
   const importedScripts = await confirmImportedSkillScripts(executionCommand, cwd);
   if (importedScripts && !importedScripts.confirmed) {
-    return { success: false, error: importedScripts.error ?? 'Imported skill script not approved' };
+    return shellRefusal(importedScripts.error ?? 'Imported skill script not approved', 'imported-script');
   }
 
   const pinChanged = (): ToolResult | null => {
@@ -99,14 +99,11 @@ export async function* executeStreaming(
 
   if (policy.action === 'sandbox' || policy.reviewOnly) {
     const sandboxRefusal = await trackedSecretShellRefusal(cwd);
-    if (sandboxRefusal) return { success: false, error: sandboxRefusal };
+    if (sandboxRefusal) return shellRefusal(sandboxRefusal, 'tracked-secret');
     if (policy.sensitiveCommand) {
       const sensitive = await confirmSensitiveSandbox(executionCommand, cwd, policy.approvalKey);
       if (!sensitive.confirmed) {
-        return {
-          success: false,
-          error: sensitive.feedback || 'Cancelled by user',
-        };
+        return declinedCommand(sensitive, 'Cancelled by user');
       }
     }
     const changedBeforeSandbox = pinChanged();
@@ -174,12 +171,13 @@ export async function* executeStreaming(
       'bash'
     );
     if (!confirmationResult.confirmed) {
-      return { success: false, error: describeSandboxAttempt(undefined, executionCommand, escalationReason, cwd) + (confirmationResult.feedback || 'Cancelled by user') };
+      return declinedCommand(confirmationResult, 'Cancelled by user',
+        describeSandboxAttempt(undefined, executionCommand, escalationReason, cwd));
     }
   }
 
   const hostRefusal = await trackedSecretShellRefusal(cwd);
-  if (hostRefusal) return { success: false, error: hostRefusal };
+  if (hostRefusal) return shellRefusal(hostRefusal, 'tracked-secret');
   if (!executableIdentitiesStillMatch(policy, cwd)) {
     return {
       success: false,

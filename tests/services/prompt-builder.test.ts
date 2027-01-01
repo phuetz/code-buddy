@@ -28,6 +28,8 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { PromptConfig } from '../../src/prompts/prompt-manager.js';
+import type { ModelToolConfig } from '../../src/config/model-tools.js';
 
 // ---- mocks for required modules --------------------------------------
 
@@ -35,7 +37,7 @@ const promptMocks = vi.hoisted(() => ({
   getSystemPromptForModeMock: vi.fn(
     (_mode: string, _morph: boolean, _cwd: string, _custom?: string) => 'LEGACY_PROMPT_BODY',
   ),
-  buildSystemPromptMock: vi.fn(async () => 'NEW_PROMPT_MANAGER_BODY'),
+  buildSystemPromptMock: vi.fn(async (_config: PromptConfig) => 'NEW_PROMPT_MANAGER_BODY'),
   autoSelectPromptIdMock: vi.fn((_model: string) => 'auto-selected-id'),
 }));
 
@@ -48,7 +50,7 @@ vi.mock('../../src/prompts/index.js', () => ({
 }));
 
 const modelToolsMock = vi.hoisted(() => ({
-  getModelToolConfigMock: vi.fn((_model: string) => ({
+  getModelToolConfigMock: vi.fn((_model: string): Partial<ModelToolConfig> => ({
     contextWindow: 128_000,
     maxOutputTokens: 8_000,
   })),
@@ -71,7 +73,7 @@ vi.mock('../../src/identity/identity-manager.js', () => ({
 }));
 
 const codingStyleMocks = vi.hoisted(() => ({
-  analyzeDirectoryMock: vi.fn(async () => ({ language: 'typescript' })),
+  analyzeDirectoryMock: vi.fn(async (): Promise<unknown> => ({ language: 'typescript' })),
   buildPromptSnippetMock: vi.fn(() => '<coding_style>use single quotes</coding_style>'),
 }));
 
@@ -114,6 +116,12 @@ import {
 
 // ---- helpers ---------------------------------------------------------
 
+function firstCall<T extends unknown[]>(fn: { mock: { calls: T[] } }): T {
+  const call = fn.mock.calls[0];
+  if (!call) throw new Error('Expected at least one call');
+  return call;
+}
+
 function buildBuilder(opts: {
   config?: Partial<PromptBuilderConfig>;
   withMemory?: boolean;
@@ -121,7 +129,7 @@ function buildBuilder(opts: {
   withIntroHook?: string | Error | null;
   withPersistentMemory?: string;
 } = {}) {
-  const cacheSystemPrompt = vi.fn();
+  const cacheSystemPrompt = vi.fn<(prompt: string) => void>();
   const promptCacheManager = {
     cacheSystemPrompt,
   } as unknown as ConstructorParameters<typeof PromptBuilder>[1];
@@ -244,7 +252,7 @@ describe('PromptBuilder — Phase T4', () => {
       // Behaviour assertion: legacy path uses 'yolo' when yoloMode=true.
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
       expect(promptMocks.getSystemPromptForModeMock).toHaveBeenCalledOnce();
-      expect(promptMocks.getSystemPromptForModeMock.mock.calls[0][0]).toBe('yolo');
+      expect(firstCall(promptMocks.getSystemPromptForModeMock)[0]).toBe('yolo');
     });
   });
 
@@ -276,19 +284,19 @@ describe('PromptBuilder — Phase T4', () => {
       );
       // Cache always called with the FINAL prompt (after potential injections / truncation)
       expect(cacheSystemPrompt).toHaveBeenCalledOnce();
-      expect(cacheSystemPrompt.mock.calls[0][0]).toContain('LEGACY_PROMPT_BODY');
+      expect(firstCall(cacheSystemPrompt)[0]).toContain('LEGACY_PROMPT_BODY');
     });
 
     it('passes mode=yolo when yoloMode is enabled', async () => {
       const { builder } = buildBuilder({ config: { yoloMode: true } });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      expect(promptMocks.getSystemPromptForModeMock.mock.calls[0][0]).toBe('yolo');
+      expect(firstCall(promptMocks.getSystemPromptForModeMock)[0]).toBe('yolo');
     });
 
     it('passes undefined for empty customInstructions (not an empty string)', async () => {
       const { builder } = buildBuilder();
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      expect(promptMocks.getSystemPromptForModeMock.mock.calls[0][3]).toBeUndefined();
+      expect(firstCall(promptMocks.getSystemPromptForModeMock)[3]).toBeUndefined();
     });
   });
 
@@ -297,9 +305,9 @@ describe('PromptBuilder — Phase T4', () => {
       vi.stubEnv('CODEBUDDY_LOCAL_TOOLS', 'view_file');
       const { builder, cacheSystemPrompt } = buildBuilder();
       await builder.buildSystemPrompt('claude-code', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.tools).toEqual(['view_file']);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('Explicit local selection (intersection): view_file');
     });
 
@@ -310,7 +318,7 @@ describe('PromptBuilder — Phase T4', () => {
       const build = async () => {
         const { builder, cacheSystemPrompt } = buildBuilder();
         await builder.buildSystemPrompt(undefined, 'qwen2.5:3b-instruct', null);
-        return cacheSystemPrompt.mock.calls[0][0] as string;
+        return firstCall(cacheSystemPrompt)[0];
       };
       const without = await build();
       vi.stubEnv('CODEBUDDY_LOCAL_TOOLS', 'view_file');
@@ -326,7 +334,7 @@ describe('PromptBuilder — Phase T4', () => {
       const { builder } = buildBuilder({ config: { cwd: '/work' } });
       await builder.buildSystemPrompt('claude-code', 'claude-3-5-sonnet', 'instructions');
       expect(promptMocks.buildSystemPromptMock).toHaveBeenCalledOnce();
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.promptId).toBe('claude-code');
       expect(args.modelName).toBe('claude-3-5-sonnet');
       expect(args.userInstructions).toBe('instructions');
@@ -338,7 +346,7 @@ describe('PromptBuilder — Phase T4', () => {
     it('passes empty userInstructions as undefined when null is given', async () => {
       const { builder } = buildBuilder();
       await builder.buildSystemPrompt('myprompt', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.userInstructions).toBeUndefined();
     });
 
@@ -365,10 +373,10 @@ describe('PromptBuilder — Phase T4', () => {
         includeVariation: false,
       });
 
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.tools).toEqual(['view_file', 'search', 'reason']);
 
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('<active_tool_filter>');
       expect(finalPrompt).toContain('Enabled patterns: view_file, search, reason');
       expect(finalPrompt).toContain('Disabled patterns: bash');
@@ -382,7 +390,7 @@ describe('PromptBuilder — Phase T4', () => {
       await builder.buildSystemPrompt('auto', 'gpt-4o', null);
       expect(promptMocks.autoSelectPromptIdMock).toHaveBeenCalledWith('gpt-4o');
       expect(promptMocks.buildSystemPromptMock).toHaveBeenCalledOnce();
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.promptId).toBe('auto-selected-id');
       // 'auto' path does NOT set includeProjectContext (different from explicit path)
       expect(args.includeProjectContext).toBeUndefined();
@@ -397,7 +405,7 @@ describe('PromptBuilder — Phase T4', () => {
         getContextForPrompt: () => 'new-project-note',
       } as unknown as NonNullable<ConstructorParameters<typeof PromptBuilder>[4]>);
       await builder.buildSystemPrompt('explicit', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.memoryContext).toContain('new-project-note');
       expect(args.memoryContext).not.toContain('old-project-note');
     });
@@ -408,7 +416,7 @@ describe('PromptBuilder — Phase T4', () => {
         withMemory: true,
       });
       await builder.buildSystemPrompt('explicit', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.includeMemory).toBe(true);
       expect(args.memoryContext).toContain('enhanced-memory-context');
     });
@@ -418,7 +426,7 @@ describe('PromptBuilder — Phase T4', () => {
         config: { memoryEnabled: true },
       });
       await builder.buildSystemPrompt('explicit', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       // Falsy joined string → memoryContext set to undefined → includeMemory false
       expect(args.includeMemory).toBe(false);
       expect(args.memoryContext).toBeUndefined();
@@ -432,7 +440,7 @@ describe('PromptBuilder — Phase T4', () => {
       });
       // Must not throw despite memory error
       await expect(builder.buildSystemPrompt('explicit', 'grok-3', null)).resolves.toBeTruthy();
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       // No enhanced context captured → falls to undefined (or persistent if any)
       expect(args.memoryContext).toBeUndefined();
     });
@@ -444,7 +452,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt('explicit', 'grok-3', null);
-      const args = promptMocks.buildSystemPromptMock.mock.calls[0][0];
+      const args = firstCall(promptMocks.buildSystemPromptMock)[0];
       expect(args.memoryContext).toContain('enhanced-memory-context');
       expect(args.memoryContext).toContain('persistent-bit');
     });
@@ -518,7 +526,7 @@ describe('PromptBuilder — Phase T4', () => {
         withIntroHook: 'YOU ARE LOBSTER',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('# Role & Instructions (from intro_hook.txt)');
       expect(finalPrompt).toContain('YOU ARE LOBSTER');
       // Intro must come BEFORE the legacy body
@@ -530,7 +538,7 @@ describe('PromptBuilder — Phase T4', () => {
     it('intro hook with empty content is NOT prepended', async () => {
       const { builder, cacheSystemPrompt } = buildBuilder({ withIntroHook: null });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).not.toContain('Role & Instructions');
     });
 
@@ -567,7 +575,7 @@ describe('PromptBuilder — Phase T4', () => {
       });
 
       expect(identityMock.loadMock).toHaveBeenCalledWith('/workspace/from-config');
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('Project Buddy identity');
     });
   });
@@ -580,7 +588,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('<auto_memory_directive>');
       expect(finalPrompt).toContain('</auto_memory_directive>');
       // Anchor phrases that prove the LLM gets actionable instruction:
@@ -596,7 +604,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).not.toContain('<auto_memory_directive>');
     });
 
@@ -610,7 +618,7 @@ describe('PromptBuilder — Phase T4', () => {
         withMemory: true, // EnhancedMemory only — no PersistentMemory
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).not.toContain('<auto_memory_directive>');
     });
 
@@ -639,7 +647,7 @@ describe('PromptBuilder — Phase T4', () => {
         includeVariation: false,
       });
 
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).not.toContain('<auto_memory_directive>');
       expect(finalPrompt).not.toContain('<lessons_directive>');
       expect(finalPrompt).toContain('<active_tool_filter>');
@@ -670,7 +678,7 @@ describe('PromptBuilder — Phase T4', () => {
         includeVariation: false,
       });
 
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('## Workflow Orchestration');
       expect(finalPrompt).not.toContain('`web_search`');
       expect(finalPrompt).not.toContain('`web_fetch`');
@@ -688,7 +696,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('<lessons_directive>');
       expect(finalPrompt).toContain('</lessons_directive>');
       // The 4 categories must all appear
@@ -718,7 +726,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       // Both directives must be present. Order is not asserted because
       // `varySystemPrompt` (Manus AI anti-repetition pattern) shuffles
       // reminder blocks daily — order checking would make tests flaky.
@@ -732,7 +740,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).not.toContain('<lessons_directive>');
     });
 
@@ -743,7 +751,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       // Must explain that lessons complement remember (not duplicate)
       expect(finalPrompt).toMatch(/complement.*remember|differ from .*remember/i);
     });
@@ -756,7 +764,7 @@ describe('PromptBuilder — Phase T4', () => {
         config: { memoryEnabled: false },
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('<writing_rules>');
       expect(finalPrompt).toContain('</writing_rules>');
     });
@@ -768,7 +776,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       // Control token examples
       expect(finalPrompt).toContain('<|im_start|>');
       expect(finalPrompt).toContain('<think>');
@@ -787,7 +795,7 @@ describe('PromptBuilder — Phase T4', () => {
         config: { memoryEnabled: false },
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toMatch(/Code fences with language/i);
       expect(finalPrompt).toMatch(/path\/to\/file\.ts:42/);
       expect(finalPrompt).toContain("I don't know");
@@ -801,7 +809,7 @@ describe('PromptBuilder — Phase T4', () => {
         withPersistentMemory: 'persistent-bit',
       });
       await builder.buildSystemPrompt(undefined, 'grok-3', null);
-      const finalPrompt = cacheSystemPrompt.mock.calls[0][0] as string;
+      const finalPrompt = firstCall(cacheSystemPrompt)[0];
       expect(finalPrompt).toContain('<auto_memory_directive>');
       expect(finalPrompt).toContain('<lessons_directive>');
       expect(finalPrompt).toContain('<writing_rules>');
@@ -963,7 +971,7 @@ describe('PromptBuilder — Phase T4', () => {
       expect(prompt).toBe('A'.repeat(500));
       expect(prompt.endsWith('...')).toBe(false);
       // The cached prompt should be the selected prompt, not an unselected one.
-      expect(cacheSystemPrompt.mock.calls[0][0]).toBe(prompt);
+      expect(firstCall(cacheSystemPrompt)[0]).toBe(prompt);
     });
 
     it('does NOT truncate a system prompt within the budget', async () => {
@@ -1039,6 +1047,66 @@ describe('PromptBuilder — Phase T4', () => {
   });
 
   describe('coding style cache', () => {
+    it('does not inject defaults when the analyzer skips home', async () => {
+      const { homedir } = await import('node:os');
+      const { CodingStyleAnalyzer } = await vi.importActual<typeof import('../../src/memory/coding-style-analyzer.js')>(
+        '../../src/memory/coding-style-analyzer.js',
+      );
+      const cwd = homedir();
+      const { builder } = buildBuilder({ config: { cwd } });
+      codingStyleMocks.analyzeDirectoryMock.mockResolvedValueOnce(await new CodingStyleAnalyzer().analyzeDirectory(cwd));
+      expect(await builder.buildSystemPrompt(undefined, 'grok-3', null)).not.toContain('<coding_style>');
+      expect(codingStyleMocks.buildPromptSnippetMock).not.toHaveBeenCalled();
+    });
+
+    it('caches a late result under its original project only', async () => {
+      const { builder } = buildBuilder({ config: { cwd: 'project-a' } });
+      codingStyleMocks.analyzeDirectoryMock.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        builder.updateConfig({ cwd: 'project-b' });
+        return { language: 'typescript' };
+      });
+      expect(await builder.buildSystemPrompt(undefined, 'grok-3', null)).not.toContain('<coding_style>');
+      builder.updateConfig({ cwd: 'project-a' });
+      expect(await builder.buildSystemPrompt(undefined, 'grok-3', null)).toContain('<coding_style>');
+      expect(codingStyleMocks.analyzeDirectoryMock).toHaveBeenCalledOnce();
+    });
+
+    it('does not apply the original project’s conventions to the next project', async () => {
+      const { builder } = buildBuilder({ config: { cwd: 'project-a' } });
+      codingStyleMocks.analyzeDirectoryMock.mockImplementationOnce(async () => {
+        await Promise.resolve();
+        builder.updateConfig({ cwd: 'project-b' });
+        return { language: 'typescript' };
+      });
+      const first = await builder.buildSystemPrompt(undefined, 'grok-3', null);
+      const second = await builder.buildSystemPrompt(undefined, 'grok-3', null);
+      expect(codingStyleMocks.analyzeDirectoryMock.mock.calls).toEqual([['project-a'], ['project-b']]);
+      expect(first).not.toContain('<coding_style>');
+      expect(second).toContain('<coding_style>');
+    });
+
+    it('caches the active project after a late scan of the previous one', async () => {
+      const { builder } = buildBuilder({ config: { cwd: 'project-a' } });
+      const release: Array<() => void> = [];
+      codingStyleMocks.analyzeDirectoryMock.mockImplementation(async () => {
+        await new Promise<void>(resolve => { release.push(resolve); });
+        return { language: 'typescript' };
+      });
+      const first = builder.buildSystemPrompt(undefined, 'grok-3', null);
+      await vi.waitFor(() => expect(release).toHaveLength(1));
+      builder.updateConfig({ cwd: 'project-b' });
+      const second = builder.buildSystemPrompt(undefined, 'grok-3', null);
+      await vi.waitFor(() => expect(release).toHaveLength(2));
+      release[0]!();
+      expect(await first).not.toContain('<coding_style>');
+      release[1]!();
+      expect(await second).toContain('<coding_style>');
+      codingStyleMocks.analyzeDirectoryMock.mockImplementation(async () => ({ language: 'typescript' }));
+      expect(await builder.buildSystemPrompt(undefined, 'grok-3', null)).toContain('<coding_style>');
+      expect(codingStyleMocks.analyzeDirectoryMock.mock.calls).toEqual([['project-a'], ['project-b']]);
+    });
+
     it('scans a cwd only once across successive prompt builds', async () => {
       const { builder } = buildBuilder({ config: { cwd: '/tmp/project-a' } });
 
@@ -1058,7 +1126,7 @@ describe('PromptBuilder — Phase T4', () => {
       const { builder, cacheSystemPrompt } = buildBuilder();
       const prompt = await builder.buildSystemPrompt(undefined, 'grok-3', null);
       expect(cacheSystemPrompt).toHaveBeenCalledOnce();
-      expect(cacheSystemPrompt.mock.calls[0][0]).toBe(prompt);
+      expect(firstCall(cacheSystemPrompt)[0]).toBe(prompt);
     });
   });
 });

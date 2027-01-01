@@ -19,6 +19,12 @@ import * as path from 'node:path';
 
 export const TMP_RM_OPTIONS = { recursive: true, force: true, maxRetries: 10, retryDelay: 100 } as const;
 
+/** Match home-isolation.ts for fixtures with deferred writes after teardown. */
+export function vitestHomeParent(): string {
+  const parent = process.env.CODEBUDDY_VITEST_HOME_PARENT;
+  return parent && fs.statSync(parent, { throwIfNoEntry: false })?.isDirectory() ? parent : os.tmpdir();
+}
+
 /**
  * Unique temp directory with the canonical (realpath) spelling.
  *
@@ -107,10 +113,11 @@ export function removeTestDir(target: string | undefined | null, rm: RmSync = fs
       return;
     } catch (err) {
       const code = errorCode(err);
-      if (!code || !RETRYABLE_RM_CODES.has(code) || pass >= PASS_DELAYS_MS.length) {
+      const delay = PASS_DELAYS_MS[pass];
+      if (!code || !RETRYABLE_RM_CODES.has(code) || delay === undefined) {
         throw removalError(target, err, pass + 1);
       }
-      sleepSync(PASS_DELAYS_MS[pass]);
+      sleepSync(delay);
     }
   }
 }

@@ -106,6 +106,7 @@ fournisseur actif dans le terminal, ou sans fournisseur enregistré,
 `buddy provider model <nom>` conserve le choix principal et enregistre le nouveau
 choix dans `providerModels`. `buddy doctor --fix` suit la même règle : il ne
 remplace ni le fournisseur enregistré, ni une adresse enregistrée avec sa clé.
+Arrêter les processus concernés au préalable. [Risque de téléchargement d’un modèle Ollama et de suppression de fichiers `.lock` et `.pid` sans confirmation](install.md#before-automatic-repairs).
 `buddy server` et les commandes sans session lisent le même modèle enregistré.
 
 Un modèle nommé seul, sans fournisseur, va là où sa famille convient :

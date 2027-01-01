@@ -1,10 +1,6 @@
 # Code Buddy 2 — les 10 innovations
 
-Campagne du 2026-07-15/16 : 10 innovations conçues pour surpasser Claude Code, Cursor,
-OpenAI Codex CLI, Gemini CLI et Devin, développées en parallèle par Codex (gpt-5.6-sol)
-dans 10 worktrees isolés, vérifiées indépendamment (typecheck 0 erreur + 209 tests),
-puis mergées séquentiellement.
-Specs d'origine : [`docs/specs/cb2/`](../specs/cb2/).
+[Objectifs et critères de validation](../specs/cb2/).
 
 **Tout est opt-in** : sans les env vars ci-dessous, le comportement est strictement inchangé.
 
@@ -41,4 +37,4 @@ Specs d'origine : [`docs/specs/cb2/`](../specs/cb2/).
   cross-repo) ; **never-throws/fail-open** sur les chemins de confort (timeline, archive de
   segments, shadow indisponible) — une panne de la feature ne casse jamais l'agent.
 - **Read-only** partout où un pair ou un repo externe est touché (P0).
-- Chaque vague a sa doc dédiée dans ce dossier (architecture, env vars, limites, menaces).
+- Chaque fonctionnalité a sa doc dédiée dans ce dossier (architecture, env vars, limites, menaces).

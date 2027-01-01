@@ -139,59 +139,70 @@ npx playwright test e2e/test-runner-autonomous-progress.spec.ts --reporter=list
 ```
 
 Expected result: the `Tests & executions` window opens, the Executions tab shows
-an autonomous run card, and the public-safe screenshot is written to:
-
-```text
-docs/qa/code-buddy-studio/screenshots/110-test-runner-autonomous-progress.png
-```
+an autonomous run card. Review the generated screenshot locally.
 
 ## HTTP Server
 
-Start the local server:
+Run this check on your own machine. In a private terminal, configure
+`JWT_SECRET` and `CODEBUDDY_OWNER_USER_ID` as in the
+[server setup](remote-access-tailscale.md#on-the-server). The following
+examples use `operator` as the owner. The chat tests can run tools and
+consume model quota. Use a disposable project and a configured model.
 
-```bash
-buddy server --port 3000
-```
-
-Check health:
-
-```bash
-curl http://127.0.0.1:3000/api/health
-curl "http://127.0.0.1:3000/api/daemon/status?format=report"
-```
-
-OpenAI-compatible chat smoke:
-
-```bash
-curl http://127.0.0.1:3000/api/chat/completions \
-  -H "content-type: application/json" \
-  -d '{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"Say PUBLIC-PROOF-CODE-BUDDY-server"}]}'
-```
-
-In production, JWT is required. Do not publish bearer tokens.
-
-## Fleet And Peer Work
-
-Start one peer:
-
-```bash
-buddy server --port 3000
-```
-
-From another session:
-
-```text
-/fleet listen ws://127.0.0.1:3000 --api-key <redacted>
-/fleet status --with-sessions
-/fleet chat start local-peer --profile review
-/fleet chat say PUBLIC-PROOF-CODE-BUDDY-fleet
-```
-
-Safe peer tool validation requires:
+For the optional peer tool check, set these **before starting the server**.
+Replace the path with an existing directory containing only test files.
 
 ```bash
 export CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT=/path/to/synthetic/workspace
 export CODEBUDDY_PEER_TOOL_ALLOWLIST=view_file,list_directory,search
+```
+
+Mint short-lived tokens on the server. Keep each JWT private.
+
+```bash
+buddy token --user operator --ttl 15m --scopes chat
+buddy fleet token --user local-peer --ttl 15m --scopes fleet:listen,peer:invoke
+buddy server --host 127.0.0.1 --port 3000
+```
+
+In a second terminal (Bash or zsh, curl 7.55.0 or later), check public health,
+then paste the first JWT for the owner requests.
+
+```bash
+url=http://127.0.0.1:3000/api
+curl -q --noproxy '*' "$url/health"
+printf 'Owner JWT: ' >&2
+IFS= read -rs token
+printf '\n' >&2
+printf 'Authorization: Bearer %s\n' "$token" |
+  curl -q --noproxy '*' -H @- "$url/daemon/status?format=report"
+printf 'Authorization: Bearer %s\n' "$token" |
+  curl -q --noproxy '*' -H @- "$url/chat/completions" \
+    -H "content-type: application/json" \
+    -d '{"model":"gpt-5.6-sol","messages":[{"role":"user","content":"Say PUBLIC-PROOF-CODE-BUDDY-server"}]}'
+unset token
+```
+
+## Fleet And Peer Work
+
+Leave the same server running. In the second terminal, paste the **fleet**
+JWT at the prompt, then start the client.
+
+```bash
+printf 'Fleet JWT: ' >&2
+IFS= read -rs peer_token
+printf '\n' >&2
+CODEBUDDY_FLEET_TOKEN="$peer_token" buddy
+unset peer_token
+```
+
+Inside Buddy:
+
+```text
+/fleet listen ws://127.0.0.1:3000/ws --name local-peer
+/fleet status --with-sessions
+/fleet chat start local-peer --profile review
+/fleet chat say PUBLIC-PROOF-CODE-BUDDY-fleet
 ```
 
 Expected result: read-only peer tools work inside the configured workspace and
@@ -334,17 +345,7 @@ automation screenshots require manual review.
 
 ## Documentation And Screenshot Proof
 
-Public screenshot index:
-
-```text
-docs/screenshots/README.md
-docs/qa/code-buddy-studio/feature-qa.md
-docs/qa/code-buddy-studio/overnight-qa-campaign.md
-```
-
-Current autonomous progress screenshot:
-
-Internal validation record (not included in the public tree)
+For examples of the desktop interface, see the [Cowork guide](cowork.md).
 
 Useful documentation entry points:
 
@@ -442,11 +443,7 @@ files, and existing commands are preserved unless `--overwrite` is supplied.
 Observed result: `12` companion gateway tests, `22` OpenClaw bridge tests, `20`
 Hermes/OpenClaw CLI migration tests, and `68` focused Cowork OpenClaw/gateway
 surface tests passed, plus the targeted Cowork Playwright OpenClaw bridge proof
-passed and wrote:
-
-```text
-docs/qa/code-buddy-studio/screenshots/111-companion-openclaw-bridge.png
-```
+passed and produced a local screenshot.
 
 These proofs cover local inbox creation, urgent message priority,
 disabled-channel audit, token redaction, no auto-dispatch, confirmed admin

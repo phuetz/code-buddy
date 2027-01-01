@@ -175,10 +175,6 @@ For autonomous runs, the row shows:
 - approval state;
 - next action message.
 
-Public-safe capture:
-
-Internal validation record (not included in the public tree)
-
 If the run metadata says `autonomous-code` or `agentic-coding` but the progress
 artifact is not available yet, Cowork shows a pending progress snapshot message
 instead of fabricating state.

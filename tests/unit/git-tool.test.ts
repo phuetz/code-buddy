@@ -17,6 +17,9 @@
 import { GIT_SAFETY_ARGS } from '../../src/utils/git-safety.js';
 import { spawn, ChildProcess } from 'child_process';
 import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'events';
 import { Readable } from 'stream';
 import { GitTool, GitStatus, getGitTool } from '../../src/tools/git-tool';
@@ -982,8 +985,16 @@ mno7890 Fifth commit`;
         return mockProcess;
       });
 
-      // getStatus uses Promise.all, which catches the error from the spawn
-      await expect(gitTool.getStatus()).rejects.toThrow();
+      // getStatus starts a second status query in parallel.
+      mockSpawn.mockImplementationOnce(() => createMockProcess('', '', 0));
+      await expect(gitTool.getStatus()).rejects.toThrow('spawn ENOENT');
+    });
+
+    it('handles a missing working directory like a failed Git config command', async () => {
+      const missing = resolve(realpathSync.native(tmpdir()), randomUUID());
+      const tool = new GitTool(missing);
+      await expect(tool.getStatus()).rejects.toThrow('Cannot inspect Git filters safely.');
+      expect(mockSpawn).not.toHaveBeenCalled();
     });
 
     it('should handle non-zero exit codes', async () => {

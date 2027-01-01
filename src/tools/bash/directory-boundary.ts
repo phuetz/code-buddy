@@ -22,7 +22,7 @@ export function resolveSessionDirectory(command: string, cwd: string, workspaceR
   if (!statSync(target).isDirectory()) throw new Error('Cannot change directory: not a directory');
   const child = relative(root, target);
   const inside = child !== '..' && !child.startsWith(`..${sep}`) && !isAbsolute(child);
-  // Keep the spelling the session was opened with: the rules bound to a folder
-  // compare against it after the move.
+  // Session rules use the JS realpath of the workspace. It resolves links
+  // but can retain a Windows short name, unlike the native comparison above.
   return { target: inside ? join(realpathSync(workspaceRoot), child) : target, inside };
 }

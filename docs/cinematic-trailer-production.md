@@ -251,17 +251,3 @@ des modèles Krea doivent être revérifiées avant chaque production commercial
 
 Un état supérieur ne se déduit jamais du précédent : chaque approbation humaine
 est explicite.
-
-## 9. Pont avec `livres-codex/bandes-annonces`
-
-Le vocabulaire (tokens, fonctions, statuts, cartes de plan, partition sonore,
-hypothèses de rétention) est aligné sur :
-
-- `bandes-annonces/FLOW-STORYBOARD-TEMPLATE.md`
-- `bandes-annonces/FLOW-CINEMATIC-GRAMMAR.md`
-
-Ce pont est **documentaire** : il n'existe **aucune dépendance runtime** vers ce
-dépôt. Les validateurs Python (`validate-flow-storyboard.py`,
-`validate-flow-audio.py`) restent des contrôles de package côté livres-codex ;
-le socle TypeScript fournit l'équivalent typé et testé côté Code Buddy, sans
-importer ni exécuter ces scripts.

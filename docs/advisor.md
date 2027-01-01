@@ -35,7 +35,7 @@ Chaque itération est tarifée au prix de son modèle, avec lectures et écritur
 
 ## Mesure reproductible
 
-Les scripts `scripts/verify-advisor.ts` et `scripts/verify-advisor-cli.ts` prennent trois arguments : configuration JSON, dossier de résultats et fichier d’environnement contenant la clé Anthropic. La configuration de mission réside sous `_qa/`, hors Git. Elle fixe les modèles autorisés, la tâche, les répétitions, les limites et le budget. Le schéma est dans `scripts/advisor-measure-config.ts`.
+Les scripts `scripts/verify-advisor.ts` et `scripts/verify-advisor-cli.ts` prennent trois arguments : configuration JSON, dossier de résultats et fichier d’environnement contenant la clé Anthropic. Garder la configuration de test hors Git. Elle fixe les modèles autorisés, la tâche, les répétitions, les limites et le budget. Le schéma est dans `scripts/advisor-measure-config.ts`.
 
 Les scripts refusent de remplacer un registre existant. Ils réservent un montant avant chaque requête puis le remplacent par le coût issu de l’usage ; une interruption garde la réserve. Ils n’affichent et n’enregistrent jamais la clé. Le premier script vérifie le code produit dans un contexte JavaScript restreint ; le second lance le vrai CLI et capture les événements sans les en-têtes d’authentification.
 

@@ -111,7 +111,7 @@ Code Explorer et lm-resizer installés localement, sans charger un agent complet
 ni modifier la politique du shell sandboxé. Le manifeste constitue la liste des
 commandes autorisées ; un modèle ne doit pas pouvoir le réécrire.
 
-Exemple de `_qa/audit/fleet-manifest.json` (workspace relatif au manifeste) :
+Exemple de `examples/audit/fleet-manifest.json` (workspace relatif au manifeste) :
 
 ```json
 {
@@ -125,8 +125,8 @@ Exemple de `_qa/audit/fleet-manifest.json` (workspace relatif au manifeste) :
 ```
 
 ```bash
-buddy fleet supervise _qa/audit/fleet-manifest.json context --json
-buddy fleet supervise _qa/audit/fleet-manifest.json verify --json
+buddy fleet supervise examples/audit/fleet-manifest.json context --json
+buddy fleet supervise examples/audit/fleet-manifest.json verify --json
 ```
 
 Les noms et arguments sont fixes : pas d'expansion shell ni de paramètres libres.
@@ -231,5 +231,3 @@ Une exécution échouée ne remplace pas cette sortie et ne consomme pas l’emp
 ## Appels MCP ponctuels sans modèle
 
 `buddy mcp tools <serveur> --query <texte>` découvre uniquement les contrats utiles. `buddy mcp call <serveur> <outil> --args-file <json>` appelle un outil du serveur configuré, imprime son résultat MCP JSON et ferme la connexion. Le fichier doit contenir un objet JSON de 1 MiB maximum ; `--args` est l’alternative pour les petits objets. Lire aussi le statut métier contenu dans le résultat.
-
-Internal validation record (not included in the public tree).

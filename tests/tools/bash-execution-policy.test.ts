@@ -15,8 +15,10 @@ import {
   resetPermissionModeManager,
 } from '../../src/security/permission-modes.js';
 import { PolicyEngine } from '../../src/security/policy-engine.js';
+import { realPathOf } from '../../src/security/protected-project-paths.js';
 import * as sshSandboxModule from '../../src/sandbox/ssh-sandbox.js';
 import { SshSandbox } from '../../src/sandbox/ssh-sandbox.js';
+import { describeSandboxAttempt } from '../../src/tools/bash/unconfined-escalation.js';
 import { BashTool } from '../../src/tools/bash/bash-tool.js';
 import { ConfirmationService } from '../../src/utils/confirmation-service.js';
 import { NATIVE_GIT_TOOL_GUIDANCE } from '../../src/utils/git-tool-guidance.js';
@@ -212,6 +214,64 @@ describe('Bash runtime execution policy', () => {
     afterEach(() => {
       vi.unstubAllEnvs();
       (ConfirmationService as unknown as { instance?: ConfirmationService }).instance = undefined;
+    });
+
+    it.skipIf(process.platform !== 'linux' || process.arch !== 'x64').each([false, true])(
+      'keeps output, hints and a single real launch despite child bwrap text (streaming=%s)', async (streaming, context) => {
+        const probe = spawnSync('bwrap', ['--unshare-user', '--unshare-pid', '--ro-bind', '/', '/', '/bin/true'], { timeout: 5000 });
+        if (probe.status !== 0) context.skip(probe.error?.message ?? probe.stderr.toString());
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boundary-launch-'));
+        const backend = streaming ? 'landlock' : 'bubblewrap';
+        const tool = new BashTool();
+        const question = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation');
+        osSandbox.setSandboxCapabilityProbe(() => ({ recommended: backend, bubblewrap: true, landlock: true, docker: false, seatbelt: false }));
+        try {
+          const box = new osSandbox.OSSandbox({ backend, workDir: root, readWritePaths: [root], allowNetwork: true });
+          vi.spyOn(osSandbox, 'createSandboxForMode').mockResolvedValue(box);
+          const diagnostic = streaming ? 'cannot create /outside/file: Permission denied'
+            : "fatal: Unable to create '/repo/.git/index.lock': Read-only file system";
+          fs.writeFileSync(path.join(root, 'fixture.sh'), `echo x >> effects\necho CHILD\necho "bwrap: ${diagnostic}" >&2\nexit 1\n`);
+          const run = async () => {
+            if (!streaming) return tool.execute('bash fixture.sh', 5000, root);
+            const stream = tool.executeStreaming('bash fixture.sh', 5000, root);
+            let step = await stream.next();
+            while (!step.done) step = await stream.next();
+            return step.value;
+          };
+          const result = await run();
+          expect(result.error).toContain('CHILD');
+          expect(result.error).toContain(diagnostic);
+          expect(result.error).toContain('already ran once');
+          expect(result.error).toContain(streaming ? '--add-dir' : 'native git tool');
+          expect(question).not.toHaveBeenCalled();
+          expect(fs.readFileSync(path.join(root, 'effects'), 'utf8')).toBe('x\n');
+        } finally {
+          tool.dispose();
+          osSandbox.setSandboxCapabilityProbe(null);
+          fs.rmSync(root, { recursive: true, force: true });
+        }
+      });
+
+    it.each([false, undefined, true])('does not claim a broker ran the command with setup=%s', async setupCompleted => {
+      vi.spyOn(executionPolicyModule, 'executeInWorkspaceSandbox').mockResolvedValue({
+        available: true, result: { ...boundaryAttempt.result, setupCompleted, brokered: true, stdout: '', stderr: 'broker: Permission denied' },
+      });
+      const question = vi.spyOn(ConfirmationService.getInstance(), 'requestConfirmation');
+      const tool = new BashTool();
+      try {
+        const result = await tool.execute(process.platform === 'win32' ? 'git status' : 'cat README.md');
+        expect(result.error).toContain(setupCompleted === false ? 'did not start' : 'may have run');
+        expect(result.error).not.toContain('already ran once');
+        expect(result.error).toContain('broker: Permission denied');
+        expect(executionPolicyModule.executeInWorkspaceSandbox).toHaveBeenCalledOnce();
+        expect(question).not.toHaveBeenCalled();
+      } finally { tool.dispose(); }
+    });
+
+    it('distinguishes a silent broker from a direct launch after setup', () => {
+      const silent = { ...boundaryAttempt.result, setupCompleted: true, stdout: '', stderr: '' };
+      expect(describeSandboxAttempt({ ...silent, brokered: true })).toContain('may have run');
+      expect(describeSandboxAttempt({ ...silent, brokered: false })).toContain('already ran once');
     });
 
     it('tells the model the command already ran in the sandbox and returns that output', async () => {
@@ -457,6 +517,31 @@ describe('Bash runtime execution policy', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'linux')('does not retry a search after a child reports a mount error', async context => {
+    const probe = spawnSync('bwrap', ['--unshare-user', '--unshare-pid', '--ro-bind', '/', '/', '/bin/true'], { timeout: 5000 });
+    if (probe.status !== 0) context.skip(probe.error?.message ?? probe.stderr.toString());
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'search-once-'));
+    const binary = path.join(root, 'rg');
+    const tool = new BashTool();
+    osSandbox.setSandboxCapabilityProbe(() => ({
+      recommended: 'bubblewrap', bubblewrap: true, landlock: false, docker: false, seatbelt: false,
+    }));
+    try {
+      fs.writeFileSync(binary, '#!/bin/sh\necho "bwrap: Can\'t mkdir fixture: Read-only file system" >&2\nexit 1\n', { mode: 0o755 });
+      vi.spyOn(ripgrep, 'getRipgrepPath').mockReturnValue(binary);
+      const box = new osSandbox.OSSandbox({ mode: 'read-only', workDir: root, allowNetwork: true });
+      const prepare = vi.spyOn(osSandbox, 'createSandboxForMode').mockResolvedValue(box);
+      expect((await tool.execute('cd .', 5000, root)).success).toBe(true);
+      const result = await tool.grep('fixture');
+      expect(result.error).toContain("Can't mkdir fixture");
+      expect(prepare).toHaveBeenCalledOnce();
+    } finally {
+      osSandbox.setSandboxCapabilityProbe(null);
+      tool.dispose();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.for(['arguments', 'native'])('prunes masked paths in recursive grep with a linked binary (%s)', async (mode, context) => {
     if (process.platform === 'win32') return context.skip('POSIX binary link and native sandbox');
     if (mode === 'native' && process.platform === 'linux') requireLinuxSandbox(context);
@@ -560,7 +645,7 @@ describe('Bash runtime execution policy', () => {
         expect.objectContaining({
           token: 'policy-probe',
           kind: 'file',
-          resolvedPath: fs.realpathSync(executable),
+          resolvedPath: realPathOf(executable),
         }),
       ]));
       expect(executableIdentitiesStillMatch(first, process.cwd())).toBe(true);

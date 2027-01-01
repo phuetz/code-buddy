@@ -461,7 +461,6 @@ afterAll(async () => {
 
 it.each(['banner', 'heartbeat'])('waits for the shared skill load before %s completion', async route => {
   const skills = await vi.importActual<typeof import('../../src/skills/index.js')>('../../src/skills/index.js');
-  vi.mocked(initializeSkills).mockImplementationOnce(skills.initializeSkills);
   const auxiliary = await import('../../src/providers/auxiliary-llm.js');
   const endpoint = vi.spyOn(auxiliary, 'requireAuxiliaryEndpoint').mockReturnValue({
     provider: 'fixture', apiKey: 'fixture', model: 'grok-2-fast', baseURL: '',
@@ -493,8 +492,10 @@ it.each(['banner', 'heartbeat'])('waits for the shared skill load before %s comp
     { type: 'assistant', content: 'ok', timestamp: new Date() },
   ]);
   const pulse = new HeartbeatEngine({ disposeSkillsAfterReview: true });
-  const agent = route === 'banner' ? new CodeBuddyAgent('fixture') : undefined;
+  let agent: CodeBuddyAgent | undefined;
   try {
+    vi.mocked(initializeSkills).mockImplementationOnce(skills.initializeSkills);
+    if (route === 'banner') agent = new CodeBuddyAgent('fixture');
     const pending = agent ? agent.getSessionBannerInfo() : pulse['executeAgentReview']('check', new AbortController().signal);
     const ready = vi.fn();
     if (agent) void agent.getSkillsReady().then(ready);
@@ -518,6 +519,7 @@ it.each(['banner', 'heartbeat'])('waits for the shared skill load before %s comp
     expect(published).toHaveBeenCalledOnce();
     expect(count).toBe(2);
   } finally {
+    vi.mocked(initializeSkills).mockReset();
     first.resolve(content);
     replacement.resolve(content);
     endpoint.mockRestore();

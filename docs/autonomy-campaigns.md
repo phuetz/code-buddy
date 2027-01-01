@@ -17,7 +17,7 @@ L’import lit `FILE.json`, les `etat.json` des voies et de la racine,
 Les champs inconnus et les octets originaux restent dans le paquet historique
 haché ; l’export les restitue exactement. Les exports refusent avant toute
 écriture les destinations sous
-le répertoire `Partage` dans `Videos` sous le HOME de l’utilisateur, sous un ancêtre contenant `FILE.json`, `etat.json`,
+le répertoire de partage vidéo du profil utilisateur, sous un ancêtre contenant `FILE.json`, `etat.json`,
 `TERMINE.json` ou `REPRISES.json`, et sous les `sourceRoot` connus de
 l’appelant (`exportHistorical(campaign, destination, knownCampaigns)`). Les
 chemins sont canonisés, y compris les alias pendants ; le store réutilise ce
@@ -38,7 +38,7 @@ identités de modèles et familles, politique de revue et budgets. `Attempt`
 sépare cause de fin d’exécution et verdict qualité ; `Artifact` décrit les
 empreintes des preuves. L’export natif produit les anciennes enveloppes JSON,
 avec le manifeste typé dans les métadonnées `codebuddy_*`. Une acceptation
-native exportée reste en attente de contrôle du pilote pour l’ancien harnais.
+native exportée reste à vérifier manuellement dans l’ancien harnais.
 
 Le coordinateur local nécessite Linux et l’utilitaire `flock`. Il refuse de
 fonctionner si le verrou noyau est indisponible. L’identité de l’arbitre et

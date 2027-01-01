@@ -3,7 +3,7 @@ import path from 'node:path';
 import { instructionFileRefusal } from '../context/instruction-file-guard.js';
 import { type AtomicReadOptions, readJsonAtomicSync, readJsonAtomicSyncReadOnly } from '../utils/atomic-write.js';
 import { logger } from '../utils/logger.js';
-import { isSamePath } from './path-comparison.js';
+import { restrictionPath } from './path-comparison.js';
 import { allowProjectConfig, isGlobalConfigDir, isProjectConfigTrusted } from './project-trust-policy.js';
 
 type PolicyName = 'config.toml' | 'approval-mode.json' | 'permissions.json';
@@ -44,7 +44,7 @@ export function readProjectFile<T>(root: string, name: ConfigName | PolicyName |
 export function projectRootFor(file: string, name: PolicyName | 'moltbot-hooks.json'): string | undefined {
   const absolute = path.resolve(file);
   const root = path.dirname(path.dirname(absolute));
-  return isSamePath(absolute, path.join(root, '.codebuddy', name)) ? root : undefined;
+  return restrictionPath(absolute).same(path.join(root, '.codebuddy', name)) ? root : undefined;
 }
 
 export function readPolicy(file: string, name: PolicyName): string | undefined {
@@ -56,7 +56,7 @@ export function readPolicy(file: string, name: PolicyName): string | undefined {
 /** Previews and explicit edits may inspect the original file but never follow a link outside the project. */
 function checkLocation(file: string): void {
   const parent = path.dirname(path.resolve(file));
-  if (path.basename(parent) === '.codebuddy' && instructionFileRefusal(file, path.dirname(parent), isGlobalConfigDir(path.dirname(parent)))) {
+  if (restrictionPath(path.basename(parent)).same('.codebuddy') && instructionFileRefusal(file, path.dirname(parent), isGlobalConfigDir(path.dirname(parent)))) {
     throw new Error('Project configuration is outside its folder or protected');
   }
 }
@@ -77,7 +77,7 @@ export function readForEdit<T>(file: string, fallback: T, options?: AtomicReadOp
   return readJsonAtomicSync(file, fallback, {
     ...options,
     allowRecovery(candidate) {
-      if (path.basename(folder) === '.codebuddy' && !isProjectConfigTrusted(path.dirname(folder))) return false;
+      if (restrictionPath(path.basename(folder)).same('.codebuddy') && !isProjectConfigTrusted(path.dirname(folder))) return false;
       return fs.lstatSync(candidate, { throwIfNoEntry: false })?.isFile() === true;
     },
   });

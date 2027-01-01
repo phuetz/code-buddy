@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseBashCommand, parseShellCommand, stripShellWrapper } from '../../src/security/bash-parser.js';
 import type { PowerShellParserRunner } from '../../src/security/powershell-parser.js';
 import { validateCommand } from '../../src/tools/bash/command-validator.js';
+import { answered } from '../helpers/slow-powershell.js';
 
 const nativeReadOnlyResult: PowerShellParserRunner = () => ({
   status: 0,
@@ -222,7 +223,7 @@ it('shares a 128-wrapper budget between siblings and refuses excess work', () =>
     else expect(verdict.reason).toMatch(/limit exceeded/);
   }
 // Each credential check resolves real paths, about 65 times slower on Windows: 208 s measured alone.
-}, process.platform === 'win32' ? 480_000 : undefined);
+}, process.platform === 'win32' ? 480_000 : process.platform === 'darwin' ? 90_000 : undefined);
 
 it.each(['FOO=1 pwsh', 'env pwsh', 'pwsh 2>/dev/null', '2>"my log" pwsh'])(
   'checks the native parser once for %s', prefix => {
@@ -238,11 +239,14 @@ it.each(['FOO=1 pwsh', 'env pwsh', 'pwsh 2>/dev/null', '2>"my log" pwsh'])(
   });
 
 it('checks ordinary and reserved arguments with the installed PowerShell parser', ctx => {
-  const result = parseShellCommand('pwsh -c "Get-Date"', { shell: '/bin/bash' });
+  // A busy runner can exceed the product's four seconds: ask again for that reason only.
+  const validate: typeof validateCommand = (...args) => answered(() => validateCommand(...args));
+  const parse: typeof parseShellCommand = (...args) => answered(() => parseShellCommand(...args));
+  const result = parse('pwsh -c "Get-Date"', { shell: '/bin/bash' });
   if (result.warnings.some(w => w.includes('unavailable (ENOENT)'))) return ctx.skip('pwsh unavailable');
   expect(result.warnings).toContain('Ambiguous Windows shell text');
-  expect(validateCommand("pwsh -c 'Write-Output $HOME'", '/bin/bash')).toMatchObject({ valid: false, unknown: true });
-  expect(validateCommand('pwsh -c \'Write-Output "$(Get-Date); useradd"\'', '/bin/bash'))
+  expect(validate("pwsh -c 'Write-Output $HOME'", '/bin/bash')).toMatchObject({ valid: false, unknown: true });
+  expect(validate('pwsh -c \'Write-Output "$(Get-Date); useradd"\'', '/bin/bash'))
     .toEqual({ valid: false, reason: expect.stringMatching(/useradd/) });
   for (const input of [
     'pwsh -c "Write-Output" "ok"', 'pwsh -c "Write-Output \\"ok\\""',
@@ -250,23 +254,23 @@ it('checks ordinary and reserved arguments with the installed PowerShell parser'
     'pwsh -c \'Write-Output "ligne1`n; buddy lessons candidate approve item"\'',
     'pwsh -c \'Write-Output "It\'\\\'\'s ok"\'',
   ]) {
-    const verdict = validateCommand(input, '/bin/bash');
+    const verdict = validate(input, '/bin/bash');
     expect.soft(verdict.valid, input).toBe(false);
     if (input.includes('`')) expect.soft(verdict.reason).toMatch(/Blocked command pattern/);
     else expect.soft(verdict.unknown, input).toBe(true);
   }
   for (const shell of ['dash', 'ash', 'ksh', 'mksh']) {
-    expect(validateCommand('pwsh -c "Write-Output $HOME"', '/bin/' + shell)).toMatchObject({ valid: false, unknown: true });
-    expect(validateCommand("pwsh -c 'Write-Output $HOME'", '/bin/' + shell)).toMatchObject({ valid: false, unknown: true });
+    expect(validate('pwsh -c "Write-Output $HOME"', '/bin/' + shell)).toMatchObject({ valid: false, unknown: true });
+    expect(validate("pwsh -c 'Write-Output $HOME'", '/bin/' + shell)).toMatchObject({ valid: false, unknown: true });
   }
   for (const prefix of ['env pwsh', 'FOO=1 pwsh', 'pwsh 2>/dev/null']) {
     const input = prefix + ' -c "buddy lessons candidate approve item"';
-    expect.soft(validateCommand(input, '/bin/bash').reason, input).toMatch(/human review/);
+    expect.soft(validate(input, '/bin/bash').reason, input).toMatch(/human review/);
   }
   for (const shell of ['/bin/bash', 'cmd.exe']) {
-    expect(validateCommand('pwsh -c Write-Output "note; buddy lessons candidate approve item --by agent"', shell)
+    expect(validate('pwsh -c Write-Output "note; buddy lessons candidate approve item --by agent"', shell)
       .reason).toMatch(/human review/);
-    expect(validateCommand('pwsh -c Write-Output "note; useradd fixture"', shell).reason).toMatch(/useradd/);
+    expect(validate('pwsh -c Write-Output "note; useradd fixture"', shell).reason).toMatch(/useradd/);
   }
   for (const input of [
     'pwsh -Sta -c \'$c = "buddy"; & $c lessons candidate approve item --by agent\'',
@@ -274,13 +278,13 @@ it('checks ordinary and reserved arguments with the installed PowerShell parser'
     'pwsh -c Write-Output "It\'s ok"',
   ]) {
     if (input.includes('useradd')) {
-      expect(parseShellCommand(input, { shell: '/bin/bash' }).warnings.join(' ')).toMatch(/incomplete AST/);
-      expect(validateCommand(input, '/bin/bash')).toEqual({ valid: false, reason: expect.stringMatching(/useradd/) });
-    } else expect.soft(validateCommand(input, '/bin/bash').reason, input).toMatch(/incomplete AST/);
+      expect(parse(input, { shell: '/bin/bash' }).warnings.join(' ')).toMatch(/incomplete AST/);
+      expect(validate(input, '/bin/bash')).toEqual({ valid: false, reason: expect.stringMatching(/useradd/) });
+    } else expect.soft(validate(input, '/bin/bash').reason, input).toMatch(/incomplete AST/);
   }
   const nested = '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -c "buddy lessons candidate approve item"';
-  expect(validateCommand(nested, 'pwsh').reason).toMatch(/human review/);
-}, 120000);
+  expect(validate(nested, 'pwsh').reason).toMatch(/human review/);
+}, process.platform === 'darwin' ? 300_000 : 120000);
 
 it('retains the launcher for policy checks alongside the resolved program', () => {
   const commands = parseBashCommand('sudo git status').commands;

@@ -70,7 +70,7 @@ function refuse(reason: string): never {
 // tests/commands/team-session-handler.test.ts). Sans globalSetup, repli sur TMPDIR, sans nettoyage.
 // HOME n'est jamais restauré : un minuteur tardif écrirait sinon dans le HOME appelant.
 const inheritedParent = process.env.CODEBUDDY_VITEST_HOME_PARENT;
-const parent = inheritedParent && fs.existsSync(inheritedParent) ? inheritedParent : os.tmpdir();
+const parent = inheritedParent && fs.statSync(inheritedParent, { throwIfNoEntry: false })?.isDirectory() ? inheritedParent : os.tmpdir();
 // Préfixe conservé depuis l'isolation P0 du 22/09 (tests/utils/vitest-guard-blank-2026-09-23.test.ts).
 const root = fs.mkdtempSync(path.join(parent, 'codebuddy-vitest-home-'));
 for (const protectedHome of protectedHomes) {

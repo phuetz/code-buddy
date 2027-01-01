@@ -13,6 +13,13 @@ built = '--dist' in sys.argv[2:]
 qa = root / '_qa/mcp-compact'
 artifacts = qa / 'artifacts'
 workspace = qa / 'workspace'
+if phase == 'compare':
+    reference = (artifacts / 'baseline-wire.json').read_bytes()
+    different = [name for name in ('after', 'false')
+                 if (artifacts / f'{name}-wire.json').read_bytes() != reference]
+    print('Different from baseline: ' + ', '.join(different) if different
+          else 'after and false match baseline byte for byte')
+    raise SystemExit(bool(different))
 for directory in (artifacts, workspace, qa / 'home'):
     directory.mkdir(parents=True, exist_ok=True)
 (workspace / 'lecture.txt').write_text('MCP compact proof\n')

@@ -1,5 +1,7 @@
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { logger } from './logger.js';
 import { windowsJobCommand } from './windows-job.js';
@@ -52,16 +54,37 @@ function guardUnavailable(command: string): boolean {
 }
 
 // Direct Windows launches and caller-supplied children outside a managed job.
-function stopExternalWindowsTree(pid: number): boolean {
+type TreeStop = 'stopped' | 'gone' | 'attempted' | 'unavailable';
+
+function processGone(pid: number): boolean {
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+}
+
+function stopExternalWindowsTree(pid: number): TreeStop {
   const root = process.env.SystemRoot;
   const programs = process.env.ProgramW6432 || process.env.ProgramFiles;
   const options = { windowsHide: true, timeout: 600, stdio: 'ignore' as const };
-  if (root && spawnSync(path.join(root, 'System32', 'taskkill.exe'),
-    ['/PID', String(pid), '/T', '/F'], options).status === 0) return true;
-  return !!programs && spawnSync(path.join(programs, 'PowerShell', '7', 'pwsh.exe'), [
+  const commands: [string, string[]][] = [];
+  if (root) commands.push([path.join(root, 'System32', 'taskkill.exe'), ['/PID', String(pid), '/T', '/F']]);
+  if (programs) commands.push([path.join(programs, 'PowerShell', '7', 'pwsh.exe'), [
     '-NoLogo', '-NoProfile', '-NonInteractive', '-Command',
     `$ErrorActionPreference='Stop'; [Diagnostics.Process]::GetProcessById(${pid}).Kill($true)`,
-  ], options).status === 0;
+  ]]);
+  for (const [command, args] of commands) {
+    if (processGone(pid)) return 'gone';
+    try {
+      const result = spawnSync(command, args, options);
+      // A started tool may already have stopped the tree, even on timeout or
+      // nonzero exit. Never send another stop to a potentially recycled PID.
+      if (!result.pid && result.status == null && isLaunchRefusal(result.error)) continue;
+      if (result.status === 0) return 'stopped';
+      return processGone(pid) ? 'gone' : 'attempted';
+    } catch (error) {
+      if (!isLaunchRefusal(error)) return 'attempted';
+    }
+  }
+  return processGone(pid) ? 'gone' : 'unavailable';
 }
 
 /** Every caller waits for the same termination, even when a pipe closes
@@ -113,7 +136,10 @@ export function stopTimedOutChild(
         signalled = true;
       } catch { /* try the direct handle */ }
     }
-    if (child.pid && windows && !owned.has(child)) signalled = stopExternalWindowsTree(child.pid);
+    if (child.pid && windows && !owned.has(child)) {
+      const stop = stopExternalWindowsTree(child.pid);
+      signalled = stop === 'stopped' || stop === 'gone';
+    }
     if (!signalled && !child.kill(signal ?? 'SIGTERM')) logger.warn('Could not confirm process termination');
     if (graceMs && signal !== force && !windows && wait) {
       escalation = setTimeout(() => {
@@ -141,24 +167,41 @@ interface WindowsCommandOptions {
 // spawnSync kills the parent before taskkill can find its descendants.
 // Let a worker drain pipes while the synchronous caller enforces the limits.
 function runDirectSync(command: string, args: string[], options: WindowsCommandOptions) {
+  // Node worker_threads needs real files, including its --import preload.
+  // Keep the URLs relative to this module, outside Vite's Web Worker transform.
+  const base = new URL(import.meta.url);
+  base.pathname = base.pathname.replace(/\/app\.asar\/dist-electron\/main\/[^/]+$/, '/app.asar.unpacked/dist-electron/main/');
+  const ext = base.pathname.endsWith('.ts') ? 'ts' : 'js';
+  const preload = new URL(`./windows-tree-exit.${ext}`, base);
+  const entry = new URL(`./windows-tree-worker.${ext}`, base);
+  // An incomplete installation must fail before waiting for a missing notifier.
+  accessSync(fileURLToPath(preload), constants.R_OK);
   const { port1, port2 } = new MessageChannel();
   const state = new Int32Array(new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT));
-  const module = import.meta.url.endsWith('.ts') ? './windows-tree-worker.ts' : './windows-tree-worker.js';
-  const worker = new Worker(new URL(module, import.meta.url), {
-    workerData: { port: port2, state, command, args, options }, transferList: [port2], execArgv: [],
+  // -1 until the exit notifier is installed. Parent-side events cannot run
+  // during Atomics.wait, including an error loading the preload itself.
+  Atomics.store(state, 0, -1);
+  const worker = new Worker(entry, {
+    workerData: { port: port2, state, command, args, options }, transferList: [port2], execArgv: ['--import', preload.href],
   });
-  worker.on('error', () => { /* missing reply is handled below */ });
+  worker.on('error', () => { /* reported through shared state or the startup deadline */ });
   let terminate = true;
   try {
-    // The worker starts the command timeout after spawn. Also bound worker startup.
-    Atomics.wait(state, 0, 0, options.timeout + 2000);
+    const started = performance.now();
+    Atomics.wait(state, 0, -1, 2000);
+    if (Atomics.compareExchange(state, 0, -1, 3) === -1) {
+      throw Object.assign(new Error('Windows command worker preload failed'), { code: 'EIO' });
+    }
+    // Preserve the original overall deadline, including worker startup.
+    Atomics.wait(state, 0, 0, Math.max(0, options.timeout + 2000 - (performance.now() - started)));
     const status = Atomics.load(state, 0);
     let pid = Atomics.load(state, 1);
+    let stopped = false;
     if (status !== 1) {
       // Cancel before spawn, or wait for an in-flight spawn to publish its PID.
       // Never terminate the worker between CreateProcess and publication.
       pid = Atomics.compareExchange(state, 1, 0, -2);
-      if (pid === -1) {
+      if (pid === -1 && status !== 3) {
         Atomics.wait(state, 1, -1, 500);
         pid = Atomics.compareExchange(state, 1, -1, -2);
         if (pid === -1) {
@@ -168,10 +211,21 @@ function runDirectSync(command: string, args: string[], options: WindowsCommandO
           pid = 0;
         }
       }
-      if (pid > 0 && !stopExternalWindowsTree(pid)) {
-        try { process.kill(pid); } catch { /* already exited */ }
+      if (pid > 0) {
+        const stop = stopExternalWindowsTree(pid);
+        stopped = stop === 'stopped';
+        let confirmed = stopped || stop === 'gone';
+        // Only the live worker can still stop this child without reusing its PID.
+        if (stop === 'attempted' && status !== 3) port1.postMessage('kill');
+        if (stop === 'unavailable') {
+          try { stopped = process.kill(pid, 'SIGKILL'); }
+          catch (error) { confirmed = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+        }
+        if (status !== 3 && !confirmed) Atomics.wait(state, 0, status, 500);
+      } else if ((status === 0 && terminate) || (status === 2 && pid === 0)) {
+        // Allow cancellation before spawn, or the final pipe data between exit and close.
+        Atomics.wait(state, 0, status, 500);
       }
-      Atomics.wait(state, 0, status, 500);
     }
     // A stop snapshot precedes the final reply if the pipes also closed.
     const first = receiveMessageOnPort(port1);
@@ -179,11 +233,18 @@ function runDirectSync(command: string, args: string[], options: WindowsCommandO
       pid: number; status: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string;
       error?: { code?: string; message: string };
     } | undefined;
-    const code = reply?.error?.code ?? (reply?.error ? 'EIO' : !reply ? 'ETIMEDOUT' : undefined);
-    const error = code ? Object.assign(new Error(reply?.error?.message ?? code), { code }) : undefined;
+    const missingReply = status === 0 ? 'ETIMEDOUT' : 'EIO';
+    // The close reply can arrive before the worker publishes completion,
+    // or while the parent is trying to stop an already exited child.
+    // A successful tree stop can truncate a descendant's output even if
+    // the direct child exited with zero. A missing PID alone proves no stop.
+    const cleanExit = !stopped && reply?.status === 0 && reply.signal === null;
+    const code = reply?.error ? reply.error.code ?? 'EIO' : !reply || (status === 0 && !cleanExit) ? missingReply : undefined;
+    const message = reply?.error?.message ?? (status === 3 ? 'Windows command worker exited without a reply' : code);
+    const error = code ? Object.assign(new Error(message), { code }) : undefined;
     const stdout: string = reply?.stdout ?? '';
     const stderr: string = reply?.stderr ?? '';
-    return { pid: reply?.pid ?? pid, status: error ? null : reply?.status ?? null, signal: reply?.signal ?? null,
+    return { pid: reply?.pid ?? Math.max(0, pid), status: error ? null : reply?.status ?? null, signal: reply?.signal ?? null,
       output: [null, stdout, stderr], stdout, stderr, error };
   } finally {
     port1.close();

@@ -1,3 +1,6 @@
+import { isLoopbackHostOrAddress } from './loopback.js';
+export { isLoopbackHostOrAddress };
+
 export type EnvLike = Record<string, string | undefined>;
 
 export function isTruthyEnv(value: string | undefined): boolean {
@@ -28,12 +31,6 @@ const CLOUD_SUBPROCESS_PROVIDERS = new Set([
   'grok-oauth',
   'omniroute',
 ]);
-
-/** Loopback only. A private network address still leaves the computer. */
-export function isLoopbackHostOrAddress(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return host === 'localhost' || host === '::1' || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host);
-}
 
 /** The relay can listen on any loopback alias and serve multiple paths. */
 export function isRelayPort(port: number, env: EnvLike = process.env): boolean {

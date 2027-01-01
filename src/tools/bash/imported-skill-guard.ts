@@ -26,7 +26,8 @@ import path from 'path';
 import { createRequire } from 'module';
 import * as yaml from 'yaml';
 import { ConfirmationService } from '../../utils/confirmation-service.js';
-import { realPathOf } from '../../security/protected-project-paths.js';
+import { restrictionPath } from '../../security/path-comparison.js';
+import { realPathOf, relativeInsideRoot } from '../../security/protected-project-paths.js';
 import { classifySecretPath } from '../../security/secret-files.js';
 import {
   importedSkillRoots,
@@ -80,23 +81,17 @@ export { importedSkillRoots };
 
 function skillDirOf(candidate: string, roots: string[]): string | null {
   for (const root of roots) {
-    const rel = path.relative(root, candidate);
-    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) continue;
-    const first = rel.split(path.sep)[0]!;
-    if (first.startsWith(IMPORTED_PREFIX)) return path.join(root, first);
+    const rel = restrictionPath(candidate).relativeTo(root);
+    if (!rel) continue;
+    const first = rel.split('/')[0]!;
+    if (restrictionPath(first).key.startsWith(IMPORTED_PREFIX)) return path.join(root, first);
   }
   return null;
 }
 
 /** Same, through links too, then through the full name of a Windows short path (RUNNER~1). */
 function skillHolding(file: string, roots: string[]): string | null {
-  const found = skillDirOf(file, roots) ?? skillDirOf(realOrSame(file), roots);
-  if (found) return found;
-  try {
-    return skillDirOf(realPathOf(file), roots);
-  } catch {
-    return null;
-  }
+  return skillDirOf(file, roots) ?? skillDirOf(realOrSame(file), roots);
 }
 
 interface SkillScriptManifest {
@@ -552,7 +547,7 @@ function resolveCandidate(raw: string, bases: string[]): string[] {
 
 function realOrSame(p: string): string {
   try {
-    return fs.realpathSync(p);
+    return realPathOf(p);
   } catch {
     return p;
   }
@@ -587,7 +582,7 @@ function skillsWithPendingScripts(roots: string[], list: readonly ExecAllowlistE
       continue;
     }
     for (const e of entries) {
-      if (!e.name.startsWith(IMPORTED_PREFIX)) continue;
+      if (!restrictionPath(e.name).key.startsWith(IMPORTED_PREFIX)) continue;
       if (e.isSymbolicLink()) { out.push(path.join(root, e.name)); continue; }
       if (!e.isDirectory()) continue;
       const dir = path.join(root, e.name);
@@ -717,9 +712,19 @@ export function findImportedScriptHits(
     if (!fs.existsSync(dir)) return;
     for (const f of findExecutablePayloads(dir, dir).slice(0, 200)) files.add(path.join(dir, ...f.relPath.split('/')));
   };
+  // Only the on-disk manifest key is a local path. The source path, source
+  // label and digest in an approval remain exact, even on a folding volume.
+  const scriptNames = (abs: string, dir: string) => {
+    const lexical = restrictionPath(abs).relativeTo(dir);
+    const real = relativeInsideRoot(realOrSame(dir), realOrSame(abs));
+    const scripts = manifestOf(dir).scripts;
+    const names = [lexical, real].filter((name): name is string => name !== null);
+    const keys = [...scripts.keys()].filter(key => names.some(name => restrictionPath(key).key === restrictionPath(name).key));
+    return { names, keys, real };
+  };
   const isScriptFile = (abs: string, sd: string): boolean => {
-    const rel = path.relative(sd, abs).split(path.sep).join('/');
-    return manifestOf(sd).scripts.has(rel) || classifyFile(abs, rel) !== null;
+    const { names, keys } = scriptNames(abs, sd);
+    return keys.length > 0 || names.some(name => classifyFile(abs, name) !== null);
   };
 
   const nested: Array<{ text: string; mode: GuardMode }> = [];
@@ -831,11 +836,13 @@ export function findImportedScriptHits(
       sha = sha256File(file);
     } catch { /* illisible : jamais autorisé */ }
     const manifest = manifestOf(skillDir);
-    const relInSkill = path.relative(skillDir, file).split(path.sep).join('/');
-    const sourcePath = manifest.scripts.get(relInSkill);
+    const { keys, real } = scriptNames(file, skillDir);
+    const key = keys.length === 1 ? keys[0] : undefined;
+    const sourcePath = key && real && key === real ? manifest.scripts.get(key) : undefined;
     const allowed = sha !== '' && sourcePath !== undefined && manifest.source !== ''
       && list.some(e => e.source === manifest.source && e.path === sourcePath && e.sha256 === sha);
-    hits.push({ file, skillDir, sha256: sha, allowed, warnings: manifest.warnings.get(relInSkill) ?? [], named: named.has(file) });
+    const warnings = keys.flatMap(name => manifest.warnings.get(name) ?? []);
+    hits.push({ file, skillDir, sha256: sha, allowed, warnings, named: named.has(file) });
   }
   for (const skillDir of inline) {
     hits.push({ file: skillDir, skillDir, sha256: '', allowed: false, warnings: [], inline: true });
@@ -863,9 +870,7 @@ export function findImportedScriptHits(
         const t = realOrSame(target);
         const overlap = pendingSkills.find((sd) => {
           const rs = realOrSame(sd);
-          const down = path.relative(t, rs);
-          const up = path.relative(rs, t);
-          return (!down.startsWith('..') && !path.isAbsolute(down)) || (!up.startsWith('..') && !path.isAbsolute(up));
+          return restrictionPath(rs).inside(t) || restrictionPath(t).inside(rs);
         });
         if (overlap) {
           hits.push({ file: overlap, skillDir: overlap, sha256: '', allowed: false, warnings: [], covering: `${name} over ${target}` });

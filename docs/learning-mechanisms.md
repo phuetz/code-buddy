@@ -46,7 +46,7 @@ Consider a connection test using the wrong profile. Project memory can retain wh
 
 An explicit MCTS search repeats selection, expansion, evaluation and backpropagation: choose a promising or under-explored hypothesis, generate candidate next steps, evaluate them, then update the ancestors' visits and rewards. For the same connection failure, the search might compare wrong-profile, unreachable-server and expired-credential hypotheses. Reliable execution feedback matters more than a plausible explanation alone.
 
-A separate Internal validation record (not included in the public tree) used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
+A separate test used Windows for RPC review and Linux for a one-line correction. An independent five-case oracle passed on both hosts. Messages and files were manually relayed by the pilot; this was not Council or autonomous peer delegation.
 
 ## Research attribution
 

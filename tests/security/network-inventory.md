@@ -630,7 +630,7 @@ launch src/ui/sound-notifications.ts exec exec exec exec
 launch src/ui/status-line.ts execSync
 launch src/undo/checkpoint-manager.ts spawn
 launch src/utils/audio-player.ts execFile execFileAsync
-launch src/utils/child-timeout.ts Worker spawn spawn spawnSync spawnSync spawnSync spawnSync
+launch src/utils/child-timeout.ts Worker spawn spawn spawnSync spawnSync spawnSync
 launch src/utils/clipboard.ts execSync execSync execSync execSync execSync execSync execSync
 launch src/utils/command-exists.ts runtime.spawn
 launch src/utils/confirmation-service.ts spawn

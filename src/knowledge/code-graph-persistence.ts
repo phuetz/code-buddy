@@ -11,7 +11,7 @@ import { getKnowledgeGraph, KnowledgeGraph, type Triple } from './knowledge-grap
 import { logger } from '../utils/logger.js';
 import { readJsonAtomicSync, writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { workspaceFileRefusal } from '../security/workspace-file-policy.js';
-import { isSamePath } from '../security/path-comparison.js';
+import { exactPath } from '../security/path-comparison.js';
 
 const CODE_GRAPH_FILENAME = '.codebuddy/code-graph.json';
 
@@ -128,7 +128,7 @@ export function getProjectCodeGraph(cwd: string): { graph: KnowledgeGraph; prove
   const shared = getKnowledgeGraph();
   const owner = graphOrigins.get(shared);
   const sharedPath = owner?.path ?? codeGraphPath(process.cwd());
-  const graph = isSamePath(sharedPath, filePath) ? shared : new KnowledgeGraph();
+  const graph = exactPath(sharedPath).same(filePath) ? shared : new KnowledgeGraph();
   const tripleCount = graph.getStats().tripleCount;
   if (tripleCount > 0) {
     return { graph, provenance: {

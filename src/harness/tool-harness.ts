@@ -5,6 +5,7 @@ import type { CodeBuddyTool } from '../codebuddy/tool-definitions/types.js';
 import { BM25Index } from '../tools/tool-search.js';
 import { CodeExecTool, attachCodeExecRuntime, clearCodeExecSession } from '../tools/code-exec-tool.js';
 import { TOOL_METADATA } from '../tools/metadata.js';
+import { logger } from '../utils/logger.js';
 import { BoundedOutput } from '../utils/bounded-output.js';
 
 export interface ToolHarnessOptions {
@@ -14,6 +15,7 @@ export interface ToolHarnessOptions {
   dispatch: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<ToolResult>;
   /** Only tools proven safe for concurrent reads; other calls form FIFO barriers. */
   parallelTools?: readonly string[];
+  onToolDenied?: () => void;
 }
 
 interface Execution {
@@ -56,14 +58,24 @@ export class ToolHarness {
 
   async call(name: string, args: Record<string, unknown> = {}, signal = new AbortController().signal): Promise<ToolResult> {
     if (this.disposed || signal.aborted) return { success: false, error: 'Harness call cancelled' };
-    if (!args || typeof args !== 'object' || Array.isArray(args)) return { success: false, error: 'Tool arguments must be an object' };
+    const deny = (error: string) => {
+      try { this.options.onToolDenied?.(); }
+      catch { logger.warn(name === 'tool_search' ? 'tool_search denial observer failed' : 'Tool denial observer failed'); }
+      return { success: false, error };
+    };
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return deny('Tool arguments must be an object');
     if (name === 'tool_search') {
-      if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 2000) return { success: false, error: 'query must be a nonempty string of at most 2000 characters' };
-      if (args.max_results !== undefined && (typeof args.max_results !== 'number' || !Number.isInteger(args.max_results) || args.max_results < 1 || args.max_results > 50)) return { success: false, error: 'max_results must be an integer between 1 and 50' };
+      if (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 2000) {
+        return deny('query must be a nonempty string of at most 2000 characters');
+      }
+      if (args.max_results !== undefined && (typeof args.max_results !== 'number' ||
+          !Number.isInteger(args.max_results) || args.max_results < 1 || args.max_results > 50)) {
+        return deny('max_results must be an integer between 1 and 50');
+      }
       const tools = this.search(args.query, typeof args.max_results === 'number' ? args.max_results : 10);
       return { success: true, output: JSON.stringify(tools), data: { tools, names: tools.map(tool => tool.name) } };
     }
-    if (!this.tools.has(name)) return { success: false, error: `Tool is not available: ${name}` };
+    if (!this.tools.has(name)) return deny(`Tool is not available: ${name}`);
     try { return await this.options.dispatch(name, args, signal); }
     catch (error) { return { success: false, error: error instanceof Error ? error.message : String(error) }; }
   }
@@ -86,6 +98,7 @@ export class ToolHarness {
       toolCatalog: [...this.tools.values()].map(tool => ({ name: tool.function.name, description: tool.function.description, parameters: tool.function.parameters })),
       toolMetadata: [...this.tools.values()].map(tool => ({ name: tool.function.name, description: tool.function.description ?? '' })),
       parallelTools: this.options.parallelTools,
+      onToolDenied: this.options.onToolDenied,
       executor: (name, args, signal) => this.call(name, args, signal),
       abortSignal: execution.controller.signal,
       onOutput: delta => { execution.output.append(delta); execution.notify?.(); },

@@ -94,13 +94,18 @@ function createMockProcess(exitCode = 0, stdoutData = '', stderrData = '') {
 }
 
 // The launcher chooses its supervisor and passes seccomp fd 9 using process.platform,
-// independently of the mocked os.platform() used by capability detection.
-function simulatePosixSupervisor() {
+// independently of os.platform(). Simulate x64 even on ARM so the macOS
+// negative control cannot pass just because the syscall table is unavailable.
+function simulateSupervisor(platform: 'linux' | 'darwin') {
+  mockPlatform.mockReturnValue(platform);
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
-  if (descriptor.value === 'win32') {
-    Object.defineProperty(process, 'platform', { ...descriptor, value: 'linux' });
-  }
-  return () => { Object.defineProperty(process, 'platform', descriptor); };
+  const arch = Object.getOwnPropertyDescriptor(process, 'arch')!;
+  Object.defineProperty(process, 'platform', { ...descriptor, value: platform });
+  Object.defineProperty(process, 'arch', { ...arch, value: 'x64' });
+  return () => {
+    Object.defineProperty(process, 'arch', arch);
+    Object.defineProperty(process, 'platform', descriptor);
+  };
 }
 
 describe('Landlock + Seccomp Sandbox', () => {
@@ -130,6 +135,13 @@ describe('Landlock + Seccomp Sandbox', () => {
   // ==========================================================================
 
   describe('checkLandlockSupport()', () => {
+    beforeEach(() => simulateSupervisor('linux'));
+
+    it('never offers the x86 seccomp table on ARM even with the proc indicator', () => {
+      mockExistsSync.mockReturnValue(true);
+      expect(checkLandlockSupport('arm64')).toBe(false);
+    });
+
     it('should return true when /proc/sys/kernel/unprivileged_landlock_restrict exists', () => {
       mockExistsSync.mockImplementation((p: string) => {
         if (p === '/proc/sys/kernel/unprivileged_landlock_restrict') return true;
@@ -217,8 +229,7 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should recommend landlock when landlock and bubblewrap are both available on Linux', async ctx => {
-      ctx.onTestFinished(simulatePosixSupervisor());
-      mockPlatform.mockReturnValue('linux');
+      ctx.onTestFinished(simulateSupervisor('linux'));
       mockExistsSync.mockImplementation((p: string) => {
         if (p === '/proc/sys/kernel/unprivileged_landlock_restrict') return true;
         return false;
@@ -239,8 +250,7 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should recommend bubblewrap when landlock is not available', async ctx => {
-      ctx.onTestFinished(simulatePosixSupervisor());
-      mockPlatform.mockReturnValue('linux');
+      ctx.onTestFinished(simulateSupervisor('linux'));
       mockExistsSync.mockReturnValue(false);
       mockRelease.mockReturnValue('4.19.0-generic');
 
@@ -259,8 +269,7 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should not detect landlock on macOS', async ctx => {
-      ctx.onTestFinished(simulatePosixSupervisor());
-      mockPlatform.mockReturnValue('darwin');
+      ctx.onTestFinished(simulateSupervisor('darwin'));
 
       mockSpawn.mockImplementation((cmd: string, args: string[]) => {
         [cmd, ...args] = targetArgv(cmd, args);
@@ -365,9 +374,8 @@ describe('Landlock + Seccomp Sandbox', () => {
   // ==========================================================================
 
   describe('OSSandbox with landlock backend', () => {
-    beforeEach(simulatePosixSupervisor);
+    beforeEach(() => simulateSupervisor('linux'));
     it('should select landlock backend when explicitly configured and available', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockImplementation((p: string) => {
         if (p === '/proc/sys/kernel/unprivileged_landlock_restrict') return true;
         return true;
@@ -389,7 +397,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should fall back to none when landlock requested but bwrap unavailable', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockImplementation((p: string) => {
         if (p === '/proc/sys/kernel/unprivileged_landlock_restrict') return true;
         return false;
@@ -410,7 +417,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should execute command via landlock backend', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
@@ -441,7 +447,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should include --seccomp flag in bwrap arguments', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
@@ -472,7 +477,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should clean up seccomp filter file after execution', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
@@ -509,9 +513,8 @@ describe('Landlock + Seccomp Sandbox', () => {
   // ==========================================================================
 
   describe('Fallback behavior', () => {
-    beforeEach(simulatePosixSupervisor);
+    beforeEach(() => simulateSupervisor('linux'));
     it('should fall back to bubblewrap when seccomp filter generation fails', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation((p: string) => {
         if (typeof p === 'string' && p.includes('grok-seccomp')) {
@@ -541,7 +544,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should handle seccomp file read failure in execWithSeccomp', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
@@ -566,7 +568,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should not include --unshare-net when allowNetwork is true', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});
@@ -595,7 +596,6 @@ describe('Landlock + Seccomp Sandbox', () => {
     });
 
     it('should include --unshare-net when allowNetwork is false', async () => {
-      mockPlatform.mockReturnValue('linux');
       mockExistsSync.mockReturnValue(true);
       mockWriteFileSync.mockImplementation(function() {});
       mockUnlinkSync.mockImplementation(function() {});

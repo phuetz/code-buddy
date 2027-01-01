@@ -15,7 +15,9 @@ if (process.platform === 'darwin') {
       // versions. Have the kernel reject symlinks in parents during open
       // itself, and never retry with weaker flags if the open fails.
       const noFollowAny = fs.constants.O_NOFOLLOW_ANY ?? 0x20000000;
-      const fd = fs.openSync(helper, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | noFollowAny | fs.constants.O_NONBLOCK);
+      // O_NOFOLLOW_ANY covers the leaf too. Darwin rejects the combination
+      // with O_NOFOLLOW before opening even a regular file (EINVAL).
+      const fd = fs.openSync(helper, fs.constants.O_RDONLY | noFollowAny | fs.constants.O_NONBLOCK);
       try {
         const stat = fs.fstatSync(fd, { bigint: true });
         // Keep checking identity even on kernels that ignore unknown flags.

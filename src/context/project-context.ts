@@ -275,16 +275,20 @@ function collectDir(
 
     // Project files honor codebuddyMdExcludes; global files are never excluded.
     if (!isGlobal && shouldExcludeInstructionFile(chosen.filePath, root)) continue;
-    // A project file can be a symlink shipped by the repository (audit 2026-10-21, n° 17).
-    if (!isGlobal && !projectInstructionFileAllowed(chosen.filePath, root)) continue;
-
     let realpath: string;
     try {
       realpath = fs.realpathSync(chosen.filePath);
     } catch {
       realpath = chosen.filePath;
     }
-    if (registry.has(realpath)) continue;
+    // Dedup can only skip a read. Resolve afresh above, and always check
+    // the original project path immediately before reading new content.
+    if (registry.has(realpath)) {
+      // A new alias can still warrant a refusal warning, even for an injected target.
+      if (!isGlobal && realpath !== chosen.filePath) projectInstructionFileAllowed(chosen.filePath, root);
+      continue;
+    }
+    if (!isGlobal && !projectInstructionFileAllowed(chosen.filePath, root)) continue;
 
     let body: string;
     try {

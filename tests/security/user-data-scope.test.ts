@@ -69,7 +69,7 @@ describe('coding user-data scope', () => {
     const scope = createUserDataScope(root, query);
     await withUserDataScope(scope, async () => {
       const config = await createSandboxConfigForMode('workspace-write', root);
-      expect(config.readOnlyPaths).toContain(fs.realpathSync(linkedFile));
+      expect(config.readOnlyPaths).toContain(fs.realpathSync.native(linkedFile));
 
       const directory = path.join(root, '.venv');
       fs.mkdirSync(directory);

@@ -26,9 +26,9 @@ import {
   formatSecretRefusal,
   type SecretFileAccess,
 } from '../security/secret-files.js';
-import { isPathInside, isSamePath } from '../security/path-comparison.js';
+import { exactPath, restrictionPath } from '../security/path-comparison.js';
 import { currentWorkspaceScope, runInWorkspaceScope, type WorkspaceScope } from './session-scope.js';
-import { canonicalViaExistingAncestor, realPathOf, rootForms } from '../security/protected-project-paths.js';
+import { canonicalViaExistingAncestor, pathSpelling, realPathOf, rootForms } from '../security/protected-project-paths.js';
 import { writeGuardRefusal } from '../security/write-guard.js';
 
 // ============================================================================
@@ -281,7 +281,7 @@ export class WorkspaceIsolation extends EventEmitter {
       workspaceRoot,
       cwd,
       allowedRoots: forms,
-      replacesHost: !forms.some((form) => this.hostRoots().some((root) => isSamePath(form, root))),
+      replacesHost: !forms.some((form) => this.hostRoots().some((root) => exactPath(form).same(root))),
     };
   }
 
@@ -307,14 +307,14 @@ export class WorkspaceIsolation extends EventEmitter {
     const directory = path.resolve(cwd);
     const outer = currentWorkspaceScope();
     const contains = (parents: readonly string[]): boolean =>
-      rootForms(directory).every((form) => parents.some((parent) => isPathInside(form, parent)));
+      rootForms(directory).every((form) => parents.some((parent) => exactPath(form).inside(parent)));
     const base = root !== undefined ? path.resolve(root)
       : outer && contains(outer.allowedRoots) ? outer.workspaceRoot
         : directory;
     const scope = this.scopeFor(contains(rootForms(base)) ? base : directory, directory);
     // The plain CLI, in the directory it was started from: nothing to add.
-    if (!outer && !scope.replacesHost && isSamePath(directory, this.config.workspaceRoot)
-      && isSamePath(directory, process.cwd())) return (run) => run();
+    if (!outer && !scope.replacesHost && exactPath(directory).same(this.config.workspaceRoot)
+      && exactPath(directory).same(process.cwd())) return (run) => run();
     return (run) => runInWorkspaceScope(scope, run);
   }
 
@@ -322,7 +322,7 @@ export class WorkspaceIsolation extends EventEmitter {
    * Check if a path is in the blocked list
    */
   private isBlockedPath(resolvedPath: string): boolean {
-    return Array.from(this.blockedPaths).some((blocked) => isPathInside(resolvedPath, blocked));
+    return Array.from(this.blockedPaths).some((blocked) => restrictionPath(resolvedPath).inside(blocked));
   }
 
   /**
@@ -335,7 +335,7 @@ export class WorkspaceIsolation extends EventEmitter {
 
     const list = access === 'write' ? this.writableWhitelist : this.systemWhitelist;
 
-    return Array.from(list).some((allowed) => isPathInside(resolvedPath, allowed));
+    return Array.from(list).some((allowed) => exactPath(resolvedPath).inside(allowed));
   }
 
   // Without a session a caller may open the raw relative path from the
@@ -349,7 +349,7 @@ export class WorkspaceIsolation extends EventEmitter {
   // checking both spellings for protected names and the real target for escapes.
   private isProcessAlias(resolved: string): boolean {
     const cwd = process.cwd();
-    if (!isPathInside(resolved, cwd)) return false;
+    if (!exactPath(resolved).inside(cwd)) return false;
     try {
       return realPathOf(cwd) === (this.canonicalWorkspaceRoot ?? this.config.workspaceRoot);
     } catch {
@@ -377,7 +377,11 @@ export class WorkspaceIsolation extends EventEmitter {
   private isWithinWorkspace(resolvedPath: string): boolean {
     const scope = currentWorkspaceScope();
     const roots = [...(scope?.replacesHost ? [] : this.hostRoots()), ...(scope?.allowedRoots ?? [])];
-    return roots.some((root) => isPathInside(resolvedPath, root));
+    if (roots.some(root => exactPath(resolvedPath).inside(root))) return true;
+    // A second spelling of the same entry must still pass the independent
+    // real-target check. A lexical symlink is never a spelling alias.
+    const name = pathSpelling(resolvedPath);
+    return roots.some(root => exactPath(name).inside(root));
   }
 
   /**

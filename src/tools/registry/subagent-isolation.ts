@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import type { SubagentConfig, SubagentResult, SubagentToolExecutor } from '../../agent/subagents.js';
 import type { CodeBuddyClient, CodeBuddyTool } from '../../codebuddy/client.js';
 import { removeWorktreeSafely } from '../../git/safe-worktree-removal.js';
-import { isPathInside, isSamePath } from '../../security/path-comparison.js';
+import { exactPath, restrictionPath } from '../../security/path-comparison.js';
 import { canonicalViaExistingAncestor } from '../../security/protected-project-paths.js';
 import { getErrorMessage, type ToolResult } from '../../types/index.js';
 import { getCodeBuddyPath } from '../../utils/codebuddy-home.js';
@@ -74,11 +74,11 @@ async function locateWorktree(cwd: string, signal: AbortSignal): Promise<Isolate
   const workspace = await realpath(cwd);
   const profile = canonicalViaExistingAncestor(getCodeBuddyPath());
   const worktrees = profile && path.join(profile, 'worktrees');
-  if (!worktrees || isPathInside(worktrees, repoRoot) ||
-      !isSamePath(canonicalViaExistingAncestor(worktrees) ?? '', worktrees)) {
+  if (!worktrees || restrictionPath(worktrees).inside(repoRoot) ||
+      !exactPath(canonicalViaExistingAncestor(worktrees) ?? '').same(worktrees)) {
     throw new Error('Code Buddy worktree storage must be outside the parent checkout without symlink redirection');
   }
-  if (!isPathInside(workspace, repoRoot)) throw new Error('The active directory is outside the Git checkout');
+  if (!exactPath(workspace).inside(repoRoot)) throw new Error('The active directory is outside the Git checkout');
   const root = path.join(worktrees, `subagent-${randomUUID()}`);
   return { repoRoot, root, cwd: path.join(root, path.relative(repoRoot, workspace)) };
 }
@@ -136,7 +136,7 @@ export async function runRequestedSubagentIsolation(
         const worktree = await locateWorktree(context.cwd, signal);
         worktrees.set(index, worktree);
         await runGit(worktree.repoRoot, ['worktree', 'add', '--detach', '--', worktree.root, 'HEAD'], signal);
-        if (!isPathInside(await realpath(worktree.cwd), worktree.root) || !(await stat(worktree.cwd)).isDirectory()) {
+        if (!exactPath(await realpath(worktree.cwd)).inside(worktree.root) || !(await stat(worktree.cwd)).isDirectory()) {
           throw new Error('The active directory is unavailable inside the new worktree');
         }
       }

@@ -129,10 +129,10 @@ describe('AgentExecutor tool loop guard (P1)', () => {
   });
 
   it.each(['followup', 'collect'] as const)('keeps a refused tool paired with its answer before %s messages', async mode => {
-    const refusal = 'USER_DATA_PROTECTED: fixture read-only';
+    const refusal = 'USER_DATA_PROTECTED: TypeError: fixture read-only';
     const hook = vi.spyOn(toolHooks, 'runPreToolUseHook').mockResolvedValueOnce({
       allowed: false,
-      feedback: refusal,
+      feedback: '\u202e' + refusal + '\x1b[31',
     });
     onTestFinished(() => hook.mockRestore());
     const deps = createDeps();
@@ -161,7 +161,8 @@ describe('AgentExecutor tool loop guard (P1)', () => {
     expect(chunks).toContainEqual(expect.objectContaining({
       type: 'tool_result',
       toolCall: expect.objectContaining({ id: 'call_edit_file_1' }),
-      toolResult: expect.objectContaining({ success: false, error: refusal }),
+      toolResult: expect.objectContaining({ success: false, error: refusal,
+        actionDecision: expect.objectContaining({ outcome: 'deny', source: 'pre-tool-hook', reason: refusal }) }),
     }));
     const text = chunks.filter(chunk => chunk.type === 'content').map(chunk => chunk.content).join('');
     expect(text).toMatch(/final answer[\s\S]*A requested tool action was blocked[\s\S]*\[tokens:/);

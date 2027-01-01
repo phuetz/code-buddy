@@ -2,7 +2,7 @@
 
 Three ways in, fastest first. All of them land you at the same next step:
 **`buddy onboard`** (guided setup) and **`buddy login`** (sign in with a ChatGPT
-Plus/Pro subscription — OAuth, `$0` marginal cost, no API key).
+Plus/Pro subscription — OAuth, no API key).
 
 | Path                                                                     | Best for                                | One line                                                                               |
 | :----------------------------------------------------------------------- | :-------------------------------------- | :------------------------------------------------------------------------------------- |
@@ -61,7 +61,7 @@ Then:
 
 ```sh
 buddy onboard     # guided setup — pick a model, keys optional
-buddy login       # ChatGPT Plus/Pro OAuth, $0 marginal cost   (or: buddy login xai)
+buddy login       # ChatGPT Plus/Pro OAuth   (or: buddy login xai)
 buddy             # start chatting
 ```
 
@@ -84,7 +84,8 @@ git clone https://github.com/phuetz/code-buddy.git
 cd code-buddy
 
 cp .env.example .env
-# Edit .env: set JWT_SECRET (openssl rand -hex 32) and at least one provider key.
+# Edit .env: set JWT_SECRET (openssl rand -hex 32), CODEBUDDY_OWNER_USER_ID=operator
+# and at least one provider key.
 
 docker compose up -d          # build + start, restart:unless-stopped
 docker compose logs -f        # follow logs
@@ -100,6 +101,9 @@ curl http://localhost:3000/api/health
   It survives `docker compose down`.
 - `JWT_SECRET` is **required** (the server refuses to start in production
   without it — compose errors out early with a clear message).
+- Set `CODEBUDDY_OWNER_USER_ID` too: this service listens on the network, and
+  without an owner every valid JWT counts as the host owner
+  ([details](remote-access-tailscale.md#on-the-server)).
 - Secrets come from `.env` / the environment — **never baked into the image**.
 
 ### Plain `docker run`
@@ -112,6 +116,7 @@ docker run -d --name codebuddy \
   -p 3000:3000 \
   -e NODE_ENV=production \
   -e JWT_SECRET="$(openssl rand -hex 32)" \
+  -e CODEBUDDY_OWNER_USER_ID=operator \
   -e GROK_API_KEY="$GROK_API_KEY" \
   -e CORS_ORIGINS="https://app.example.com" \
   -v codebuddy-data:/home/codebuddy/.codebuddy \
@@ -131,7 +136,7 @@ docker run --rm -it \
 > and never run `--no-auth` on a public network. Full production checklist:
 > [`deployment.md`](deployment.md).
 
-To use the `$0` ChatGPT login inside the container, run `buddy login` in an
+To use the ChatGPT subscription login inside the container, run `buddy login` in an
 interactive shell (`docker compose exec codebuddy buddy login`) — the OAuth
 tokens persist in the mounted volume.
 
@@ -147,11 +152,11 @@ buddy onboard
 ```
 
 The package name is scoped: install `@phuetz/code-buddy`, not the unscoped
-`code-buddy` name. This source tree is **2.4.0**; npm `@latest` installs
+`code-buddy` name. This source tree is **2.4.1**; npm `@latest` installs
 the latest published release. Confirm the installed package
 version, attested source revision, binary provenance, and any guide discrepancy
 with `buddy --version` and `buddy runtime status`.
-The 2.4.0 tarball is approximately 12 MB, excluding dependencies.
+The 2.4.1 tarball is approximately 12 MB, excluding dependencies.
 The npm `preinstall` check exits with status 1 and reports the required minimum
 when Node.js is older than 22.23.4. At launch, `buddy` stops on Node.js majors below 22.
 
@@ -167,9 +172,10 @@ npm link            # exposes `buddy` globally
 
 > **Requirements:** Node.js **≥ 22.23.4** for both the CLI and the **Cowork** desktop app
 > (`package.json` and `cowork/package.json` declare `engines.node: >=22.23.4`; Node 18 and 20
-> are end-of-life and not supported). For a source checkout, Node 22 (≥ 22.23.4) or 24 (≥ 24.22.1)
-> is recommended. The **Cowork desktop app** also requires a C++ toolchain for native modules (`better-sqlite3`).
-> Run **`buddy doctor`** anytime to check your environment (`--fix` to remediate).
+> are end-of-life and not supported). For source builds we recommend Node 24.24.0 or later in the 24.x series.
+> `buddy doctor` issues a security warning below 22.24.0 on Node 22 and 24.24.0 on Node 24.
+> The **Cowork desktop app** also requires a C++ toolchain for native modules (`better-sqlite3`).
+> Run **`buddy doctor`** anytime to check your environment. For repairs, [read the precautions first](#before-automatic-repairs).
 
 ### Optional features (installed on demand)
 
@@ -223,7 +229,6 @@ that `rg --version` works on `PATH`. Then, from the source checkout, run:
 
 ```bash
 npm ci --ignore-scripts --no-audit --no-fund
-npm --workspace=@phuetz/companion-core run build
 npm run build
 npm link                 # expose `buddy`, or use `node dist/index.js`
 ```
@@ -231,8 +236,9 @@ npm link                 # expose `buddy`, or use `node dist/index.js`
 Code Buddy can select the system `rg` when the bundled binary is unavailable.
 `--ignore-scripts` also skips **all** dependency install scripts, including
 native add-ons; functions requiring those binaries may remain unavailable.
-It also skips `companion-core`'s workspace `prepare`; the explicit workspace
-build above produces the types required by the root build and typecheck.
+It also skips the workspace `prepare` script. The root `npm run build` compiles
+`companion-core` first. If you typecheck before building, generate its types
+with `npm --workspace=@phuetz/companion-core run build` before `npm run typecheck`.
 The text-only CLI defers semantic indexing until a search requests it; image
 features and local embeddings can still fail without their native modules.
 Use a normal installation after GitHub access is restored if you need them.
@@ -284,15 +290,24 @@ configure a local model — **no API key, no environment variable**:
 ```sh
 buddy onboard        # guided: auto-detects your machine, offers the free path
                      # when available, and writes the config for you
-buddy login          # ChatGPT Plus/Pro OAuth → $0 marginal cost, no API key
+buddy login          # ChatGPT Plus/Pro OAuth, no API key
 buddy                # start chatting
 ```
 
 Have [Ollama](https://ollama.ai) installed? `buddy onboard` detects the running
 server, offers to pull a small coding model if you have none, and saves the
 choice — you never touch `OLLAMA_HOST`. Not sure you're ready?
-**`buddy doctor`** answers in one line (and `buddy doctor --fix` configures a
-running Ollama automatically).
+Run `buddy doctor` to inspect readiness.
+
+### Before automatic repairs
+
+Stop affected processes first. In 2.4.1, `buddy doctor --fix` runs all offered
+repairs **without confirmation**. It can select an installed Ollama model or
+download one when the list is empty. It also deletes `.lock` and `.pid` files
+last modified more than one hour ago in `.codebuddy/`, `.codebuddy/daemon/`
+and `.codebuddy/sessions/` under the current directory. It does not check
+whether the process is still running. If a service uses this directory,
+stop it before repairs and restart it afterwards.
 
 See [Getting Started](getting-started.md) for headless mode, sessions, and
 typical workflows, and [Deployment](deployment.md) for running the server in

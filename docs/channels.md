@@ -348,7 +348,7 @@ la même garde ; la réponse finale du run reste lisible en texte. Les groupes
 restent sur le parcours historique. Un échec d’envoi d’approbation envoie un nouveau
 message au format historique ; un échec de suivi envoie son statut final en texte.
 
-Recette réelle réservée au pilote : arrêter d’abord l’autre poller de ce bot,
+Pour un essai réel, arrêter d’abord l’autre poller de ce bot,
 fournir `TELEGRAM_BOT_TOKEN` et `TELEGRAM_CHAT_ID` dans l’environnement, puis
 lancer `scripts/essai-widgets-telegram.sh`. Ce script envoie deux cartes réelles,
 simule une décision sans exécuter de commande et n’affiche jamais le jeton.

@@ -1,9 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { randomUUID } from 'crypto';
-import { LiveSkillMutator } from '../../../src/agent/self-improvement/skill-mutator.js';
+import { LiveSkillMutator, scanAuthoredSkillContent } from '../../../src/agent/self-improvement/skill-mutator.js';
+import * as atomic from '../../../src/utils/atomic-write.js';
+import { logger } from '../../../src/utils/logger.js';
 import { getSkillRegistry } from '../../../src/skills/registry.js';
 import type { SkillSpec } from '../../../src/agent/self-improvement/skill-types.js';
 
@@ -19,6 +21,84 @@ const SPEC: SkillSpec = {
 };
 
 describe('LiveSkillMutator — loading-gap fix', () => {
+  it('does not rewrite an untouched skill after a failed overwrite', () => {
+    const m = new LiveSkillMutator(tmpRoot());
+    m.create(SPEC);
+    const original = m.readInstalled(SPEC.name);
+    const write = vi.spyOn(atomic, 'writeFileAtomicSync').mockImplementationOnce(() => { throw new Error('locked'); });
+    try {
+      expect(() => m.create({ ...SPEC, content: 'Updated guidance' }, { overwrite: true })).toThrow('locked');
+      expect(write).toHaveBeenCalledOnce();
+      expect(m.readInstalled(SPEC.name)).toBe(original);
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('preserves the registry error if rollback also fails', () => {
+    const m = new LiveSkillMutator(tmpRoot());
+    m.create(SPEC);
+    const write = atomic.writeFileAtomicSync;
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const writeSpy = vi.spyOn(atomic, 'writeFileAtomicSync').mockImplementationOnce(write)
+      .mockImplementationOnce(() => { throw new Error('rollback failed'); });
+    vi.spyOn(getSkillRegistry(), 'registerSkillFileSync').mockImplementationOnce(() => { throw new Error('registry refused'); });
+    try {
+      expect(() => m.create({ ...SPEC, content: 'Updated guidance' }, { overwrite: true })).toThrow('registry refused');
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(warn).toHaveBeenCalledWith('Failed to roll back skill installation', { name: SPEC.name });
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('retries removal of the temporary Windows scan directory', () => {
+    try {
+      vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'win32' }));
+      const remove = vi.spyOn(fs, 'rmSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('locked'), { code: 'EPERM' });
+      });
+      expect(scanAuthoredSkillContent(SPEC.content).safe).toBe(true);
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(fs.existsSync(remove.mock.calls[0]![0])).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each(['remove', 'rollback', 'persistent'])('handles a Windows lock on %s', operation => {
+    const root = tmpRoot();
+    const m = new LiveSkillMutator(root);
+    if (operation !== 'rollback') m.create(SPEC);
+    const target = operation === 'rollback' ? path.join(root, SPEC.name, 'SKILL.md') : path.join(root, SPEC.name);
+    const remove = fs.rmSync;
+    let attempts = 0;
+    try {
+      vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'win32' }));
+      vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+      vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+        if (file === target && (++attempts === 1 || operation === 'persistent')) {
+          throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+        remove(file, options);
+      });
+      if (operation === 'persistent') {
+        expect(() => m.remove(SPEC.name)).toThrow('busy');
+        expect(attempts).toBe(4);
+        expect(m.readInstalled(SPEC.name)).toContain(SPEC.content);
+        return;
+      }
+      if (operation === 'remove') expect(m.remove(SPEC.name)).toBe(true);
+      else {
+        vi.spyOn(getSkillRegistry(), 'registerSkillFileSync').mockImplementationOnce(() => { throw new Error('registry refused'); });
+        expect(() => m.create(SPEC)).toThrow('registry refused');
+      }
+      expect(attempts).toBe(2);
+      expect(m.has(SPEC.name)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('installs 1 level deep WITH frontmatter (so the registry can load it)', () => {
     const root = tmpRoot();
     const m = new LiveSkillMutator(root);
