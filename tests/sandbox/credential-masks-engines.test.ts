@@ -146,7 +146,9 @@ describe('credential masks on the real engines', () => {
   it('gives the real entry point the inventory of its working folder', () => {
     const work = path.dirname(file(root, 'elsewhere', 'id_ed25519'));
     const result = confineSpawn({ file: 'true', args: [], cwd: work, projectRoot: project, env: {} }, {
-      env: { ...process.env, CODEBUDDY_NATIVE_SANDBOX: 'bwrap' },
+      // Discovery checks PATH before the injected launcher is reached.
+      env: { ...process.env, PATH: root, CODEBUDDY_NATIVE_SANDBOX: 'bwrap' },
+      existsSync: name => name === path.join(root, 'bwrap') || fs.existsSync(name),
       platform: process.platform === 'win32' ? 'win32' : 'linux',
       spawnSync: ((_: string, args: string[]) => ({ status: 0, stdout: args.includes('--version') ? 'bubblewrap 0.8.0' : '', stderr: '' })) as never,
     });

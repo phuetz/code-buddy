@@ -38,6 +38,14 @@ describe('archive write boundaries', () => {
       expect(fs.existsSync(member)).toBe(false);
     });
   }
+  it('refuses an absolute destination through a link to the workspace itself', async () => {
+    const alias = path.join(root, 'alias');
+    fs.symlinkSync(work, alias, directoryLink);
+    const result = await new ArchiveTool().create(['source.txt'], { outputPath: path.join(alias, 'out.zip') });
+    expect(result.success).toBe(false);
+    expect(result.error).toMatch(/Archive output refused: .*outside (?:the )?workspace/);
+    expect(fs.readdirSync(work)).toEqual(['source.txt']);
+  });
   it('refuses creation outside the workspace', async () => {
     const output = path.join(outside, 'leak.zip');
     expect((await new ArchiveTool().create(['source.txt'], { outputPath: output })).success).toBe(false);

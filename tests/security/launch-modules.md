@@ -442,6 +442,7 @@ api src/utils/git-safety.ts import { execFileSync } from 'node:child_process';
 api src/utils/shell-snapshot.ts import { execSync } from 'child_process';
 api src/utils/terminal-notifications.ts import { spawn } from 'child_process';
 api src/utils/windows-job.ts import { execFileSync } from 'node:child_process';
+api src/utils/windows-tree-exit.ts import { workerData } from 'node:worker_threads';
 api src/utils/windows-tree-worker.ts import { spawn } from 'node:child_process';
 api src/utils/windows-tree-worker.ts import { workerData, type MessagePort } from 'node:worker_threads';
 api src/voice/local-tts.ts import { spawn, type ChildProcess } from 'node:child_process';

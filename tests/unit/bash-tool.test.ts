@@ -1102,7 +1102,7 @@ describe('BashTool', () => {
       });
 
       it('prepares a new sandbox when a masked file disappears during the setup', async () => {
-        const vanished = { sandboxed: true, exitCode: 1, stdout: '', stderr: "bwrap: Can't mkdir parents for /repo/.codebuddy/credentials.json: Read-only file system" };
+        const vanished = { sandboxed: true, setupCompleted: false, exitCode: 1, stdout: '', stderr: "bwrap: Can't mkdir parents for /repo/.codebuddy/credentials.json: Read-only file system" };
         const { createSandboxForMode } = await import('../../src/sandbox/os-sandbox.js');
         exec.mockResolvedValueOnce(vanished).mockResolvedValue({ sandboxed: true, stdout: 'match', stderr: '', exitCode: 0 });
         expect(await bashTool.grep('pattern', '.')).toMatchObject({ success: true, output: 'match' });
@@ -1111,6 +1111,12 @@ describe('BashTool', () => {
         exec.mockReset().mockResolvedValue(vanished);
         expect(await bashTool.grep('pattern', '.')).toMatchObject({ success: false, error: expect.stringContaining('mkdir parents') });
         expect(exec).toHaveBeenCalledTimes(3);
+      });
+
+      it.each([undefined, true])('does not search again when the setup is not proven to have failed (%s)', async setupCompleted => {
+        exec.mockReset().mockResolvedValue({ sandboxed: true, setupCompleted, exitCode: 1, stdout: '', stderr: "bwrap: Can't mkdir parents for /repo/a: Read-only file system" });
+        expect(await bashTool.grep('pattern', '.')).toMatchObject({ success: false, error: expect.stringContaining('mkdir parents') });
+        expect(exec).toHaveBeenCalledTimes(1);
       });
 
       it('should return error for invalid input', async () => {

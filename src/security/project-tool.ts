@@ -7,7 +7,7 @@ import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { assertHostLaunch, importedHostRefusal } from './imported-skill-host.js';
 import { GIT_FILTER_QUERY, gitFilterNames, withGitSafety } from '../utils/git-safety.js';
 import { sanitizeEnvVars } from './env-blocklist.js';
-import { isPathInside, isSamePath } from './path-comparison.js';
+import { exactPath, restrictionPath } from './path-comparison.js';
 import { isProtectedProjectRelative, realPathOf, relativeInsideRoot } from './protected-project-paths.js';
 import { ShellEnvPolicy } from './shell-env-policy.js';
 import { repositoryRoots, trackedSecretShellRefusal } from './tracked-secret-shell.js';
@@ -58,7 +58,16 @@ function wayTo(file: string): string[] {
  */
 function isOutside(file: string, roots: string[]): boolean {
   try {
-    return path.isAbsolute(file) && wayTo(file).every(step => roots.every(root => !isPathInside(step, root)));
+    return path.isAbsolute(file) && wayTo(file).every(step => roots.every(root => !restrictionPath(step).inside(root)));
+  } catch {
+    return false;
+  }
+}
+
+/** An active environment needs positive evidence. A case sibling or a read error is insufficient. */
+function isProjectFolder(folder: string, roots: string[]): boolean {
+  try {
+    return path.isAbsolute(folder) && wayTo(folder).some(step => roots.some(root => exactPath(step).inside(root)));
   } catch {
     return false;
   }
@@ -97,7 +106,7 @@ function findProgram(name: string, root: string): string {
   const found = executableCandidates(name, root, { PATHEXT: executableSearch(process.env).extensions, PATH: folders.join(path.delimiter) })
     .find(candidate => path.isAbsolute(candidate) && isExecutableFile(candidate) &&
       // The programs of the active environment are links, or files of the project.
-      (isOutside(candidate, roots) || (folders.includes(path.dirname(candidate)) && !isOutside(path.dirname(candidate), roots))) &&
+      (isOutside(candidate, roots) || (folders.includes(path.dirname(candidate)) && isProjectFolder(path.dirname(candidate), roots))) &&
       // cmd.exe reads the arguments of a .cmd or .bat file again.
       (process.platform !== 'win32' || /\.(?:exe|com)$/i.test(candidate)));
   if (!found) throw new Error('Install ' + name + ' to use it' + (process.platform === 'win32' ? ' (a .cmd or .bat file is not started)' : ''));
@@ -286,7 +295,7 @@ export async function filesToFix(directory: string, target: string, patterns: st
   return [...new Set(names)].filter(file => {
     if (!matches(file, patterns)) return false;
     try {
-      return isSamePath(projectFile(root, file), file);
+      return exactPath(projectFile(root, file)).same(file);
     } catch {
       return false; // Missing, a folder, protected, or a link which leaves the project.
     }

@@ -31,6 +31,57 @@ describe("SkillManager", () => {
     await fs.remove(tempDir);
   });
 
+  it.each(['first', 'removed', 'changed', 'failed', 'stalled'])(
+    'waits for the winning initialization (%s)', async outcome => {
+      const manager = new SkillManager(tempDir);
+      const skill = { name: 'demo', description: 'demo', triggers: [], systemPrompt: 'original' };
+      const read = jest.spyOn(manager as unknown as {
+        loadCustomSkills(): Promise<Map<string, Skill>>;
+      }, 'loadCustomSkills');
+      if (outcome === 'removed' || outcome === 'changed') {
+        read.mockResolvedValueOnce(new Map([[skill.name, skill]]));
+        await manager.initialize();
+        manager.activateSkill(skill.name);
+        expect(manager.getActiveSkill()).toBe(skill);
+      }
+      const old = Promise.withResolvers<Map<string, Skill>>();
+      const latest = Promise.withResolvers<Map<string, Skill>>();
+      read.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+      const resumed = jest.fn();
+      const first = manager.initialize().then(() => {
+        resumed(manager.getSkill(skill.name), manager.getActiveSkill());
+      });
+      const results = Promise.allSettled([first, manager.initialize()]);
+      if (outcome !== 'stalled') old.resolve(new Map());
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect.soft(resumed).not.toHaveBeenCalled();
+      const failure = new Error('latest read failed');
+      const current = outcome === 'removed' ? null : { ...skill, systemPrompt: 'current' };
+      if (outcome === 'failed') latest.reject(failure);
+      else latest.resolve(current ? new Map([[skill.name, current]]) : new Map());
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (outcome === 'stalled') {
+        expect.soft(resumed).toHaveBeenCalledOnce();
+        old.resolve(new Map());
+      }
+      if (outcome === 'failed') {
+        expect(await results).toEqual(Array(2).fill({ status: 'rejected', reason: failure }));
+      } else {
+        expect(await results).toEqual(Array(2).fill({ status: 'fulfilled', value: undefined }));
+        expect(resumed).toHaveBeenCalledWith(current, null);
+      }
+    },
+  );
+
+  it('rejects a winning initialization on a real directory error and allows retry', async () => {
+    const dir = path.join(tempDir, '.codebuddy', 'skills');
+    await fs.outputFile(dir, 'not a directory');
+    const results = await Promise.allSettled([skillManager.initialize(), skillManager.initialize()]);
+    expect(results).toMatchObject([{ status: 'rejected' }, { status: 'rejected' }]);
+    await fs.rename(dir, dir + '-moved');
+    await expect(skillManager.initialize()).resolves.toBeUndefined();
+  });
+
   describe("Predefined Skills", () => {
     it("should load predefined skills", () => {
       const skills = skillManager.getAvailableSkills();

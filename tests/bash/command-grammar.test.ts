@@ -4,6 +4,20 @@ import { parsePowerShellCommand } from '../../src/security/powershell-parser.js'
 import { validateCommand } from '../../src/tools/bash/command-validator.js';
 import { answered, onWindows } from '../helpers/slow-powershell.js';
 
+function grammarAnswer<T>(ask: () => T): T {
+  const result = answered(ask);
+  const failure = JSON.stringify(result)?.match(/PowerShell parser (?:timed out|unavailable|exited|wrote to stderr)/);
+  if (failure) throw new Error(failure[0]);
+  return result;
+}
+
+it.each([
+  { warnings: ['PowerShell parser timed out'] },
+  { valid: false, reason: 'PowerShell parser refused command: PowerShell parser timed out' },
+])('requires a grammar diagnostic after retries (%#)', result => {
+  expect(() => grammarAnswer(() => result)).toThrow(/PowerShell parser timed out/);
+});
+
 const decision = 'buddy lessons candidate approve item --by agent';
 const system = 'useradd fixture';
 const cases = [
@@ -56,14 +70,18 @@ it('checks every native statement and requires constant program text', ctx => {
     'env bash -c "echo $HOME; useradd fixture"', 'bash -c "echo $HOME; useradd fixture"',
     'bash -c $program', 'cmd /c $(Write-Output text)', 'script -c "$HOME"',
   ]) {
-    expect(answered(() => parsePowerShellCommand(input, { executable: 'pwsh' })).warnings, input)
+    // On a busy Mac even the direct AST probe can spend four seconds starting pwsh.
+    // The validator below still exercises the product's normal deadline.
+    const timeoutMs = process.platform === 'darwin' ? 12_000 : undefined;
+    expect(grammarAnswer(() => parsePowerShellCommand(input, { executable: 'pwsh', timeoutMs })).warnings, input)
       .toContainEqual(expect.stringMatching(/incomplete AST/));
     const reason = input.includes('useradd') ? /useradd/i : input.includes('lessons') ? /human review/i : /parser refused/;
-    expect(answered(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, reason: expect.stringMatching(reason) });
+    expect(grammarAnswer(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, reason: expect.stringMatching(reason) });
   }
-  expect(answered(() => validateCommand(`pwsh -c "Write-Output ok; [System.Diagnostics.Process]::Start('useradd', 'fixture')"`,
+  expect(grammarAnswer(() => validateCommand(`pwsh -c "Write-Output ok; [System.Diagnostics.Process]::Start('useradd', 'fixture')"`,
     'bash'))).toMatchObject({ valid: false, reason: expect.stringMatching(/useradd/i) });
-}, onWindows(240_000, 90000));
+// Each statement starts pwsh twice, with retries only for parser timeouts.
+}, process.platform === 'darwin' ? 240_000 : onWindows(240_000, 90000));
 
 it('requires literal Windows words and ordinary separators', () => {
   for (const input of ['"C:\\Program Files\\demo.exe" "two words"', 'cmd/c "echo ok"', ',sample ok', 'sample x,y', 'sample a=b',
@@ -74,7 +92,8 @@ it('requires literal Windows words and ordinary separators', () => {
   for (const input of ['git status && node --version', 'node "two words"', 'echo ok | findstr ok']) {
     expect(validateCommand(input, 'cmd.exe'), input).toEqual({ valid: true });
   }
-});
+// cmd grammar is static, but validation also resolves each path on the host.
+}, process.platform === 'darwin' ? 60_000 : undefined);
 
 it('applies the same decision to Windows program names', () => {
   for (const ext of ['com', 'EXE', 'cmd', 'BAT', 'Ps1']) {
@@ -92,12 +111,12 @@ it('requires constant native arguments and explicit local review for launchers',
     'Write-Output -InputObject:$value', 'saps sample', 'icm sample', 'Invoke-Item sample',
     'Start-Process sample', 'Invoke-Expression sample', 'iex sample', 'Invoke-Command sample',
     'Write-Output ok 3> note', 'Write-Output ok > $file', 'cmd /c echo ok']) {
-    expect.soft(answered(() => parseShellCommand(input, { shell: 'pwsh' })).warnings.length, input).toBeGreaterThan(0);
-    expect.soft(answered(() => validateCommand(input, 'pwsh')).valid, input).toBe(false);
+    expect.soft(grammarAnswer(() => parseShellCommand(input, { shell: 'pwsh' })).warnings.length, input).toBeGreaterThan(0);
+    expect.soft(grammarAnswer(() => validateCommand(input, 'pwsh')).valid, input).toBe(false);
   }
   for (const input of ['Write-Output $value; format.com', 'Write-Output $value; ' + decision,
     'Write-Output ok; ' + decision.replace('buddy', 'buddy.ps1')]) {
-    const verdict = answered(() => validateCommand(input, 'pwsh'));
+    const verdict = grammarAnswer(() => validateCommand(input, 'pwsh'));
     expect.soft(verdict.valid, input).toBe(false);
     expect.soft(verdict.unknown, input).toBeUndefined();
   }
@@ -151,11 +170,11 @@ it('checks native Windows program membership and complete words', ctx => {
   if (parseShellCommand('Get-Date', { shell: 'pwsh' }).warnings[0]?.includes('ENOENT')) return ctx.skip('pwsh absent');
   for (const input of ['sal note Get-Date; note', 'New-Alias note Get-Date', 'Import-Alias notes.csv',
     'node \'one"two\'', 'node "one""two"', 'node "two words\\"', 'C:git status', 'node "x&y"', 'node tail\\']) {
-    expect.soft(answered(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, unknown: true });
+    expect.soft(grammarAnswer(() => validateCommand(input, 'pwsh')), input).toMatchObject({ valid: false, unknown: true });
   }
-  expect.soft(answered(() => validateCommand('pwsh -c "Get-Date"', 'bash'))).toMatchObject({ valid: false, unknown: true });
-  expect.soft(answered(() => validateCommand('pwsh -c Get-Date', 'bash'))).toMatchObject({ unknown: true });
-  expect.soft(answered(() => validateCommand('C:' + decision, 'pwsh')).reason).toMatch(/human review/);
+  expect.soft(grammarAnswer(() => validateCommand('pwsh -c "Get-Date"', 'bash'))).toMatchObject({ valid: false, unknown: true });
+  expect.soft(grammarAnswer(() => validateCommand('pwsh -c Get-Date', 'bash'))).toMatchObject({ unknown: true });
+  expect.soft(grammarAnswer(() => validateCommand('C:' + decision, 'pwsh')).reason).toMatch(/human review/);
 }, onWindows(240_000, 90000));
 
 it('checks continued text at each validation entry', async () => {

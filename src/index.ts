@@ -2042,11 +2042,14 @@ program
     // Initialize observability (Sentry/OpenTelemetry)
     let traceHeadlessRun: typeof import('./observability/tracing.js').traceHeadlessRun | undefined;
     try {
-      const observability = await import("./observability/index.js");
-      observability.initObservability({
-        headless: Boolean(options.prompt || options.print || options.headless || !process.stdin.isTTY),
-      });
-      traceHeadlessRun = observability.traceHeadlessRun;
+      const { isTelemetryEnabled } = await import('./utils/telemetry-config.js');
+      if (isTelemetryEnabled()) {
+        const observability = await import("./observability/index.js");
+        observability.initObservability({
+          headless: Boolean(options.prompt || options.print || options.headless || !process.stdin.isTTY),
+        });
+        traceHeadlessRun = observability.traceHeadlessRun;
+      }
     } catch (err) {
       logger.debug('Observability init skipped', { error: String(err) });
     }

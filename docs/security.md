@@ -233,6 +233,11 @@ When running `buddy server` (or accessing the REST API / Fleet endpoints), authe
 
 ### Minting JWT Tokens
 
+Without `CODEBUDDY_OWNER_USER_ID`, every valid JWT counts as the host owner.
+Both default tokens let the owner run the server agent and tools and consume
+model quota for 30 days. [Separate users and limit token lifetimes](remote-access-tailscale.md#on-the-server)
+before granting access.
+
 `buddy token` mints a signed JWT for the REST API
 and the mobile PWA. The signing secret is **never printed or logged**. If it
 is missing, the command exits 2 with a clear refusal. `buddy token` adds the `approvals` scope to the default user role so the PWA can answer confirmations. `buddy fleet token` uses the same options but adds `fleet:listen` and `peer:invoke` instead, and does not grant `approvals`.
@@ -242,35 +247,36 @@ systemd/env file) → the process environment → `~/.codebuddy/server.env` if
 that file exists.
 
 ```bash
-# Default: user=mobile, role=user, 30 days, role scopes
-JWT_SECRET="<your-secret>" buddy token --url http://127.0.0.1:3000
+# For yourself: --user must match CODEBUDDY_OWNER_USER_ID. Defaults: user=mobile,
+# role=user, 30 days, role scopes
+JWT_SECRET="<your-secret>" buddy token --user operator --url http://127.0.0.1:3000
 
 # Service env file (no need to export JWT_SECRET in the current shell)
-buddy token --env /etc/codebuddy/mobile.env --user demo --days 7
+buddy token --env /etc/codebuddy/mobile.env --user operator --days 7
 
 # Scripts: JSON on stdout (jq -r .token). Human output is the JWT, expiry, and
 # the PWA open URL: <base>/__codebuddy__/mobile/#token=<jwt>
-buddy token --json --url http://127.0.0.1:3000
+buddy token --user operator --json --url http://127.0.0.1:3000
 
 # QR in the terminal (requires `qrencode`; otherwise prints an install hint)
-buddy token --qr --url http://127.0.0.1:3000
+buddy token --user operator --qr --url http://127.0.0.1:3000
 
 # Send the open URL as a private Telegram message (expiry warning included)
-buddy token --telegram --url http://127.0.0.1:3000
+buddy token --user operator --telegram --url http://127.0.0.1:3000
 
-# Fleet peer (override scopes):
-buddy fleet token --user peer-node --scopes peer:invoke,fleet:listen,chat --ttl 30d
+# Fleet peer (only the two Fleet scopes):
+buddy fleet token --user peer-node --scopes fleet:listen,peer:invoke --ttl 24h
 ```
 
 The PWA stores `#token=…` in `sessionStorage` like the login form, then
 `history.replaceState`s the hash away and authenticates. Opening that URL on
-the phone is the installer's path (audit B-8): no copy-paste of the JWT.
+the phone is the installer's path: no copy-paste of the JWT.
 
 `--telegram` needs `CODEBUDDY_SENSORY_ALERT_TOKEN` and
 `CODEBUDDY_SENSORY_ALERT_CHAT` (environment or the same `--env` file).
 
 ```bash
-TOKEN=$(JWT_SECRET="<your-secret>" buddy token --user test-client --json | jq -r .token)
+TOKEN=$(JWT_SECRET="<your-secret>" buddy token --user operator --json | jq -r .token)
 curl http://127.0.0.1:3000/v1/chat/completions \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \

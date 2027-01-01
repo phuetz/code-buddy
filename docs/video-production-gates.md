@@ -90,9 +90,8 @@ au master est toujours bloquant.
 
 ## Preuve témoin du 30 juillet 2026
 
-Le témoin a été généré entièrement sous
-`/tmp/code-buddy-video-witness-nEmux7/`; aucune vidéo de `~/Videos` n’a été
-écrite.
+Le témoin a été généré dans un dossier temporaire isolé. Le dossier vidéo
+de l’utilisateur est resté intact.
 
 | Mesure sur le MP4 final | Ancien témoin | Nouveau `short-assemble.py` |
 |---|---:|---:|

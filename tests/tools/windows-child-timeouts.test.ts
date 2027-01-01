@@ -1,6 +1,6 @@
 import { runWindowsCommandSync, stopTimedOutChild } from '../../src/utils/child-timeout.js';
 import { once } from 'node:events';
-import { ChildProcess } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -39,7 +39,7 @@ it.skipIf(process.platform !== 'win32').each(['cron', 'precheck', 'intent', 'cod
           id: 'fixture', status: 'active', title: 'fixture', createdAt: new Date().toISOString(), body: '', files: [],
           criteria: [{ desc: 'fixture', cmd: 'node parent.cjs', expectExit: 0 }],
         }, { cwd: dir, timeoutMs });
-        expect(result.results[0].timedOut).toBe(true);
+        expect(result.results[0]?.timedOut).toBe(true);
       } else if (kind.startsWith('code')) {
         const result = await executeCode(kind === 'codeShell'
           ? { code: 'node $args[0]', language: 'shell', args: [fixture], timeoutMs }
@@ -59,7 +59,7 @@ it.skipIf(process.platform !== 'win32').each(['cron', 'precheck', 'intent', 'cod
         fs.writeFileSync(brvPath, '@node parent.cjs');
         const provider = new ByteRoverMemoryProvider({ brvPath, cwd: dir });
         const schedule = globalThis.setTimeout;
-        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn, ms, ...args) =>
+        const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) =>
           schedule(fn, ms === 30_000 ? timeoutMs : ms, ...args)) as typeof setTimeout);
         try { expect(await provider['query']('fixture')).toBe(''); }
         finally { timer.mockRestore(); }
@@ -339,6 +339,330 @@ async function directCommand() {
   }
 }
 
+// Node skips --import for eval workers. Use an ESM entry point just like
+// the real worker, including when simulating an abrupt exit.
+function workerModule(code: string): URL {
+  const source = 'import { workerData } from "node:worker_threads";' + code;
+  return new URL('data:text/javascript,' + encodeURIComponent(source));
+}
+
+it('reports an unreadable worker preload without waiting for the command deadline', async () => {
+  const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+  vi.doMock('node:worker_threads', () => ({
+    ...threads,
+    Worker: class extends threads.Worker {
+      constructor(url: URL, options: import('node:worker_threads').WorkerOptions) {
+        super(url, { ...options, execArgv: ['--import', new URL('./missing-preload.js', url).href] });
+      }
+    },
+  }));
+  try {
+    const run = await directCommand();
+    const start = performance.now();
+    const result = run(process.execPath, ['-e', 'void 0'], { timeout: 4000 });
+    expect.soft(result).toMatchObject({ status: null, error: { code: 'EIO' } });
+    expect(performance.now() - start).toBeLessThan(4000);
+  } finally { vi.doUnmock('node:worker_threads'); vi.resetModules(); }
+}, 12000);
+
+it.each(['nonzero', 'timeout'])('stops a live Windows child by handle after taskkill %s', async mode => {
+  const child = new ChildProcess();
+  Object.defineProperty(child, 'pid', { value: 12345 });
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const spawnSync = vi.fn().mockReturnValue(mode === 'nonzero' ? { pid: 123, status: 1 }
+    : { pid: 123, status: null, error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }) });
+  vi.resetModules();
+  vi.doMock('node:child_process', async original => ({
+    ...await original<typeof import('node:child_process')>(), spawnSync,
+  }));
+  try {
+    const timed = await import('../../src/utils/child-timeout.js');
+    vi.stubEnv('SystemRoot', 'C:/Windows');
+    vi.stubEnv('ProgramW6432', 'C:/Programs');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true);
+    const kill = vi.spyOn(child, 'kill').mockReturnValue(true);
+    const pending = timed.stopTimedOutChild(child);
+    child.emit('close');
+    await pending;
+    expect(spawnSync).toHaveBeenCalledOnce();
+    expect(spawnSync.mock.calls[0]![0]).toMatch(/taskkill\.exe$/);
+    expect(probe.mock.calls).toEqual([[child.pid, 0], [child.pid, 0]]);
+    expect(kill.mock.calls).toEqual([['SIGTERM']]);
+    const confirmed = new ChildProcess();
+    Object.defineProperty(confirmed, 'pid', { value: 12346 });
+    const direct = vi.spyOn(confirmed, 'kill').mockReturnValue(true);
+    spawnSync.mockReturnValueOnce({ pid: 124, status: 0 });
+    const stopped = timed.stopTimedOutChild(confirmed);
+    confirmed.emit('close');
+    await stopped;
+    expect(direct).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.doUnmock('node:child_process');
+    vi.resetModules();
+  }
+});
+
+it('keeps the final pipe data when the child exits between stop and close', async () => {
+  const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+  vi.doMock('node:worker_threads', () => ({
+    ...threads,
+    Worker: class extends threads.Worker {
+      constructor(_url: URL, options: import('node:worker_threads').WorkerOptions) {
+        super(workerModule([
+          'const {state,port} = workerData',
+          'const error = {code:"ETIMEDOUT",message:"timeout"}',
+          'port.postMessage({error, stdout:"start"})',
+          'Atomics.store(state,0,2); Atomics.notify(state,0)',
+          // Wait until the parent has observed that the PID slot is empty.
+          'for (let i=0; i<200 && Atomics.load(state,1) === 0; i++) Atomics.wait(state,1,0,5)',
+          'port.postMessage({error, stdout:"start-end", stderr:"tail"})',
+          'Atomics.store(state,0,1); Atomics.notify(state,0)',
+        ].join(';')), options);
+      }
+    },
+  }));
+  try {
+    const run = await directCommand();
+    expect(run('fixture.exe', [], { timeout: 2000 })).toMatchObject({
+      stdout: 'start-end', stderr: 'tail', error: { code: 'ETIMEDOUT' },
+    });
+  } finally { vi.doUnmock('node:worker_threads'); vi.resetModules(); }
+});
+
+it.each(['already gone', 'gone before pwsh', 'nonzero', 'timeout', 'pwsh nonzero', 'confirmed', 'worker exited'])(
+  'stops the Windows termination cascade on %s', async mode => {
+    const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+    const pid = 123456;
+    const spawnSync = vi.fn((file: string) => {
+      if ((mode === 'pwsh nonzero' || mode === 'gone before pwsh') && file.endsWith('taskkill.exe')) {
+        return { error: Object.assign(new Error('missing'), { code: 'ENOENT' }), status: null };
+      }
+      if (mode === 'timeout') return { pid: 123, error: Object.assign(new Error('late'), { code: 'ETIMEDOUT' }), status: null };
+      return { pid: 123, status: mode === 'confirmed' ? 0 : 128 };
+    });
+    vi.stubEnv('SystemRoot', 'C:/Windows');
+    vi.stubEnv('ProgramW6432', 'C:/Programs');
+    vi.doMock('node:child_process', async original => ({
+      ...await original<typeof import('node:child_process')>(), spawnSync,
+    }));
+    vi.doMock('node:worker_threads', () => ({
+      ...threads,
+      Worker: class extends threads.Worker {
+        constructor(_url: URL, options: import('node:worker_threads').WorkerOptions) {
+          const stopping = mode === 'confirmed' || mode === 'worker exited';
+          super(workerModule([
+            'const {state,port} = workerData',
+            'Atomics.store(state, 1, ' + pid + ')',
+            stopping ? 'port.postMessage({error:{code:"ETIMEDOUT",message:"timeout"}}); Atomics.store(state,0,2); Atomics.notify(state,0)' : '',
+            mode === 'confirmed' ? 'setTimeout(()=>{}, 2000)' : 'process.exit(1)',
+          ].join(';')), options);
+        }
+      },
+    }));
+    try {
+      const run = await directCommand();
+      const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+        if (mode === 'already gone' || (mode === 'gone before pwsh' && spawnSync.mock.calls.length)) {
+          throw Object.assign(new Error('gone'), { code: 'ESRCH' });
+        }
+        return true;
+      });
+      const wait = vi.spyOn(Atomics, 'wait');
+      const result = run('fixture.exe', [], { timeout: 2000 });
+      expect(result.error).toMatchObject({ code: ['confirmed', 'worker exited'].includes(mode) ? 'ETIMEDOUT' : 'EIO' });
+      expect(spawnSync).toHaveBeenCalledTimes(mode === 'already gone' ? 0 : mode === 'pwsh nonzero' ? 2 : 1);
+      expect(kill).not.toHaveBeenCalledWith(pid, 'SIGKILL');
+      if (mode === 'confirmed' || mode === 'worker exited') {
+        expect(wait.mock.calls.some((args, index) => args[3] === 500 && wait.mock.results[index]?.value === 'timed-out')).toBe(false);
+      }
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      vi.doUnmock('node:child_process');
+      vi.doUnmock('node:worker_threads');
+      vi.resetModules();
+    }
+  });
+
+it.each(['missing module', 'crash with child', 'exit without reply'])(
+  'wakes the synchronous caller on worker %s', async mode => {
+    const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+    // Keep the handle in this test so even a failed assertion can reap the child.
+    const child = mode === 'crash with child'
+      ? spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'ignore', windowsHide: true })
+      : undefined;
+    const exited = child && once(child, 'exit');
+    vi.doMock('node:worker_threads', () => ({
+      ...threads,
+      Worker: class extends threads.Worker {
+        constructor(url: URL, options: import('node:worker_threads').WorkerOptions) {
+          if (mode === 'missing module') super(new URL('./fixture-missing.js', url), options);
+          else super(workerModule(child
+            ? "Atomics.store(workerData.state, 1, " + child.pid + "); throw Error('crash')"
+            : 'process.exit(0)'), options);
+        }
+      },
+    }));
+    try {
+      const run = await directCommand();
+      const start = performance.now();
+      const result = run(process.execPath, [], { timeout: 4000 });
+      expect.soft(result).toMatchObject({ status: null, error: { code: 'EIO' } });
+      expect(performance.now() - start).toBeLessThan(4000);
+      if (child) {
+        expect(result.pid).toBe(child.pid);
+        await vi.waitFor(() => expect(child.exitCode ?? child.signalCode).not.toBeNull(), { timeout: 1500 });
+      }
+    } finally {
+      vi.doUnmock('node:worker_threads');
+      vi.resetModules();
+      if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
+    }
+  }, 12000);
+
+it('keeps a direct command timeout distinct from a worker failure', async () => {
+  const run = await directCommand();
+  const result = run(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { timeout: 150 });
+  expect(result).toMatchObject({ status: null, error: { code: 'ETIMEDOUT' } });
+  expect(result.pid).toBeGreaterThan(0);
+});
+
+it.each(['taskkill', 'pid'])('rejects a zero close after a successful deadline stop (%s)', async mode => {
+  const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+  const stopped = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  const stop = vi.fn(() => {
+    Atomics.store(stopped, 0, 1);
+    Atomics.notify(stopped, 0);
+    Atomics.wait(stopped, 0, 1, 2000);
+    return true as const;
+  });
+  vi.doMock('node:worker_threads', () => ({
+    ...threads,
+    Worker: class extends threads.Worker {
+      constructor(_url: URL, options: import('node:worker_threads').WorkerOptions) {
+        super(workerModule(`
+          const { state, port, stopped } = workerData;
+          Atomics.store(state, 1, 123);
+          Atomics.wait(stopped, 0, 0, 10000);
+          // The direct child returned zero, but stopping the tree cut its pipes.
+          port.postMessage({ pid: 123, status: 0, signal: null, stdout: 'partial' });
+          Atomics.store(state, 0, 1);
+          Atomics.store(stopped, 0, 2);
+          Atomics.notify(stopped, 0);
+        `), { ...options, workerData: { ...options.workerData, stopped } });
+      }
+    },
+  }));
+  vi.stubEnv('SystemRoot', 'C:/Windows');
+  vi.doMock('node:child_process', async original => ({
+    ...await original<typeof import('node:child_process')>(),
+    spawnSync: () => {
+      if (mode === 'pid') return { status: null, error: { code: 'ENOENT' } };
+      stop();
+      return { pid: 456, status: 0 };
+    },
+  }));
+  try {
+    const run = await directCommand();
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => signal === 0 || stop());
+    const result = run('fixture.exe', [], { timeout: 100 });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: null, stdout: 'partial', error: { code: 'ETIMEDOUT' } });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.doUnmock('node:child_process');
+    vi.doUnmock('node:worker_threads');
+    vi.resetModules();
+  }
+}, 12_000);
+
+it.each(['handle stop', 'clean exit', 'clean exit during stop'])('distinguishes a late reply at the parent deadline (%s)', async mode => {
+  const threads = await vi.importActual<typeof import('node:worker_threads')>('node:worker_threads');
+  vi.doMock('node:worker_threads', () => ({
+    ...threads,
+    Worker: class extends threads.Worker {
+      constructor(_url: URL, options: import('node:worker_threads').WorkerOptions) {
+        super(workerModule(mode === 'clean exit' ? `
+          const { state, port } = workerData;
+          Atomics.store(state, 1, 0);
+          port.postMessage({ pid: 123, status: 0, signal: null, stdout: 'ok' });
+          // Pause between posting the close result and publishing completion.
+          Atomics.wait(state, 0, 0, 10000);
+        ` : `
+          const { state, port } = workerData;
+          Atomics.store(state, 1, 123);
+          port.once('message', message => {
+            if (message !== 'kill') return;
+            port.postMessage(${mode === 'handle stop'
+              ? "{ pid: 123, status: null, signal: 'SIGKILL', stdout: 'partial' }"
+              : "{ pid: 123, status: 0, signal: null, stdout: 'ok' }"});
+            Atomics.store(state, 0, 1);
+            Atomics.notify(state, 0);
+          });
+        `), options);
+      }
+    },
+  }));
+  vi.stubEnv('SystemRoot', process.env.SystemRoot || 'C:/Windows');
+  vi.doMock('node:child_process', async original => ({
+    ...await original<typeof import('node:child_process')>(), spawnSync: () => ({ pid: 456, status: 1 }),
+  }));
+  try {
+    const run = await directCommand();
+    vi.spyOn(process, 'kill').mockReturnValue(true);
+    const result = run('fixture.exe', [], { timeout: 100 });
+    if (mode === 'handle stop') {
+      expect(result).toMatchObject({ signal: 'SIGKILL', stdout: 'partial', error: { code: 'ETIMEDOUT' } });
+    } else {
+      expect(result).toMatchObject({ status: 0, signal: null, stdout: 'ok' });
+      expect(result.error).toBeUndefined();
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.doUnmock('node:child_process');
+    vi.doUnmock('node:worker_threads');
+    vi.resetModules();
+  }
+}, 12_000);
+
+it('uses the worker handle after a failed tree stop and only falls back to the PID if both tools are missing', async () => {
+  const missing = { status: null, error: Object.assign(new Error('missing'), { code: 'ENOENT' }) };
+  const spawnSync = vi.fn().mockReturnValueOnce({ pid: 123, status: 1 }).mockReturnValue(missing);
+  vi.stubEnv('SystemRoot', 'C:/Windows');
+  vi.stubEnv('ProgramW6432', 'C:/Programs');
+  vi.doMock('node:child_process', async original => ({
+    ...await original<typeof import('node:child_process')>(), spawnSync,
+  }));
+  try {
+    const run = await directCommand();
+    const kill = vi.spyOn(process, 'kill');
+    for (const byHandle of [true, false]) {
+      // The fixture exits on its own even if termination regresses.
+      const result = run(process.execPath, ['-e', 'setTimeout(() => {}, 2500)'], { timeout: 250 });
+      expect(result.error).toMatchObject({ code: 'ETIMEDOUT' });
+      expect(result.pid).toBeGreaterThan(0);
+      expect(spawnSync.mock.calls.map(([bin]) => path.basename(bin))).toEqual(
+        byHandle ? ['taskkill.exe'] : ['taskkill.exe', 'pwsh.exe']);
+      expect(kill.mock.calls.some(([, signal]) => signal === 'SIGKILL')).toBe(!byHandle);
+      expect(() => process.kill(result.pid!, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }));
+      spawnSync.mockClear();
+      kill.mockClear();
+    }
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    vi.doUnmock('node:child_process');
+    vi.resetModules();
+  }
+});
+
 windowsOnly.each(['direct', 'guard'])('keeps a clean exit with unread stdin (%s)', async mode => {
   const run = mode === 'direct' ? await directCommand() : runWindowsCommandSync;
   const input = 'x'.repeat(4 * 1024 * 1024);
@@ -383,10 +707,10 @@ windowsOnly('cancels a delayed Worker before it can launch a command', async () 
     Worker: class extends threads.Worker {
       constructor(url: URL, options: import('node:worker_threads').WorkerOptions) {
         const start = Date.now() + timeout + 2100;
-        super([
+        super(workerModule([
           'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ' + start + ' - Date.now())',
-          'import(' + JSON.stringify(url.href) + ').then(() => Atomics.store(require("node:worker_threads").workerData.loaded, 0, 1))',
-        ].join(';'), { ...options, workerData: { ...options.workerData, loaded }, eval: true });
+          'import(' + JSON.stringify(url.href) + ').then(() => Atomics.store(workerData.loaded, 0, 1))',
+        ].join(';')), { ...options, workerData: { ...options.workerData, loaded } });
       }
     },
   }));

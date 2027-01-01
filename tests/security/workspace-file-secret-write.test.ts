@@ -6,7 +6,7 @@ import { assertWorkspaceReadTree, workspaceFileRefusal } from '../../src/securit
 
 describe('workspace file policy', () => {
   let root = '';
-  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-policy-')); });
+  beforeEach(() => { root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-policy-'))); });
   afterEach(() => { vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }); });
 
   it('lets an operator read a stored credential without letting it be written', () => {

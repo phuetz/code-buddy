@@ -1,5 +1,6 @@
 import { requireBashGrammar } from '../helpers/require-bash-grammar.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'fs';
 import os from 'os';
 import nodePath from 'path';
@@ -398,7 +399,9 @@ test('probe', () => {
       const result = await confined('node --test');
       expect(result.success, result.error).toBe(true);
       expect(result.output).toContain('both denied');
-      expect(result.output).toContain('VU false false');
+      // access(F_OK) may succeed under Seatbelt. The probe still requires
+      // stat, read and execution to fail for both files on every backend.
+      if (process.platform !== 'darwin') expect(result.output).toContain('VU false false');
       expect(ran()).toBe(false);
     };
     // Project tests can run arbitrary code. Their approval reveals no file.
@@ -422,6 +425,17 @@ test('probe', () => {
  * chemin assemblé dans le shell) et le bloquant 1 (`execute_code` hors garde), par les vrais outils.
  */
 describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé (bash réel)', () => {
+  // Seatbelt denies traversal of the skills directory. A mount instead
+  // presents an empty directory. Neither outcome may prompt for a script.
+  function expectMaskedFind(result: Awaited<ReturnType<typeof run>>) {
+    if (process.platform === 'darwin') {
+      expect(result.success).toBe(false);
+      expect(result.error).toMatch(/find: \.\/skills: (?:Operation not permitted|Permission denied)/);
+      expect(result.error).toContain('sandbox:seatbelt');
+    } else expect(result.success, result.error).toBe(true);
+    expect(guardCalls()).toHaveLength(0);
+    expect(ran()).toBe(false);
+  }
   const refuse = () => bridge(() => false);
   const expectGuarded = async (cmd: string, cwd = workspace) => {
     calls = [];
@@ -494,7 +508,8 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     // Heuristiques retirées (reprise 16) : variable, substitution, glob, concaténation ne demandent plus.
     for (const cmd of ['X=1; bash -c "echo $X"', `D=/tmp; ${pythonExecutable} -c "print(1)"`, `find . -name '*.sh' -print`, 'echo hello', `${pythonExecutable} -c "print(1+1)"`]) {
       const r = await run(cmd);
-      expect(r.success, `${cmd}: ${r.error}`).toBe(true);
+      if (cmd.startsWith('find ')) expectMaskedFind(r);
+      else expect(r.success, `${cmd}: ${r.error}`).toBe(true);
     }
     // xargs / find -exec / make dans un dossier qui ne touche pas le skill
     const elsewhere = mk('pf15-else-');
@@ -508,9 +523,7 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
   it('skill sans script : aucune règle ne se déclenche', async () => {
     await installProbe({ 'references/n.md': '# only documents' });
     refuse();
-    const r = await run('find . -name x -exec echo {} +');
-    expect(r.success, r.error).toBe(true);
-    expect(guardCalls()).toHaveLength(0);
+    expectMaskedFind(await run('find . -name x -exec echo {} +'));
   });
 
   it('tous les scripts autorisés : find -exec sur le dossier ne demande plus', async () => {
@@ -522,9 +535,7 @@ describeWithBash('reprise 15 : lecture puis lancement, make nu, chemin assemblé
     fs.writeFileSync(path.join(home, 'skill-exec-allowlist.json'), JSON.stringify({ entries: [entry] }));
     try {
       refuse();
-      const r = await run('find . -name run.sh -exec echo {} +');
-      expect(r.success, r.error).toBe(true);
-      expect(guardCalls()).toHaveLength(0);
+      expectMaskedFind(await run('find . -name run.sh -exec echo {} +'));
     } finally {
       if (prev === undefined) delete process.env.CODEBUDDY_HOME; else process.env.CODEBUDDY_HOME = prev;
     }
@@ -1083,9 +1094,16 @@ describeWithBash('reprise 18 : récursion -c/eval, listes for, classes POSIX, en
     refuse();
     const commands = ['bash -c "echo hello"', 'sh -c "ls /tmp"', 'eval "echo ok"', 'for f in a b c; do echo $f; done',
       'env -u FOO echo hi', 'nice -n 5 echo hi', 'stdbuf -o L echo hi', 'timeout 5 echo hi',
-      process.platform === 'win32' ? 'command echo hi' : 'flock -n /tmp/x.lock echo hi'];
+      process.platform === 'win32' ? 'command echo hi' : 'flock -n x.lock echo hi'];
+    const { findImportedScriptHits } = await import('../../src/tools/bash/imported-skill-guard.js');
+    const cwd = mk('pf18-else-');
+    // Keep testing the guard for GNU/Linux wrappers absent from stock macOS.
+    for (const cmd of commands) expect(findImportedScriptHits(cmd, cwd, []), cmd).toEqual([]);
     for (const cmd of commands) {
-      const r = await run(cmd, mk('pf18-else-'));
+      const wrapper = /^(stdbuf|timeout|flock) /.exec(cmd)?.[1];
+      if (wrapper && process.platform === 'darwin' &&
+        spawnSync(bashExecutable(), ['-c', 'command -v "$1"', 'probe', wrapper]).status === 1) continue;
+      const r = await run(cmd, cwd);
       expect(r.success, `${cmd}: ${r.error}`).toBe(true);
     }
     expect(guardCalls()).toHaveLength(0);
@@ -1154,11 +1172,19 @@ describeWithBash('reprise 19 : here-documents, here-strings, entrée redirigée,
   it('pas de faux positif : documents en here-doc, cat <<EOF, tubes ordinaires', async () => {
     await installProbe({ 'scripts/run.sh': writer() });
     refuse();
-    for (const cmd of ['cat <<EOF\nhello\nEOF', 'bash <<EOF\necho hi\nEOF', 'echo hi | cat', 'printf "%s" a | wc -c',
-      `cat <<EOF\nbash ${path.join(skill, 'scripts', 'run.sh')}\nEOF`]) {
-      const r = await run(cmd, mk('pf19-else-'));
+    const outside = mk('pf19-else-');
+    const absolute = path.join(skill, 'scripts', 'run.sh');
+    const literal = `cat <<EOF\nbash ${absolute}\nEOF`;
+    const { confirmImportedSkillScripts } = await import('../../src/tools/bash/imported-skill-guard.js');
+    expect(await confirmImportedSkillScripts(literal, outside)).toBeNull();
+    // The policy counts "private" in /private/var as sensitive outside
+    // this project. Keep the absolute name and run cat from its project.
+    for (const cmd of ['cat <<EOF\nhello\nEOF', 'bash <<EOF\necho hi\nEOF', 'echo hi | cat', 'printf "%s" a | wc -c', literal]) {
+      const r = await run(cmd, cmd === literal ? workspace : outside);
       expect(r.success, `${cmd}: ${r.error}`).toBe(true);
+      if (cmd === literal) expect(r.output).toContain(`bash ${absolute}`);
     }
+    expect(ran()).toBe(false);
     expect(guardCalls()).toHaveLength(0);
   });
 });

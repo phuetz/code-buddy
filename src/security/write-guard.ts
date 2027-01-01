@@ -5,7 +5,7 @@
  * il n'est pas la barrière : executeToolByName saute PreToolUse.
  */
 import fs from 'node:fs';
-import path from 'node:path';
+import { restrictionPath } from './path-comparison.js';
 import { isProtectedUserDataInode, protectedUserDataPaths, USER_DATA_REFUSAL } from './user-data-scope.js';
 import {
   getImplementationTestLock,
@@ -13,10 +13,8 @@ import {
   matchesImplementationTestLock,
 } from './implementation-test-lock.js';
 import {
-  canonicalViaExistingAncestor,
   isProtectedProjectRelative,
   protectedProjectPathMessage,
-  relativeInsideRoot,
   rootForms,
 } from './protected-project-paths.js';
 
@@ -29,14 +27,6 @@ export interface WriteGuardInput {
   displayPath?: string;
 }
 
-function pathCandidates(resolvedPath: string): string[] {
-  const lexical = path.resolve(resolvedPath);
-  const out = [lexical];
-  const canonical = canonicalViaExistingAncestor(lexical);
-  if (canonical && canonical !== lexical) out.push(canonical);
-  return out;
-}
-
 function pathExists(candidate: string): boolean {
   try {
     return fs.existsSync(candidate);
@@ -47,11 +37,10 @@ function pathExists(candidate: string): boolean {
 
 export function writeGuardRefusal(input: WriteGuardInput): { error: string; reason: WriteGuardReason } | null {
   if (input.access !== 'write') return null;
-  const candidates = pathCandidates(input.resolvedPath);
+  const candidates = rootForms(input.resolvedPath);
   const protectedPaths = protectedUserDataPaths();
-  if (candidates.some(candidate =>
-    protectedPaths.some(data => candidate === data || data.startsWith(`${candidate}${path.sep}`))
-    || isProtectedUserDataInode(candidate))) {
+  if (candidates.some(isProtectedUserDataInode) ||
+      protectedPaths.some(data => candidates.some(candidate => restrictionPath(data).inside(candidate)))) {
     return { reason: 'user_data_protected', error: USER_DATA_REFUSAL };
   }
 
@@ -59,7 +48,7 @@ export function writeGuardRefusal(input: WriteGuardInput): { error: string; reas
   const workspaceRoots = [...new Set(input.workspaceRoots.flatMap(rootForms))];
   for (const candidate of candidates) {
     for (const root of workspaceRoots) {
-      const rel = relativeInsideRoot(root, candidate);
+      const rel = restrictionPath(candidate).relativeTo(root);
       if (rel && isProtectedProjectRelative(rel)) {
         return {
           reason: 'protected_project_path',
@@ -75,7 +64,7 @@ export function writeGuardRefusal(input: WriteGuardInput): { error: string; reas
   for (const candidate of candidates) {
     if (!pathExists(candidate)) continue;
     for (const root of lockRoots) {
-      const rel = relativeInsideRoot(root, candidate);
+      const rel = restrictionPath(candidate).relativeTo(root);
       if (!rel || !matchesImplementationTestLock(rel)) continue;
       return {
         reason: 'implementation_test_lock',

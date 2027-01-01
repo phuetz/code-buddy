@@ -2,8 +2,7 @@
 
 ## Synopsis
 
-Bibliothèque bash pure (sans dépendances externes) qui élimine les 6 pièges identifiés dans l'audit
-Internal validation record (not included in the public tree) :
+Bibliothèque bash pure (sans dépendances externes) qui traite six problèmes courants.
 
 | N° | Piège corrigé | Fonction |
 |----|---------------|----------|

@@ -7014,8 +7014,10 @@ describe('autonomous-code CLI command', () => {
     it.each(modes)('%s still prepares the dispatch of a profile that never applied edits', async mode => {
       const { taskFile } = await prepare();
       const dispatchFile = path.join(tempRoot, 'dispatch.json');
+      // resumeArgs writes recovery.json with fs.writeFile, which redacts
+      // high-entropy strings. Keep the fixture's manifest path deterministic.
       const first = await invoke('--task-file', taskFile, '--autonomy-preset', 'overnight',
-        '--edit-proposal-producer-dispatch-file', dispatchFile);
+        '--run-id', 'dispatch-only', '--edit-proposal-producer-dispatch-file', dispatchFile);
       await seedInitialCheckpoint(first.runId, taskFile);
       await fs.writeFile(dispatchFile, '"stale"');
       const output = await invoke(...await resumeArgs(mode, first.overnightManifestPath));

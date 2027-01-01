@@ -15,7 +15,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { canonicalViaExistingAncestor } from '../security/protected-project-paths.js';
-import { isPathInside, isSamePath } from '../security/path-comparison.js';
+import { exactPath } from '../security/path-comparison.js';
 import { isProjectConfigTrusted } from '../security/project-trust-policy.js';
 import { classifySecretPath } from '../security/secret-files.js';
 
@@ -25,7 +25,7 @@ function realForm(target: string): string {
 }
 
 function isWithin(candidate: string, root: string): boolean {
-  return isSamePath(candidate, root) || isPathInside(candidate, root);
+  return exactPath(candidate).inside(root);
 }
 
 /** The operator's own instruction directories: what they import is theirs. */
@@ -46,7 +46,9 @@ export function instructionFileRefusal(filePath: string, projectRoot: string, al
   const real = realForm(filePath);
   // Automatic prompt loading never inherits the explicit file-tool opt-in.
   // In particular, a repository's .env must not enable credential injection.
-  if (classifySecretPath(filePath).secret || classifySecretPath(real).secret) {
+  // Check both spellings when they differ (including symlinks). Never
+  // reuse a verdict across calls: a link or a credential root can move.
+  if (classifySecretPath(filePath).secret || (real !== filePath && classifySecretPath(real).secret)) {
     return 'credential file';
   }
   if (!allowOutside && !isWithin(real, realForm(projectRoot))) {

@@ -16,7 +16,8 @@ import { TOOL_METADATA } from '../tools/metadata.js';
 import { TOOL_ALIASES } from '../tools/registry/tool-alias-map.js';
 import { SafeBinariesChecker } from './safe-binaries.js';
 import { classifySecretPath } from './secret-files.js';
-import { isPathInside } from './path-comparison.js';
+import { canonicalViaExistingAncestor, pathSpelling } from './protected-project-paths.js';
+import { exactPath } from './path-comparison.js';
 
 // ============================================================================
 // Types
@@ -115,11 +116,14 @@ export function pathBoundaryOf(
   const root = workspaceRoot && workspaceRoot.trim().length > 0
     ? path.resolve(workspaceRoot)
     : process.cwd();
+  const lexicalRoot = pathSpelling(root);
+  const realRoot = canonicalViaExistingAncestor(root);
   for (const raw of paths) {
     if (typeof raw !== 'string' || raw.trim().length === 0) continue;
     if (classifySecretPath(raw, root).secret) return 'secret';
     const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
-    if (!isPathInside(resolved, root)) return 'outside';
+    const real = canonicalViaExistingAncestor(resolved);
+    if (!exactPath(pathSpelling(resolved)).inside(lexicalRoot) || !real || !realRoot || !exactPath(real).inside(realRoot)) return 'outside';
   }
   return null;
 }

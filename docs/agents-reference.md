@@ -149,7 +149,7 @@ Utiliser `buddy --help` pour l’aide courte, `buddy --help-all` pour l’invent
 | Commandes | Usage |
 | --- | --- |
 | `buddy`, `buddy --profile <name>` | Chat interactif et profil nommé |
-| `buddy login`, `buddy whoami`, `buddy onboard`, `buddy doctor [--fix]` | Connexion ChatGPT OAuth sur abonnement sans clé API dédiée, état de l’authentification et du plan, assistant de configuration, diagnostics et migrations |
+| `buddy login`, `buddy whoami`, `buddy onboard`, `buddy doctor [--fix]` | Connexion ChatGPT OAuth sur abonnement sans clé API dédiée, état de l’authentification et du plan, assistant de configuration, diagnostic. Pour les réparations, arrêter les processus concernés au préalable. [Risque de téléchargement d’un modèle Ollama et de suppression de fichiers `.lock` et `.pid` sans confirmation](install.md#before-automatic-repairs). |
 | `buddy server [--port N]`, `buddy pair [--url URL]`, `buddy devices list\|revoke\|rename` | Serveur de flotte, code local unique avec QR ANSI valable dix minutes, gestion des appareils Android (`revoke <id>`, `rename <id> <name>`) |
 | `buddy token [--env file] [--qr] [--telegram]`, `buddy fleet token` | Même mécanisme d’émission de JWT. Le premier fournit une URL PWA avec fragment `#token=`. La variante flotte ajoute les scopes `fleet:listen` et `peer:invoke` par défaut. |
 | `buddy dev plan\|run\|pr\|fix-ci`, `buddy run list\|show\|tail\|replay\|trajectory` | Workflows de développement à politique d’écriture stricte par défaut et observation des exécutions |

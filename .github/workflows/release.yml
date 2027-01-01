@@ -54,7 +54,8 @@ jobs:
     - name: Rebuild native modules (better-sqlite3) for the runner ABI
       run: npm rebuild better-sqlite3
 
-    # Full tests gate the reviewed PR in ci.yml on Linux/macOS/Windows and Node20/22.
+    # ci.yml tests the PR on Ubuntu and Windows with Node.js 22 and 24.
+    # A push to main or develop, or a PR from a publication/* branch, adds macOS for both versions.
     # The tag workflow repeats build, lint, typecheck, audit and deterministic core
     # smoke checks before trusted publication. A tag must target that reviewed commit.
     - name: Type check

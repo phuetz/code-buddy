@@ -34,9 +34,10 @@ it is not part of this procedure. Its dry run is not a publication approval.
    an `--ignore-scripts`/`--omit=optional` smoke is not a native installation test.
 6. Push the branch and open a PR targeting main. The CI workflow triggers on
    these PRs and main/develop pushes, not on arbitrary release-branch pushes.
-   Inspect every Node20/22 × Linux/Windows/macOS job. All matrix jobs are gating
-   in the workflow; a local pass does not establish a remote CI pass. Record any
-   unresolved failure and obtain a technical disposition before proceeding.
+   Inspect the Node.js 22 and 24 jobs on Ubuntu and Windows for the PR.
+   Pushes to main or develop also run both versions on macOS. Every scheduled
+   matrix job must pass. Check the remote results and record any unresolved
+   failure for technical review before proceeding.
 
 Do not change branch protections or weaken CI to make a release appear green.
 Repository protection settings and workflow success are different controls.

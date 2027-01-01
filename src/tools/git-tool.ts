@@ -25,7 +25,16 @@ function nativeGitEnv(cwd: string): NodeJS.ProcessEnv {
 
 function spawnGit(args: string[], cwd: string, filters: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('git', withGitSafety(args, filters), { cwd: realPathOf(cwd), env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let directory: string;
+    try {
+      directory = realPathOf(cwd);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      // A vanished cwd is a failed command. Exit 1 means "no matches" to git config.
+      resolve({ stdout: '', stderr: getErrorMessage(error), exitCode: 128 });
+      return;
+    }
+    const proc = spawn('git', withGitSafety(args, filters), { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     if (args[0] !== 'config') {

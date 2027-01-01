@@ -3,6 +3,8 @@ kind: ConfigMap
 metadata:
   name: codebuddy-config
 data:
+  # User ID given to `buddy token --user` for your own tokens.
+  CODEBUDDY_OWNER_USER_ID: "operator"
   GROK_MODEL: "grok-3-latest"
   MAX_COST: "10"
   RATE_LIMIT_MAX: "100"

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import setupHomes from '../setup/home-isolation-global.js';
 // Import statique : le chemin du jeton est figé au chargement du module, comme lors de l'incident.
 import { getCodexAuthFilePath } from '../../src/providers/codex-oauth.js';
 import {
@@ -184,6 +185,27 @@ describe('garde : un test qui rend le HOME appelant échoue fort', () => {
 });
 
 describe('dossier temporaire atteint par un lien (comme le TEMP 8.3 des runners Windows)', () => {
+  it('prépare les workers sous le chemin physique POSIX et préserve le TEMP Windows', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-tmp-global-'));
+    const link = path.join(base, 'lien');
+    const real = path.join(base, 'reel');
+    try {
+      fs.mkdirSync(real);
+      fs.symlinkSync(real, link, 'junction');
+      for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, link);
+      vi.stubEnv('CODEBUDDY_VITEST_HOME_PARENT', '');
+      const teardown = setupHomes();
+      try {
+        const expected = process.platform === 'win32' ? link : fs.realpathSync.native(real);
+        expect(os.tmpdir()).toBe(expected);
+        expect(path.dirname(process.env.CODEBUDDY_VITEST_HOME_PARENT!)).toBe(expected);
+      } finally { teardown(); }
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('les XDG_* restent sous os.homedir() quand TMPDIR/TEMP passe par un lien', () => {
     const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cb-tmp-lien-'));
     try {

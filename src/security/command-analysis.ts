@@ -3,8 +3,8 @@ import path from 'node:path';
 import { parseShellCommand, type ParsedCommand } from './bash-parser.js';
 import { knownCommand, movesDirectory, readOption } from './command-forms.js';
 import { expandHomeReferences, foldedCommand, programName } from './normalized-command-paths.js';
-import { isPathInside, pathForPlatform } from './path-comparison.js';
-import { canonicalViaExistingAncestor } from './protected-project-paths.js';
+import { exactPath, restrictionPath, pathForPlatform } from './path-comparison.js';
+import { canonicalViaExistingAncestor, createPathLookup } from './protected-project-paths.js';
 import { getHomeDirectories } from './secret-files.js';
 
 // Resolve the existing prefix before each parent step, including dangling links.
@@ -150,10 +150,12 @@ export function* refusalWords(analysis: Pick<CommandAnalysis, 'fallback'>) {
 
 /** The working directory, then each parent that holds a project, up to the home directory. */
 export function projectRoots(directory: string): string[] {
-  const roots = [directory], homes = getHomeDirectories();
-  for (let dir = directory; !homes.includes(dir) && dir !== path.dirname(dir);) {
-    dir = path.dirname(dir);
-    if (!homes.includes(dir) && ['.codebuddy', '.git'].some(name => fs.existsSync(path.join(dir, name)))) roots.push(dir);
+  const { spelling } = createPathLookup();
+  const roots = [directory], homes = getHomeDirectories().map(spelling);
+  for (let dir = directory; dir !== path.dirname(dir); dir = path.dirname(dir)) {
+    const name = spelling(dir);
+    if (homes.some(home => exactPath(name).same(home))) break;
+    if (dir !== directory && ['.codebuddy', '.git'].some(marker => fs.existsSync(path.join(dir, marker)))) roots.push(dir);
   }
   return roots;
 }
@@ -220,7 +222,7 @@ export function refusedByRule([first, ...rule]: string[], analysis: RefusableCom
     const wanted = readWords(name, rule, true), given = readWords(name, args, false);
     const same = (word: string, token: string) => matches(word, token) ||
       roots.some(root => spellings(root, token).some(target => dirs.some(dir => spellings(dir, word).some(file =>
-        matches(file, target) || (prefix && isPathInside(file, target))))));
+        matches(restrictionPath(file).key, restrictionPath(target).key) || (prefix && restrictionPath(file).inside(target))))));
     const present = given.options.flatMap(option => option.readings.flat());
     let next = 0;
     return wanted.options.every(({ word, readings }) => (!readings.at(-1)!.at(-1)!.value && args.some(arg => matches(arg, word))) ||

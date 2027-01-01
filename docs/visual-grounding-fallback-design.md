@@ -1,4 +1,4 @@
-# Design — Visual grounding fallback (set-of-marks), Agent S2 #2
+# Design — Visual grounding fallback (set-of-marks), Agent S2
 
 > 2026-05-28. Goal: when the UIA snapshot yields **no element matching the intent**
 > (the Avalonia/Skia/custom-drawn case our hardening study flags as "fallback is the
@@ -8,7 +8,7 @@
 
 ## Status
 
-- ✅ **Annotator reworked + verified (shipped this pass).** `SmartSnapshotManager.toAnnotatedScreenshot({ interactiveOnly, crop })` now badges interactive elements only and crops to the window content region. Verified on the real WPF fixture: **3440×1440 / 2.1 MB → 788×708 / 56 KB**, badges legible (`scratch/annotate-probe.ts`, `scratch/annotated-wpf-som.png`). This was the make-or-break de-risk — set-of-marks is viable.
+- ✅ **Annotator reworked + verified (shipped this pass).** `SmartSnapshotManager.toAnnotatedScreenshot({ interactiveOnly, crop })` now badges interactive elements only and crops to the window content region. Verified on the real WPF fixture: **3440×1440 / 2.1 MB → 788×708 / 56 KB**, badges legible. This was the make-or-break de-risk — set-of-marks is viable.
 - ⬜ **Grounding seam + multimodal provider (NOT built — this design).** The risky/cost surface; deliberately deferred pending the gating decisions below + explicit go.
 
 ## Why the annotator had to come first
@@ -52,7 +52,7 @@ Implemented near the LLM client and injected via `setVisionGroundingProvider(...
 ## Testing
 
 - Seam: unit-test `resolveElementForIntent`'s no-match branch with a **stub** `VisionGroundingProvider` returning a known ref → assert the element resolves and role is validated; and returning `null` → assert the original error still surfaces. No real LLM.
-- Annotator: verified by `scratch/annotate-probe.ts` render (image pipelines aren't unit-testable; the visual render is the check).
+- Annotator: inspect the rendered crop to check that badges are legible and aligned with interactive controls.
 - Provider: mock the LLM client; assert prompt shape + ref parsing (integer / `none`).
 
 ## Effort

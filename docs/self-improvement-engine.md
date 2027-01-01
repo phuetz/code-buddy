@@ -241,5 +241,3 @@ buddy evolve keep <id> --confirm
 ```
 
 Promotion refuses failed/regressed variants and branches whose tip differs from the evaluated SHA. It merges the evaluated commit, not a subsequently movable branch name. The store retains the baseline SHA and full component report. Main/master remain protected.
-
-Verification report: Internal validation record (not included in the public tree).

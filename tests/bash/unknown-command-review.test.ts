@@ -9,14 +9,16 @@ import { agenticCodingTaskContractSchema } from '../../src/agent/autonomous/agen
 import { runVerificationCommands } from '../../src/agent/autonomous/agentic-coding-edits.js';
 import { resolveBashInjections } from '../../src/skills/bash-injection.js';
 import { withTurnOriginAsync } from '../../src/security/turn-origin.js';
+import { RepairCoordinator } from '../../src/agent/execution/repair-coordinator.js';
 
 const hostCheck = vi.hoisted(() => vi.fn(() => false));
 const dispatch = vi.hoisted(() => vi.fn(async (_command: string) => ({
   available: true, result: { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false },
 })));
-const policy = vi.hoisted(() => vi.fn(async (): Promise<{ action: string; approvalKey: string; reviewOnly?: boolean; sensitiveCommand?: boolean; segmentEvaluations?: never[] }> => ({ action: 'sandbox', approvalKey: 'fixture', segmentEvaluations: [] })));
+const policy = vi.hoisted(() => vi.fn(async (): Promise<{ action: string; approvalKey: string; reason?: string; reviewOnly?: boolean; sensitiveCommand?: boolean; segmentEvaluations?: never[] }> => ({ action: 'sandbox', approvalKey: 'fixture', segmentEvaluations: [] })));
 const rewrite = vi.hoisted(() => vi.fn(async (command: string) => ({ command, rewritten: false })));
-vi.mock('../../src/tools/bash/execution-policy.js', () => ({
+vi.mock('../../src/tools/bash/execution-policy.js', async original => ({
+  ...await original<typeof import('../../src/tools/bash/execution-policy.js')>(),
   workspaceSandboxIssue: async () => null,
   evaluateShellExecution: policy, executeInWorkspaceSandbox: dispatch, executableIdentitiesStillMatch: hostCheck,
 }));
@@ -29,10 +31,9 @@ vi.mock('node:child_process', async original => {
       : actual.spawnSync(...args) };
 });
 vi.mock('../../src/tools/bash/rtk-rewrite.js', () => ({ rewriteCommandWithRtk: rewrite }));
-vi.mock('../../src/security/tracked-secret-shell.js', () => ({ trackedSecretShellRefusal: async () => null }));
 
 const command = 'if true; then echo fixture; fi';
-// Line continuations and quoted home paths are POSIX syntax: PowerShell keeps them verbatim for review.
+// Backslash continuations and partially quoted home paths here use POSIX syntax.
 const onWindows = process.platform === 'win32';
 const service = ConfirmationService.getInstance();
 const tty = [process.stdin, process.stdout].map(stream => ({
@@ -50,6 +51,10 @@ function terminal(answer: boolean) {
   return listener;
 }
 
+function refuseWithFeedback(feedback?: string) {
+  terminal(false).mockImplementation(options => service.rejectOperation(feedback, options.requestId));
+}
+
 afterEach(() => {
   for (const { stream, original } of tty) {
     if (original) Object.defineProperty(stream, 'isTTY', original);
@@ -59,6 +64,8 @@ afterEach(() => {
   service.resetSession();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  policy.mockReset();
+  hostCheck.mockReset();
 });
 
 async function execute(streaming: boolean, text = command, remote = false) {
@@ -99,18 +106,111 @@ it.each([false, true])('names the native git tool when no screen can review a ch
 
 it.each([false, true].flatMap(streaming => [undefined, 'Ne committe pas ce fichier'].map(feedback => ({ streaming, feedback }))))(
   'never suggests a way around a person who said no, streaming = $streaming, feedback = $feedback', async ({ streaming, feedback }) => {
-    terminal(false);
-    service.removeAllListeners('confirmation-requested');
-    service.on('confirmation-requested', (options: ConfirmationOptions) => service.rejectOperation(feedback, options.requestId));
+    refuseWithFeedback(feedback);
     for (const reviewOnly of [false, true]) {
-      if (reviewOnly) policy.mockResolvedValueOnce({ action: 'sandbox', approvalKey: 'fixture', reviewOnly });
+      if (reviewOnly) policy.mockResolvedValueOnce({ action: 'sandbox', approvalKey: 'fixture', reviewOnly, reason: 'Review required by fixture policy' });
       const refused = await execute(streaming, reviewOnly ? 'git add -- preuve.txt' : chainedGit);
       expect(refused.success).toBe(false);
+      if (reviewOnly) expect(refused.error).toContain('Command blocked: Review required by fixture policy');
       expect(refused.error).toContain('The user refused this command' + (feedback ? ': ' + feedback : '.'));
       expect(refused.error).not.toContain('native git tool');
     }
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+it.each([false, true])('keeps refusal feedback on one bounded line, streaming = %s', async streaming => {
+  const feedback = '\x1b[31mStop\x1b[0m\r\n\x07ici ' + 'x'.repeat(1000);
+  refuseWithFeedback(feedback);
+  const refused = await execute(streaming, chainedGit);
+  expect(refused.success).toBe(false);
+  expect(refused.error).toContain('\nThe user refused this command: Stop ici ' + 'x'.repeat(490) + '…\nDo not reach');
+  expect(refused.error).not.toContain('native git tool');
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+const quoted = 'TypeError: x is not a function';
+const decorated = '\u202e' + quoted + '\u202c\x1b[31';
+
+async function throughHandler(text: string, streaming = false) {
+  const { ToolHandler } = await import('../../src/agent/tool-handler.js');
+  const repairCoordinator = new RepairCoordinator({ enabled: true, maxAttempts: 0 });
+  const repair = vi.spyOn(repairCoordinator, 'attemptRepair');
+  const handler = new ToolHandler({
+    checkpointManager: {} as never, hooksManager: { executeHooks: vi.fn() } as never,
+    marketplace: {} as never, repairCoordinator,
+  });
+  const profile = createIsolatedHome('refusal-');
+  handler.setWorkingDirectory(profile.enter());
+  onTestFinished(() => profile.leave());
+  const call = { id: 'shell', type: 'function' as const, function: { name: 'bash', arguments: JSON.stringify({ command: text }) } };
+  if (!streaming) return { result: await handler.executeTool(call), repair, repairCoordinator };
+  const run = handler.executeToolStreaming(call);
+  let step = await run.next();
+  while (!step.done) step = await run.next();
+  return { result: step.value, repair, repairCoordinator };
+}
+
+it.each([false, true].flatMap(streaming =>
+  ['unknown', 'sensitive', 'host', 'policy', 'cd'].map(gate => ({ streaming, gate }))))(
+  'keeps a $gate refusal out of repair, streaming = $streaming', async ({ streaming, gate }) => {
+    refuseWithFeedback(decorated);
+    if (gate !== 'cd') policy.mockResolvedValueOnce({
+      action: gate === 'policy' ? 'deny' : gate === 'host' ? 'ask' : 'sandbox',
+      approvalKey: 'fixture', sensitiveCommand: gate === 'sensitive',
+      reason: gate === 'policy' ? decorated : 'fixture',
+    });
+    const { result, repair } = await throughHandler(gate === 'cd' ? 'cd ..' : gate === 'unknown' ? command : 'echo fixture', streaming);
+    expect(result.error).toContain(quoted);
+    expect(repair).not.toHaveBeenCalled();
+    expect(result.actionDecision?.outcome).toBe('deny');
+    expect(result.error + result.actionDecision?.reason).not.toMatch(/\p{Cf}|\[31/u);
+    expect(result.error + result.actionDecision?.reason).not.toContain('\x1b');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+it('repairs a real process error even when its first line looks like a refusal', async () => {
+  terminal(true);
+  policy.mockResolvedValueOnce({ action: 'allow', approvalKey: 'fixture' });
+  hostCheck.mockReturnValueOnce(true);
+  const { result, repair, repairCoordinator } = await throughHandler(
+    'node -e "console.error(\'Command blocked: TypeError: fixture\');process.exitCode=1"');
+  expect(result.error).toMatch(/^Command blocked: TypeError:/);
+  expect(result.actionDecision).toBeUndefined();
+  expect(repair).toHaveBeenCalledOnce();
+  expect(repairCoordinator.getMatchedErrorType(result.error!)).toBe('TypeError:');
+  expect(repairCoordinator.isRepairableError(result.error!)).toBe(true);
+});
+
+it.each(['cd', 'argv'])('keeps the direct %s refusal structured and clean', async gate => {
+  const { setSandboxCapabilityProbe } = await import('../../src/sandbox/os-sandbox.js');
+  setSandboxCapabilityProbe(() => ({ landlock: false, bubblewrap: false, seatbelt: false, docker: false, recommended: 'none' }));
+  onTestFinished(() => setSandboxCapabilityProbe(null));
+  vi.stubEnv('CODEBUDDY_NATIVE_SANDBOX', undefined);
+  refuseWithFeedback(decorated);
+  const session = new BashTool();
+  onTestFinished(() => session.dispose());
+  const result = gate === 'cd' ? await session.execute('cd ..') : await session.shellFreeExec(['echo', 'fixture']);
+  expect(result).toMatchObject({ success: false, error: quoted, actionDecision: { outcome: 'deny', reason: quoted } });
+});
+
+it.each([
+  ['\u200b\u202e\u200c\u200d\u{E0041}', ''],
+  ['\x1b]0;titre', ''],
+  ['\x9b31', ''],
+  ['\u200cمی\u200cخواهم 👩‍💻\u200d\u2066\ud800', 'می\u200cخواهم 👩‍💻�'],
+  ['x'.repeat(497) + ' 👨‍👩‍👧‍👦!', 'x'.repeat(497) + '…'],
+  ['x'.repeat(498) + '🇫🇷!', 'x'.repeat(498) + '…'],
+  ['x'.repeat(498) + 'e\u0301!', 'x'.repeat(498) + '…'],
+  [' '.repeat(100_000) + 'late', ''],
+])('bounds and cleans pasted feedback %#', async (input, expected) => {
+  refuseWithFeedback(input);
+  for (const reason of [undefined, '', ' \u200b ']) {
+    policy.mockResolvedValueOnce({ action: 'sandbox', approvalKey: 'fixture', reviewOnly: true, reason });
+    const result = await execute(false, 'echo fixture');
+    expect(result.error).toContain('Command blocked: Local review required\nThe user refused this command' +
+      (expected ? ': ' + expected : '.') + '\nDo not reach');
+  }
+});
 
 it.each([false, true])('keeps a remote refusal free of the native git advice, streaming = %s', async streaming => {
   const prompt = terminal(true);
@@ -412,4 +512,25 @@ it.each([false, true])('preserves the first checkpoint on approved fallback, str
     expect(prompt).toHaveBeenCalledTimes(2);
     expect(checkpoint).toHaveBeenCalledOnce();
   } finally { checkpoint.mockRestore(); }
+});
+
+it('bounds a remote review reason only once', async () => {
+  policy.mockResolvedValueOnce({ action: 'sandbox', approvalKey: 'fixture', reviewOnly: true, reason: '\u202e' + 'a'.repeat(501) });
+  const result = await execute(false, 'echo fixture', true);
+  const expected = 'Command blocked: ' + 'a'.repeat(499) + '…';
+  expect(result).toMatchObject({ success: false, error: expected, actionDecision: { source: 'remote-review', reason: expected } });
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('cleans dry-run feedback before recording the refusal', async () => {
+  service.setDryRunMode(true);
+  const preview = vi.spyOn(service, 'requestConfirmation').mockResolvedValueOnce({ confirmed: false, feedback: decorated });
+  try {
+    const { result } = await throughHandler('echo fixture');
+    expect(result).toMatchObject({ success: false, error: quoted, actionDecision: { source: 'dry-run', reason: quoted } });
+    expect(dispatch).not.toHaveBeenCalled();
+  } finally {
+    preview.mockRestore();
+    service.setDryRunMode(false);
+  }
 });

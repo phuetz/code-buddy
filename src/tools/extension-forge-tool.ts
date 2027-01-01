@@ -9,6 +9,9 @@
 
 import { StaleSkillReadError } from '../skills/registry-errors.js';
 import * as path from 'path';
+import { lstatSync } from 'node:fs';
+import { realPathOf } from '../security/protected-project-paths.js';
+import { compareEntry, sameNativeFile } from '../skills/skill-path.js';
 import type {
   ITool,
   IToolExecutionContext,
@@ -36,6 +39,25 @@ import { getSkillRegistry } from '../skills/registry.js';
 import { gateWidget } from '../widgets/widget-gate.js';
 import { keepAuthoredWidget } from '../widgets/widget-engine.js';
 import type { WidgetProposal } from '../widgets/widget-types.js';
+
+// Resolve workspace aliases, but never equate distinct packages on a
+// case-sensitive volume, even if they share a hard-linked manifest.
+function sameAuthoredFile(active: string, authored: string): boolean {
+  if (active.startsWith('legacy://')) return false;
+  try {
+    const a = realPathOf(path.dirname(active));
+    const b = realPathOf(path.dirname(authored));
+    if (compareEntry(a, b) !== true) return false;
+    const file = path.join(a, path.basename(active));
+    const expected = path.join(b, path.basename(authored));
+    if (!lstatSync(file).isFile() || !lstatSync(expected).isFile()) return false;
+    const match = compareEntry(file, expected);
+    return match === true || (match === undefined && sameNativeFile(file, expected));
+  } catch {
+    // A concurrent reload can remove the package before this final check.
+    return false;
+  }
+}
 
 export type ExtensionKind = 'widget' | 'tool' | 'skill';
 
@@ -262,7 +284,7 @@ export class ExtensionForgeTool implements ITool {
         await registry.waitForCurrentLoad();
       }
       const active = registry.get(authoredName);
-      if (active?.tier !== 'workspace' || path.resolve(active.sourcePath) !== path.resolve(skillPath)) {
+      if (active?.tier !== 'workspace' || !sameAuthoredFile(active.sourcePath, skillPath)) {
         throw new Error('skill registry refused the authored skill');
       }
       return {

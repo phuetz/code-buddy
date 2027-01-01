@@ -2,9 +2,6 @@
 
 Pour relier plusieurs machines et obtenir un travail commun avec `buddy fleet check` et `buddy fleet collaborate`, voir le [parcours de coopération multi-instance](fleet-collaboration.md). Le parcours minimal publié est [Fleet dans le guide de démarrage](getting-started.md#fleet).
 
-> *« Le but est que toutes mes IA collaborent dans l'harmonie. »*
-> — 2026-05-03
-
 This guide covers Code Buddy's **fleet inter-Claude** subsystem
 (Phases (d).1 → (d).16a, May 2026). The fleet turns Code Buddy from a
 single-instance terminal agent into a **hub of communication between
@@ -59,32 +56,33 @@ Gemini peer, all from the same fleet topology.
 
 ## Quickstart — connect several machines
 
-The fleet **requires a token** for `peer:invoke` (the LLM/tool RPC). **`--no-auth` deliberately does
-NOT grant `peer:invoke`** — it only grants `chat/tools/sessions/memory`. So a `buddy server
---no-auth` (for example an autonomy-queue service) serves the
-event bus and the autonomous queue, but **not** cross-machine `peer.chat`. For collaboration, run
-the servers **auth-enabled with a shared `JWT_SECRET`** and mint a scoped token.
+For remote use, follow [Remote access over Tailscale](remote-access-tailscale.md).
+Replace the documentation IPs below with each server's own private address.
+Keep authentication enabled. A client needs a JWT with `peer:invoke` for
+model and tool calls. `--no-auth` does not grant that scope.
 
-`CODEBUDDY_OWNER_USER_ID` closes the server to other users, not to the fleet: a token holding
+Without `CODEBUDDY_OWNER_USER_ID`, every valid JWT counts as the host owner.
+Setting it restricts owner routes, but a token holding
 `peer:invoke` can still call `peer.chat` (the model and quota of this host) and the read-only
 tools of `CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT`. Give that scope to machines you trust.
 The active mission stays private unless `CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1`.
 
 ```bash
-# On each worker machine (B, C, …): a Code Buddy server, auth on, its own local model.
-JWT_SECRET=<shared-secret> CODEBUDDY_PEER_MODEL=qwen3.6:27b \
-  buddy server --port 3010 --host 0.0.0.0          # exposes ws://<this-host>:3010/ws
+# On each worker, load its JWT_SECRET into the environment first.
+# This token belongs to the coordinator, not to the host owner. Transfer it
+# securely. Keep the signing secret here.
+export CODEBUDDY_OWNER_USER_ID=operator
+buddy fleet token --user coordinator --scopes fleet:listen,peer:invoke --ttl 24h
+CODEBUDDY_PEER_MODEL=qwen3.6:27b buddy server --port 3010 --host 192.0.2.42
+```
 
-# Mint a token to hand to the coordinator (same JWT_SECRET as the server):
-# The default `user` role carries chat/chat:stream/sessions/tools only: ask for the fleet scopes.
-JWT_SECRET=<shared-secret> buddy fleet token --ttl 30d \
-  --scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke
+On the coordinator, enter these commands in Buddy with the respective tokens:
 
-# Start buddy on the coordinator (A), then enter these slash commands inside it:
-/fleet listen ws://192.0.2.42:3010/ws --jwt <token> --name gpuNode
-/fleet listen ws://203.0.113.10:3010/ws  --jwt <token> --name hub-linux
-/fleet send gpuNode peer.ping
-/fleet send hub-linux peer.ping
+```text
+/fleet listen ws://192.0.2.42:3010/ws --jwt <token> --name peer-b
+/fleet listen ws://203.0.113.10:3010/ws  --jwt <token> --name peer-a
+/fleet send peer-b peer.ping
+/fleet send peer-a peer.ping
 ```
 
 The listener registry lives in the coordinator process. A separate `buddy council
@@ -110,8 +108,9 @@ export LEMONADE_MODEL=Qwen3.6-35B-A3B-MTP-GGUF
 export LEMONADE_API_KEY=lemonade
 export CODEBUDDY_PEER_MODEL=Qwen3.6-35B-A3B-MTP-GGUF
 export CODEBUDDY_MODEL=Qwen3.6-35B-A3B-MTP-GGUF
-# JWT_SECRET partagé + CODEBUDDY_PEER_TOOL_WORKSPACE_ROOT comme ci-dessous
-JWT_SECRET=<shared-secret> buddy server --port 3010 --host 0.0.0.0
+# Définir JWT_SECRET sur le serveur et remplacer l'adresse par la sienne.
+export CODEBUDDY_OWNER_USER_ID=operator
+buddy server --port 3010 --host 192.0.2.42
 ```
 
 **Repli** si Lemonade est indisponible ou si la boucle agent doit rester sur Ollama distant :
@@ -155,8 +154,8 @@ id `qwen2.5*` : la table `model-tools` les marque `supportsToolCalls: false`.
 
 The "hub" is just another Code Buddy server — there's no special hub
 role. Any peer can host other peers' listen connections. In the example
-lab the convention is: **Hub Linux** (`203.0.113.10:3000`) is
-the always-on hub, **HUB G7 PT** + **GPU_NODE PC 3090** are
+lab the convention is: **Linux hub** (`203.0.113.10:3000`) is
+the always-on hub. A development workstation and a GPU worker are
 intermittent peers that connect when active.
 
 Topology is **star, not mesh** — simpler than DHT/gossip. A peer
@@ -181,7 +180,7 @@ Connect to a peer Code Buddy's WebSocket and subscribe to its
   --jwt <token-from-buddy-fleet-token> \
   --auto-reconnect \
   --max-attempts 5 \
-  --name hub-linux
+  --name peer-a
 ```
 
 Options:
@@ -204,8 +203,8 @@ Options:
 The streaming output to your terminal is prefixed with the peer id
 + source identifier:
 ```
-  [fleet:hub-linux hub-ubuntu:abc12345] fleet:agent:tool_started
-  [fleet:gpuNode gpuNode:def67890] fleet:workflow:start
+  [fleet:peer-a peer-a:abc12345] fleet:agent:tool_started
+  [fleet:peer-b peer-b:def67890] fleet:workflow:start
 ```
 
 ### `/fleet send <peer> <method> [json-params] [--timeout <ms>]`
@@ -214,15 +213,15 @@ Invoke a `peer.*` RPC method on a connected peer and print the
 response.
 
 ```bash
-/fleet send hub-linux peer.ping
-# → Peer "hub-linux" → peer.ping OK (12ms): { "pong": true, ... }
+/fleet send peer-a peer.ping
+# → Peer "peer-a" → peer.ping OK (12ms): { "pong": true, ... }
 
-/fleet send hub-linux peer.chat \
+/fleet send peer-a peer.chat \
   {"prompt":"Explain CEM-MPC briefly","model":"gemini-2.5-flash"}
-# → Peer "hub-linux" → peer.chat OK (2300ms):
+# → Peer "peer-a" → peer.chat OK (2300ms):
 #   { "text": "CEM-MPC is...", "modelRequested":"gemini-2.5-flash", ... }
 
-/fleet send hub-linux peer.chat {"prompt":"..."} --timeout 60000
+/fleet send peer-a peer.chat {"prompt":"..."} --timeout 60000
 # → Named peer; 60s timeout instead of 30s
 ```
 
@@ -237,7 +236,7 @@ see methods, `peer.chat` provider status, and advertised model
 capabilities.
 
 ```bash
-/fleet describe hub-linux
+/fleet describe peer-a
 # -> Hostname, role, methods, peer chat provider, providers, top models
 
 /fleet describe --json
@@ -251,10 +250,10 @@ Use it when you want the CLI shape to feel like a normal Code Buddy
 tool call instead of manually wrapping the `peer.tool.invoke` JSON.
 
 ```bash
-/fleet tool gpuNode view_file {"file_path":"world-model/README.md"}
-# -> Remote view_file output from GPU_NODE, scoped to its workspace root
+/fleet tool peer-b view_file {"file_path":"world-model/README.md"}
+# -> Remote view_file output from peer-b, scoped to its workspace root
 
-/fleet tool gpuNode search {"query":"TODO","path":"src"} --stream
+/fleet tool peer-b search {"query":"TODO","path":"src"} --stream
 # -> Streams sanitized peer:chunk output live while ripgrep runs remotely
 ```
 
@@ -275,7 +274,7 @@ when model capability scores are otherwise close.
 
 ```bash
 /fleet route "think deeply about this multi-agent architecture" --privacy public
-# -> Primary: hub-linux / gpt-5.1-codex (score ...)
+# -> Primary: peer-a / gpt-5.1-codex (score ...)
 # -> Next call: peer_delegate {...}
 
 /fleet route "audit this private source tree" --privacy sensitive
@@ -305,7 +304,7 @@ Useful flags:
 ```
 Fleet listeners — 2 active
 
-Peer "hub-linux"
+Peer "peer-a"
   URL:     ws://203.0.113.10:3000/ws
   Uptime:  127s
   Events:  18 received
@@ -313,7 +312,7 @@ Peer "hub-linux"
   Last seen: 12s ago (heartbeat)
   Last compaction: hybrid in 1234ms (saved 12000 tokens)
 
-Peer "gpuNode"
+Peer "peer-b"
   URL:     ws://192.0.2.42:3000/ws
   Uptime:  93s
   Events:  4 received
@@ -332,7 +331,7 @@ stale here.
 ### `/fleet stop [name|--all]`
 
 ```bash
-/fleet stop hub-linux    # disconnect that peer
+/fleet stop peer-a    # disconnect that peer
 /fleet stop                   # only valid when 1 peer active
 /fleet stop --all             # disconnect every peer
 ```
@@ -343,13 +342,13 @@ Show the last N `fleet:*` events received from a peer (default 20,
 capped at the listener's ring capacity, default 50).
 
 ```bash
-/fleet history --peer hub-linux
-# → [22:14:03] fleet:agent:tool_started [hub-ubuntu] tool=view_file
-#   [22:14:05] fleet:agent:tool_completed [hub-ubuntu] tool=view_file
-#   [22:14:08] fleet:peer:heartbeat [hub-ubuntu] (heartbeat)
+/fleet history --peer peer-a
+# → [22:14:03] fleet:agent:tool_started [peer-a] tool=view_file
+#   [22:14:05] fleet:agent:tool_completed [peer-a] tool=view_file
+#   [22:14:08] fleet:peer:heartbeat [peer-a] (heartbeat)
 #   ...
 
-/fleet history 5 --peer gpuNode     # last 5 events from gpuNode
+/fleet history 5 --peer peer-b     # last 5 events from peer-b
 ```
 
 The history is **in-memory** per listener — kill the session, the
@@ -375,7 +374,7 @@ modules under `src/fleet/` register their methods at boot via
 Returns the peer's identity + method catalogue + provider info:
 ```json
 {
-  "hostname": "hub-ubuntu",
+  "hostname": "peer-a",
   "pid": 4823,
   "methods": ["peer.describe", "peer.ping", "peer.echo", "peer.chat"],
   "apiVersion": "d.16",
@@ -550,7 +549,7 @@ under message `[fleet] peer.tool.invoke`.
 
 Concrete cross-host call from Cowork or `buddy` CLI:
 ```bash
-> /fleet send gpuNode peer.tool.invoke {"tool":"view_file","args":{"file_path":"world-model/README.md"}}
+> /fleet send peer-b peer.tool.invoke {"tool":"view_file","args":{"file_path":"world-model/README.md"}}
 ```
 
 Or programmatically from a peer agent:
@@ -587,7 +586,8 @@ resolve:
    `qwen2.5-coder:7b`. Without `OLLAMA_HOST`, an Ollama provider saved
    in `~/.codebuddy/user-settings.json` by `buddy onboard` or
    `buddy doctor --fix` is used with its saved URL and model
-   (`OLLAMA_MODEL` still wins).
+   (`OLLAMA_MODEL` still wins). Before repairs, stop affected processes first.
+   [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
 2. **LM Studio** when `LMSTUDIO_HOST` / `LM_STUDIO_HOST` (or the
    matching `*_BASE_URL`) is set, or when LM Studio is the saved
    onboarded provider. Default model `local-model`.
@@ -639,8 +639,10 @@ for whichever provider is selected.
 
 ### Authentication
 
-- **JWT (recommended).** Start every server with the same `JWT_SECRET`, then
-  `JWT_SECRET=<secret> buddy fleet token --scopes chat,chat:stream,sessions,tools,fleet:listen,peer:invoke`.
+- **JWT (recommended).** On each server, set `JWT_SECRET` and
+  `CODEBUDDY_OWNER_USER_ID`, then run
+  `buddy fleet token --user <peer> --scopes fleet:listen,peer:invoke --ttl 24h`
+  in the same environment. Give the client only the token.
   Pass it with `--jwt` or `CODEBUDDY_FLEET_TOKEN`. Without `JWT_SECRET` a
   non-production server uses a random secret that changes on every restart.
 - **`CODEBUDDY_FLEET_API_KEY`** (caller side) — default key passed
@@ -673,7 +675,7 @@ three scopes: `buddy fleet token --role admin --scopes admin,fleet:listen,peer:i
 
 - **`CODEBUDDY_FLEET_HOSTNAME`** — overrides `os.hostname()` in the
   `source.hostname` field of every fleet:* event. Useful when you
-  want a peer to advertise itself as "gpuNode-gpu" instead of the
+  want a peer to advertise itself as "peer-b" instead of the
   raw OS hostname.
 
 ### Backpressure (Phase (d).7 + (d).8)
@@ -695,54 +697,48 @@ three scopes: `buddy fleet token --role admin --scopes admin,fleet:listen,peer:i
 
 ## Concrete example — a lab setup
 
-3 hosts on a Tailscale private network:
+Three devices on a tailnet. Replace the documentation addresses with your own.
 
 | Host | Tailscale IP | Role | Provider |
 |------|-------------|------|----------|
-| **HUB** (G7 PT) | `203.0.113.14` | Dev principal | Claude Max + Gemini Ultra |
-| **GPU_NODE** (PC 3090) | `192.0.2.42` | Heavy GPU | Ollama (qwen3.6:35b) + cloud fallback |
-| **Hub Linux** | `203.0.113.10` | Always-on hub | Ollama (qwen3.6, qwen3, gemma4, nomic-embed) |
+| Coordinator | `203.0.113.14` | Development | Cloud providers |
+| GPU worker | `192.0.2.42` | Local inference | Ollama |
+| **Linux hub** | `203.0.113.10` | Always-on hub | Ollama (qwen3.6, qwen3, gemma4, nomic-embed) |
 
 ### Bootstrap the hub on the Linux host (Ubuntu)
 
 ```bash
-# In ~/code-buddy
-export GOOGLE_API_KEY="AIza..."         # → cloud fallback when needed
-export OLLAMA_HOST="http://localhost:11434"   # → priority 1
-export CODEBUDDY_FLEET_HOSTNAME="hub-ubuntu"
-export JWT_SECRET="<shared-secret>"          # same value on every machine; mint tokens with it
-
-buddy server --port 3000
-# log: [fleet] peer.chat wired: ollama (<model>, local)
-#   <model> is OLLAMA_MODEL, else the built-in default qwen2.5-coder:7b (fine for peer.chat;
-#   for agent work set CODEBUDDY_PEER_MODEL to a tool-capable model such as a qwen3 tag)
+# Load JWT_SECRET on the server as in the Tailscale guide.
+export OLLAMA_HOST="http://localhost:11434"
+export CODEBUDDY_FLEET_HOSTNAME="peer-a"
+# The coordinator gets Fleet access only, without the host owner's rights.
+export CODEBUDDY_OWNER_USER_ID=operator
+buddy fleet token --user coordinator --scopes fleet:listen,peer:invoke --ttl 24h
+buddy server --host 203.0.113.10 --port 3000
 ```
 
-### Connect from HUB (Windows G7 PT)
+### Connect from the coordinator (Windows)
 
 ```powershell
 # In PowerShell, set CODEBUDDY_FLEET_TOKEN to a JWT minted with the hub's JWT_SECRET.
 # The listener reads it from the environment; slash commands are parsed by Buddy, not PowerShell.
 $env:CODEBUDDY_FLEET_TOKEN = '<token>'
 buddy
-> /fleet listen ws://203.0.113.10:3000/ws --auto-reconnect --name hub-linux
+> /fleet listen ws://203.0.113.10:3000/ws --auto-reconnect --name peer-a
 > /fleet status
 # → 1 active. Provider on remote = ollama <model>.
 
-> /fleet send hub-linux peer.chat {"prompt":"Refactor this for clarity:\n\nfunction f(x) { return x.split(',').map(s => s.trim()).filter(Boolean) }"}
-# → REAL response from local Qwen on the Linux host. Zero cloud cost.
+> /fleet send peer-a peer.chat {"prompt":"Refactor this for clarity:\n\nfunction f(x) { return x.split(',').map(s => s.trim()).filter(Boolean) }"}
 ```
 
-### Connect from GPU_NODE (Windows PC 3090)
+### Connect to a GPU worker
 
-Same as HUB but pointing at its own Tailscale IP if it also
-runs a `buddy server` exposing its local Ollama. Then any peer can
-delegate code drafts to GPU_NODE's heavier model:
+Repeat the server setup on the worker with its own address and secret.
+Connect to it as `peer-b` with its own token before delegating a task.
 
 ```bash
 # On any peer
-> /fleet send gpuNode peer.chat {"prompt":"Generate Rust impl for trait Foo with method bar"}
-# → GPU_NODE's qwen3.6:35b answers. Free + fast.
+> /fleet send peer-b peer.chat {"prompt":"Generate Rust impl for trait Foo with method bar"}
 ```
 
 ---
@@ -754,12 +750,13 @@ After deploying / restart, validate the fleet end-to-end:
 ```bash
 # Terminal 1 — start a server with peer.chat wired
 export JWT_SECRET="<secret>"   # use the same value in terminal 2
+export CODEBUDDY_OWNER_USER_ID=operator
 GOOGLE_API_KEY="..." buddy server --port 3001
 # → wait for the boot log: "[fleet] peer.chat wired: gemini (gemini-2.5-flash)"
 
 # Terminal 2 — export JWT_SECRET, then mint a token and connect
 export JWT_SECRET="<same secret>"
-export CODEBUDDY_FLEET_TOKEN="$(buddy fleet token --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
+export CODEBUDDY_FLEET_TOKEN="$(buddy fleet token --user self-check --scopes fleet:listen,peer:invoke --ttl 1h --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')"
 buddy
 > /fleet listen ws://localhost:3001/ws --auto-reconnect --name self
 > /fleet send self peer.ping
@@ -896,13 +893,13 @@ Anti-loop guards stack: the existing `CODEBUDDY_PEER_ROLE=leaf` refusal
 `CODEBUDDY_PEER_DELEGATE_MAX_PER_TURN`) + depth cap. The LLM gets a
 `<fleet>` system-prompt nudge whenever peer count > 0.
 
-When the human runs `/fleet listen ws://peer …`, the LLM thereafter
+When the human runs `/fleet listen ws://peer:3000/ws …`, the LLM thereafter
 can autonomously decide to delegate without a copy-paste step:
 
 ```
-User: ask the gpuNode peer how it would index a 50M-row table
-LLM: [calls route_peer({prompt: '...'}), gets gpuNode/qwen, calls peer_delegate({peer: 'gpuNode', model: 'qwen3.6:35b', ...})]
-LLM (continuing with peer's answer in context): "gpuNode suggests …"
+User: ask the peer-b peer how it would index a 50M-row table
+LLM: [calls route_peer({prompt: '...'}), gets peer-b/qwen, calls peer_delegate({peer: 'peer-b', model: 'qwen3.6:35b', ...})]
+LLM (continuing with peer's answer in context): "peer-b suggests …"
 ```
 
 ### Autonomous Fleet Protocol v0.1 (Phase d.18)
@@ -930,7 +927,7 @@ LLM (continuing with peer's answer in context): "gpuNode suggests …"
 >   `codebuddy-autonomy` service (systemd user unit / launchd / Task Scheduler) without touching the unit by hand.
 > - **GUI piloting.** The Cowork Autonomy panel (Agents & Fleet → Autonomy) pilots the daemon end to end:
 >   service status + start/stop/restart/install/uninstall, a one-shot "run one tick" through the real CLI,
->   the free-first model ladder with the model the next tick would use, plus the live queue/presence/worklog
+>   the free-first model ladder with the model the next tick would use, plus the live queue, presence and worklog
 >   (`cowork/src/main/autonomy/autonomy-daemon-bridge.ts`).
 > - **GUI board mutations.** The same panel also carries the kanban's write half: add tasks, claim (human-supervised,
 >   so `critical` is allowed there), complete (worklog summary required), block (reason required), release/reopen,
@@ -1148,19 +1145,19 @@ renderer state.
 #### Example
 
 ```bash
-> /fleet send hub-linux peer.chat-session.start \
+> /fleet send peer-a peer.chat-session.start \
     {"dispatchProfile":"review","provider":"lemonade","model":"qwen2.5-coder:7b"}
 # → { sessionId: "sess_lpz4xy_h2k1", providerResolved: "lemonade", dispatchProfile: "review", ... }
 
-> /fleet send hub-linux peer.chat-session.continue \
+> /fleet send peer-a peer.chat-session.continue \
     {"sessionId":"sess_lpz4xy_h2k1","prompt":"Donne-moi un exemple de borrow checker"}
 # → { text: "Voici un exemple..." }
 
-> /fleet send hub-linux peer.chat-session.continue \
+> /fleet send peer-a peer.chat-session.continue \
     {"sessionId":"sess_lpz4xy_h2k1","prompt":"Maintenant montre comment le fixer avec des lifetimes"}
 # → { text: "Tu peux écrire..." }    # ← le peer se souvient du précédent
 
-> /fleet send hub-linux peer.chat-session.end \
+> /fleet send peer-a peer.chat-session.end \
     {"sessionId":"sess_lpz4xy_h2k1"}
 # → { closed: true }
 ```
@@ -1171,24 +1168,24 @@ UX wrapper over `peer.chat-session.*` that drops the need to copy
 `sessionId` between turns. Sub-actions: `start`, `say`, `end`, `list`.
 
 ```bash
-> /fleet chat start hub-linux --provider lemonade --profile review --model qwen2.5-coder:7b
-# → Chat session "hub-linux-1" opened with hub-linux (sessionId=sess_lpz4xy_h2k…). Provider: lemonade. Profile: review.
+> /fleet chat start peer-a --provider lemonade --profile review --model qwen2.5-coder:7b
+# → Chat session "peer-a-1" opened with peer-a (sessionId=sess_lpz4xy_h2k…). Provider: lemonade. Profile: review.
 #   Send turns with /fleet chat say <message>.
 
 > /fleet chat say Donne-moi un exemple de borrow checker
-# ← hub-linux-1 (hub-linux) [turn 1, 2300ms]:
+# ← peer-a-1 (peer-a) [turn 1, 2300ms]:
 # Voici un exemple...
 
 > /fleet chat say Maintenant montre comment le fixer avec des lifetimes
-# ← hub-linux-1 (hub-linux) [turn 2, 3100ms]:
+# ← peer-a-1 (peer-a) [turn 2, 3100ms]:
 # Tu peux écrire...
 
 > /fleet chat list
 # Active chat sessions (1):
-#   hub-linux-1     → hub-linux     [turn 2, 5s ago, model qwen2.5-coder:7b, profile review]   ← active
+#   peer-a-1     → peer-a     [turn 2, 5s ago, model qwen2.5-coder:7b, profile review]   ← active
 
 > /fleet chat end
-# Chat session "hub-linux-1" closed.
+# Chat session "peer-a-1" closed.
 ```
 
 Aliases default to `<peer>-1`, `<peer>-2`, … and can be overridden with
@@ -1328,7 +1325,7 @@ complémentaires**. Ne pas confondre :
 
 | Aspect | **Code Buddy Gateway** | **OpenClaw Gateway** |
 |---|---|---|
-| Daemon | `buddy --serve` / `buddy server` | `openclaw gateway` (repo upstream) |
+| Daemon | `buddy server` | `openclaw gateway` (repo upstream) |
 | Port défaut | 3000 — **un seul port**, WebSocket `/ws` dessus (`--port` pour en choisir un autre) | configurable, ≠ celui de Code Buddy |
 | Lockfile | aucun | `~/.openclaw/gateway.json` |
 | Workspace | `~/.codebuddy/` | `~/.openclaw/workspace/` |
@@ -1342,10 +1339,10 @@ Les deux gateways peuvent tourner **côte à côte sur la même machine**.
 Pas de collision de port, fichiers ou socket :
 
 ```
-Hub Linux
-├─ port 3001 ─── Code Buddy Gateway   (buddy --serve)
+Linux hub
+├─ port 3001 ─── Code Buddy Gateway   (buddy server --port 3001)
 │                ├─ Cowork local
-│                ├─ peer GPU_NODE via Tailscale
+│                ├─ peer-b via Tailscale
 │                └─ peer cloud agent
 │
 └─ port ???? ─── OpenClaw Gateway     (openclaw gateway)
@@ -1360,7 +1357,7 @@ Hub Linux
 | Tu veux… | Tu lances… |
 |---|---|
 | Multi-provider AI parallèle (Claude+Ollama+Gemini sur même goal) | **Code Buddy Gateway seul** |
-| Multi-machine via Tailscale (Hub + GPU_NODE + G7 PT) | **Code Buddy Gateway seul** |
+| Multi-machine via Tailscale (hub et deux postes) | **Code Buddy Gateway seul** |
 | Dispatch automatique avec scoring capability/cost/load/latency | **Code Buddy Gateway seul** |
 | Recevoir messages Telegram/WhatsApp/Discord et les router à un agent | **+ OpenClaw Gateway** |
 | Skills via marketplace ClawHub | **+ OpenClaw Gateway** |
@@ -1378,7 +1375,7 @@ Pour configurer les premiers pairs, consulte le [guide de démarrage](getting-st
 Telegram → OpenClaw Gateway → openclaw-node bridge → Cowork ServerEvent
                                                   → TaskRouter (e.3)
                                                   → peer.dispatch sur Code Buddy Gateway
-                                                  → peer GPU_NODE fait le travail
+                                                  → peer-b fait le travail
                                                   → résultat remonte
                                                   → openclaw-node → OpenClaw Gateway → Telegram
 ```
@@ -1469,15 +1466,13 @@ npm run build:e2e
 npx playwright test e2e/companion-openclaw-bridge.spec.ts --reporter=list
 ```
 
-Ce test ouvre le vrai Companion panel avec des données IPC synthétiques, vérifie
-le statut `detected`, l'endpoint loopback, le statut token `present` et les sept
-boutons du bridge, puis écrit la capture cropée
-`docs/qa/code-buddy-studio/screenshots/111-companion-openclaw-bridge.png`.
+Ce test utilise des données IPC synthétiques et vérifie le statut `detected`, l’adresse locale, la présence du jeton
+et les sept boutons du pont dans le panneau Companion.
 
 ### Trois scénarios concrets
 
 **1. Tout local, sans OpenClaw** (état au 2026-05-09)
-- `buddy --serve` sur le hub et GPU_NODE
+- `buddy server` sur le hub et le poste de calcul
 - Cowork dispatche depuis le FleetCommandCenter
 - Pas besoin d'OpenClaw
 
@@ -1489,7 +1484,7 @@ boutons du bridge, puis écrit la capture cropée
 **3. Full multi-channel**
 - `openclaw gateway` + canal Telegram configuré (`openclaw onboard`)
 - Message Telegram → Gateway → openclaw-node → Cowork → TaskRouter
-  dispatche sur Ollama GPU_NODE
+  dispatche sur Ollama sur le poste de calcul
 - Réponse remonte par le même chemin
 
 ---
@@ -1510,7 +1505,7 @@ réunis dans le briefing de dimanche. Le rapport sépare résultats, no-op
 d'entretien, échecs, usage éventuel de modèles payants, état de la queue et
 opportunités. Les tâches `critical` restent explicitement réservées à
 l'opérateur. Le reporter ne revendique, n'exécute et ne publie rien : il lit la
-queue/le worklog et n'écrit que dans `briefings/`.
+file d’attente et le journal et n'écrit que dans `briefings/`.
 
 ```bash
 buddy autonomy briefing
@@ -1541,8 +1536,8 @@ buddy autonomy briefing --date 2026-07-12 --dir ~/.codebuddy/fleet
 
 The cross-host POC ("Niveau 2": one Code Buddy on machine A drives another
 on machine B over Tailscale) is validated end-to-end with a **100% local
-LLM** on the receiving side — a Windows workstation → `hub-linux`
-(Tailscale `203.0.113.10`), answered by hub's local Ollama
+LLM** on the receiving side — a Windows workstation → `peer-a`
+(example address `203.0.113.10`), answered by hub's local Ollama
 `devstral-small-2:24b`. Connect+auth **58 ms**, `peer.chat` answer
 **15–22 s**, **$0**. A real coding task (a `chunk<T>` implementation) was
 also delegated and returned over the same channel.
@@ -1553,29 +1548,28 @@ also delegated and returned over the same channel.
 scope. **`--no-auth` does NOT grant it.** A no-auth client is auto-assigned
 `['chat','tools','sessions','memory']` only (`handler.ts`), so a `--no-auth`
 peer answers `chat` but rejects `peer.chat` with `FORBIDDEN`. The supported
-cross-host path is therefore **auth-enabled + a scoped JWT**, not
-`--no-auth`. (This is almost certainly why earlier cross-host attempts
-stalled — they reached for `--no-auth`, which structurally cannot grant
-`peer:invoke`.)
+cross-host path therefore uses authentication and a scoped JWT.
 
 ### Recipe
 
 Receiving peer (machine B) — auth enabled (omit `--no-auth`), local LLM wired:
 
 ```bash
-JWT_SECRET=<shared-secret> \
+# Set JWT_SECRET in the environment. Use a disposable secret for this test.
+export CODEBUDDY_OWNER_USER_ID=operator
 OLLAMA_HOST=localhost:11434 \
 CODEBUDDY_PEER_PROVIDER=ollama \
 CODEBUDDY_PEER_MODEL=devstral-small-2:24b-instruct-2512-q4_K_M \
-buddy server --port 3010 --host 0.0.0.0
+buddy server --port 3010 --host 203.0.113.10
 # boot log proves wiring: "[fleet] peer.chat wired: ollama (...)" + "WebSocket: Enabled (/ws)"
 ```
 
-Calling peer (machine A) — mint a short-TTL JWT carrying `peer:invoke` with
-the SAME `JWT_SECRET`, then drive `FleetListener`:
+The development smoke test mints its own JWT. Run it only on trusted test
+machines with the same disposable `JWT_SECRET` in both environments. For normal
+use, transfer only a scoped JWT as in the [Tailscale guide](remote-access-tailscale.md).
 
 ```bash
-JWT_SECRET=<shared-secret> FLEET_PEER_URL=ws://<hostB>:3010/ws \
+FLEET_PEER_URL=ws://203.0.113.10:3010/ws \
   npx tsx scripts/fleet-roundtrip-smoke.ts "your prompt"
 ```
 
@@ -1622,5 +1616,3 @@ and saves the request+response artifact.
 - `src/fleet/peer-chat-client-factory.ts` — env-driven detection
 - `scripts/fleet-roundtrip-smoke.ts` — cross-host round-trip smoke test (this section)
 - `src/server/websocket/peer-rpc.ts` — registry + dispatcher
-- the handover repo's `propositions/AUDIT-COMPACTION-CLAUDE-CODE-2026-05-04.md` —
-  comparative audit that informed two recent fixes

@@ -11,6 +11,7 @@ import { maskKeyLines } from '../tools/tool-preview.js';
  */
 
 import * as fs from 'fs';
+import { setImmediate } from 'node:timers/promises';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { projectInstructionFileAllowed } from '../context/instruction-file-guard.js';
@@ -58,25 +59,39 @@ class DocsContextProvider {
   private _loaded = false;
   private _loadedAt = 0;
   private _docsDir = '';
+  private pending?: { root: string; promise: Promise<void> };
+  private revision = 0;
+
+  get loadingRoot(): string | undefined { return this.pending?.root; }
+
   /** Project the loaded pages describe. */
   get projectRoot(): string { return path.dirname(path.dirname(this._docsDir)); }
 
   get isLoaded(): boolean { return this._loaded; }
 
-  async loadDocsIndex(cwd?: string): Promise<void> {
-    const projectRoot = path.resolve(cwd ?? process.cwd());
+  loadDocsIndex(cwd?: string): Promise<void> {
+    const root = path.resolve(cwd ?? process.cwd());
+    if (this.pending?.root === root) return this.pending.promise;
+
+    const revision = ++this.revision;
+    const promise = this.buildIndex(root, revision).finally(() => {
+      if (revision === this.revision) this.pending = undefined;
+    });
+    this.pending = { root, promise };
+    return promise;
+  }
+
+  private async buildIndex(projectRoot: string, revision: number): Promise<void> {
     const docsDir = path.join(projectRoot, '.codebuddy', 'docs');
-    this._docsDir = docsDir;
-
-    if (!fs.existsSync(docsDir)) {
-      this._loaded = false;
-      return;
-    }
-
-    this.index.clear();
-    const files = fs.readdirSync(docsDir).filter(f => f.endsWith('.md') && f !== 'index.md');
+    const index = new Map<string, DocsPageEntry>();
+    const files = fs.existsSync(docsDir)
+      ? fs.readdirSync(docsDir).filter(f => f.endsWith('.md') && f !== 'index.md')
+      : [];
 
     for (const file of files) {
+      // Yield between pages, never between the path check and the read.
+      await setImmediate();
+      if (revision !== this.revision) throw new Error('Documentation project changed during indexing');
       try {
         const filePath = path.join(docsDir, file);
         if (!projectInstructionFileAllowed(filePath, projectRoot)) continue;
@@ -118,11 +133,17 @@ class DocsContextProvider {
         const isArchitecture = /overview|architecture|key.concept/i.test(slug) ||
           /overview|architecture/i.test(title);
 
-        this.index.set(slug, { slug, title, description, keywords: [...new Set(keywords)], content, isArchitecture });
+        index.set(slug, { slug, title, description, keywords: [...new Set(keywords)], content, isArchitecture });
       } catch { /* skip unreadable files */ }
     }
 
-    this._loaded = this.index.size > 0;
+    this.publish(docsDir, index);
+  }
+
+  private publish(docsDir: string, index: Map<string, DocsPageEntry>): void {
+    this.index = index;
+    this._docsDir = docsDir;
+    this._loaded = index.size > 0;
     this._loadedAt = Date.now();
     if (this._loaded) {
       logger.debug(`DocsContextProvider: indexed ${this.index.size} pages from ${docsDir}`);
@@ -134,7 +155,7 @@ class DocsContextProvider {
     const docsDir = path.join(cwd, '.codebuddy', 'docs');
     if (!fs.existsSync(docsDir)) return;
 
-    this.index.clear();
+    const index = new Map<string, DocsPageEntry>();
     const files = fs.readdirSync(docsDir).filter(f => f.endsWith('.md') && f !== 'index.md');
 
     for (const file of files) {
@@ -156,13 +177,11 @@ class DocsContextProvider {
           for (const w of heading.toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length > 2 && !STOP_WORDS.has(w))) keywords.push(w);
         }
         const isArchitecture = /overview|architecture|key.concept/i.test(slug) || /overview|architecture/i.test(title);
-        this.index.set(slug, { slug, title, description, keywords: [...new Set(keywords)], content, isArchitecture });
+        index.set(slug, { slug, title, description, keywords: [...new Set(keywords)], content, isArchitecture });
       } catch { /* skip */ }
     }
 
-    this._loaded = this.index.size > 0;
-    this._loadedAt = Date.now();
-    this._docsDir = docsDir;
+    this.publish(docsDir, index);
   }
 
   /**
@@ -173,7 +192,7 @@ class DocsContextProvider {
     if (!this._loaded || this.index.size === 0) return null;
 
     // Check staleness — reload synchronously if docs were regenerated
-    if (Date.now() - this._loadedAt > CACHE_TTL_MS) {
+    if (!this.pending && Date.now() - this._loadedAt > CACHE_TTL_MS) {
       try {
         const indexFile = path.join(this._docsDir, 'index.md');
         if (fs.existsSync(indexFile)) {

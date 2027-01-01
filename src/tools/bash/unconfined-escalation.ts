@@ -5,11 +5,13 @@
  * one tool call. It is not a process-wide flag: the agent loop and headless
  * mode never enter it, so their confirmation path is unchanged.
  */
+import { refusalFeedback } from '../../utils/refusal-feedback.js';
+import type { ActionDecision } from '../../security/action-decision.js';
 import { gitCommandHint } from '../../utils/git-tool-guidance.js';
 import { gitMetadataWriteHint, outsideWritableRootsHint } from './failure-diagnostic.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { workspaceSandboxIssue, type RuntimeShellPolicyEvaluation } from './execution-policy.js';
-import { protectedUserDataPaths, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
+import { hasProtectedUserData, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
 
 interface UnconfinedEscalationScope {
   readonly refuse: true;
@@ -34,7 +36,7 @@ export async function refusalBeforeQuestion(
   policy: RuntimeShellPolicyEvaluation, unknown: boolean | undefined, command: string, cwd: string,
   previewIssue?: Awaited<ReturnType<typeof workspaceSandboxIssue>>,
 ): Promise<{ gate: 'execution-policy' | 'sandbox-availability'; reason: string } | null> {
-  const protectedData = protectedUserDataPaths().length > 0;
+  const protectedData = hasProtectedUserData();
   if (protectedData) {
     if (policy.action === 'ask' && !policy.reviewOnly) return { gate: 'execution-policy', reason: USER_DATA_REFUSAL };
     if (unknown || policy.reviewOnly) return { gate: 'sandbox-availability', reason: USER_DATA_REFUSAL };
@@ -54,7 +56,7 @@ export function formatBoundaryTrailer(reason: string): string {
 }
 
 export function refusedUnconfinedEscalationError(reason: string | undefined): string {
-  const detail = (reason ?? '').trim();
+  const detail = refusalFeedback(reason);
   const unavailable = detail.length === 0
     || /unavailable|no native or docker workspace sandbox is available/i.test(detail);
   if (unavailable) {
@@ -62,6 +64,11 @@ export function refusedUnconfinedEscalationError(reason: string | undefined): st
     return `Workspace sandbox unavailable; unconfined escalation refused in MCP mode.${suffix}`;
   }
   return `Unconfined escalation refused in MCP mode. ${detail}`;
+}
+
+function sandboxRefusal(error: string) {
+  const actionDecision: ActionDecision = { outcome: 'deny', source: 'workspace-sandbox', reason: error, scope: '' };
+  return { success: false as const, error, actionDecision };
 }
 
 /**
@@ -74,23 +81,25 @@ export function refusedUnconfinedEscalationResult(
   requiresDirectApproval: boolean,
   reason: string | undefined,
   explicitRefusal = false,
-): { success: false; error: string } | null {
+) {
   // `sandbox` is the fallback after a missing backend.
   // `ask` skips the sandbox and would run on the host after approval.
   if (!requiresDirectApproval) return null;
-  if (protectedUserDataPaths().length > 0) return { success: false, error: USER_DATA_REFUSAL };
+  if (hasProtectedUserData()) return sandboxRefusal(USER_DATA_REFUSAL);
   if (policyAction !== 'sandbox' && policyAction !== 'ask') return null;
   if (!explicitRefusal && !unconfinedEscalationRefusedHere()) return null;
-  return { success: false, error: refusedUnconfinedEscalationError(reason) };
+  return sandboxRefusal(refusedUnconfinedEscalationError(reason));
 }
 
-export function sandboxPreparationRefusal(command: string, reason?: string): { success: false; error: string } {
-  const detail = reason || 'Workspace sandbox refused isolation';
-  if (detail.startsWith(USER_DATA_REFUSAL)) return { success: false, error: detail };
-  return { success: false, error: [detail, gitCommandHint(command)].filter(Boolean).join('\n') };
+export function sandboxPreparationRefusal(command: string, reason?: string) {
+  const detail = refusalFeedback(reason) || 'Workspace sandbox refused isolation';
+  if (detail.startsWith(USER_DATA_REFUSAL)) return sandboxRefusal(detail);
+  return sandboxRefusal([detail, gitCommandHint(command)].filter(Boolean).join('\n'));
 }
 
 export interface SandboxAttemptSummary {
+  setupCompleted?: boolean;
+  brokered?: boolean;
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -100,10 +109,9 @@ export interface SandboxAttemptSummary {
 const MAX_ATTEMPT_OUTPUT_CHARS = 2_000;
 
 /**
- * Report a boundary refusal: the command DID run once inside the
- * workspace sandbox before hitting its boundary. Without this, a refusal that
- * says "this operation was not executed" hides that run, its side effects and
- * its output (a model then searched for a test folder its own run had deleted).
+ * Report possible side effects even when a setup failure is ambiguous.
+ * Saying "this operation was not executed" can hide the command's output
+ * and changes (a model once searched for a test folder its own run had deleted).
  */
 export function describeSandboxAttempt(
   attempt: SandboxAttemptSummary | undefined,
@@ -111,16 +119,28 @@ export function describeSandboxAttempt(
   refusalReason?: string,
   cwd?: string,
 ): string {
-  if (!attempt) return refusalReason ? `Workspace sandbox: ${refusalReason}\n` : '';
+  if (!attempt) {
+    const reason = refusalFeedback(refusalReason);
+    return reason ? `Workspace sandbox: ${reason}\n` : '';
+  }
   const raw = `${attempt.stderr || ''}${attempt.stderr && attempt.stdout ? '\n' : ''}${attempt.stdout || ''}`.trim();
   const output = raw.length > MAX_ATTEMPT_OUTPUT_CHARS
     ? `${raw.slice(0, MAX_ATTEMPT_OUTPUT_CHARS)}\n… (truncated)`
     : raw || '(no output)';
+  // The barrier precedes exec. A broker can itself fail before starting the
+  // command, so its successful setup alone is not proof of a payload run.
+  const linux = attempt.backend === 'bubblewrap' || attempt.backend === 'landlock';
+  const ran = !linux || attempt.stdout || (attempt.setupCompleted && !attempt.brokered);
+  const summary = ran
+    ? `This command already ran once inside the workspace sandbox (${attempt.backend}) and stopped at the sandbox boundary with exit code ${attempt.exitCode}. ` +
+      'Changes it made inside the project before stopping are kept. Output of that run:'
+    : `Workspace sandbox (${attempt.backend}) exited with code ${attempt.exitCode}. ` +
+      (attempt.setupCompleted === false ? 'Setup failed. The command did not start.'
+        : 'The command may have run. Check for changes before retrying.');
   const gitHint = gitMetadataWriteHint(raw, attempt.backend, command);
   const outsideHint = !gitHint ? outsideWritableRootsHint(raw, attempt.backend, cwd, command) : undefined;
   return [
-    `This command already ran once inside the workspace sandbox (${attempt.backend}) and stopped at the sandbox boundary with exit code ${attempt.exitCode}. ` +
-      'Changes it made inside the project before stopping are kept. Output of that run:',
+    summary,
     output,
     ...(outsideHint ? [outsideHint] : []),
     gitHint ?? 'No host retry is offered.',

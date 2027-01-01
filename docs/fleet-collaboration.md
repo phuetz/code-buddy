@@ -13,17 +13,19 @@ buddy fleet collaborate "Examiner notre architecture et proposer un plan de fiab
 
 ## Préparer les machines
 
-Sur chaque machine, utiliser la même version récente de Code Buddy. Configurer le fournisseur et le modèle de ce serveur suivant le [guide Fleet](fleet-guide.md), puis lancer le serveur avec son secret JWT propre. Exemple PowerShell dans une console dédiée :
+Sur chaque machine, utiliser la même version récente de Code Buddy. Configurer le fournisseur et le modèle de ce serveur suivant le [guide Fleet](fleet-guide.md), puis lancer le serveur avec son secret JWT propre. Sans `CODEBUDDY_OWNER_USER_ID`, tout JWT valide est traité comme propriétaire de la machine.
+[Configurer les accès](remote-access-tailscale.md#on-the-server) et remplacer l’adresse d’exemple par celle du serveur sur le réseau privé. Même avec un propriétaire défini, `peer:invoke` permet des appels au modèle du serveur. Réserver le jeton à une machine de confiance.
+
+Exemple PowerShell dans une console dédiée avec `JWT_SECRET` déjà défini :
 
 ```powershell
 # Exemple avec Ollama déjà installé et un modèle déjà téléchargé.
 $env:CODEBUDDY_PEER_PROVIDER = "ollama"
 $env:OLLAMA_HOST = "http://127.0.0.1:11434"
 $env:CODEBUDDY_PEER_MODEL = "NOM_DU_MODELE_INSTALLE"
-# Réutiliser le secret du serveur existant si celui-ci est déjà configuré.
-$env:JWT_SECRET = "SECRET_ALEATOIRE_PROPRE_A_CETTE_MACHINE"
+$env:CODEBUDDY_OWNER_USER_ID = "operator"
 buddy fleet token --user pilote --scopes fleet:listen,peer:invoke --ttl 24h
-buddy server --host 0.0.0.0 --port 3000
+buddy server --host 203.0.113.20 --port 3000
 ```
 
 Conserver le jeton produit pour le poste pilote. Le secret de signature reste sur le serveur. Le même port sert HTTP et WebSocket (`/ws`). Autoriser ce port dans le pare-feu pour le réseau privé utilisé. Employer `wss://` avec un relais TLS sur un réseau non privé ; un réseau privé chiffré permet aussi de relier les machines. Ne pas désactiver l'authentification.

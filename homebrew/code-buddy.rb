@@ -4,7 +4,7 @@
 class CodeBuddy < Formula
   desc "Multi-provider AI coding agent for the terminal"
   homepage "https://github.com/phuetz/code-buddy"
-  # The candidate is 2.3.0; this formula intentionally installs published 2.2.0.
+  # The candidate is 2.4.1; this formula intentionally installs published 2.2.0.
   # Pin a published release. Update URL and checksum together after a release.
   url "https://registry.npmjs.org/@phuetz/code-buddy/-/code-buddy-2.2.0.tgz"
   sha256 "aedfe2effdab5da1c6f41ebd856fe875406145b6fe8cf3d747f94a3beef233e9"

@@ -16,16 +16,21 @@ One process, one port: an Express HTTP API plus the Gateway WebSocket
 attached to the **same port** at path **`/ws`**.
 
 ```bash
+export CODEBUDDY_OWNER_USER_ID=operator        # other JWT users are not the host owner
 buddy server --port 3000 --host 0.0.0.0        # production: JWT enforced
-buddy server --port 3000 --no-auth             # ONLY behind a trusted network
+buddy server --host 127.0.0.1 --port 3000 --no-auth  # isolated local development only
 ```
 
 | Flag | Default | Notes |
 |:-----|:--------|:------|
 | `--port <port>` | `3000` | Also settable via `PORT` |
-| `--host <host>` | `HOST`, else `127.0.0.1` | **Loopback by default since 2.3.0.** Exposing the server on the network is explicit: `--host 0.0.0.0` (or `HOST=0.0.0.0`), and then set `JWT_SECRET`. A fleet peer, the mobile PWA over Tailscale or a Docker container needs this flag |
+| `--host <host>` | `HOST`, else `127.0.0.1` | **Loopback by default since 2.3.0.** Exposing the server on the network is explicit: `--host 0.0.0.0` (or `HOST=0.0.0.0`), and then set `JWT_SECRET`. Prefer the specific private address for a fleet peer or mobile PWA. See [network and owner settings](remote-access-tailscale.md) |
 | `CODEBUDDY_TRUSTED_PROXIES` | unset | csv of reverse-proxy addresses/subnets (or `loopback`). Only then is `X-Forwarded-For` honoured for `req.ip` and the rate limit; unset ⇒ the socket address is used |
 | `--no-auth` | auth on | Disables JWT. Loopback only: on a non-loopback host (`0.0.0.0`, LAN, tailnet) the server **refuses to start** (`SERVER_UNAUTHENTICATED_NETWORK_BIND`) unless the service environment sets `CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` — anonymous network callers would hold the `admin` scope on `/api/a2a` |
+
+With JWT authentication, set `CODEBUDDY_OWNER_USER_ID` before sharing access.
+Otherwise every valid JWT counts as the host owner, even with limited scopes.
+Default user tokens can run the agent and tools and consume model quota.
 
 Without JWT, being on the machine is the only credential:
 
@@ -158,14 +163,15 @@ journalctl -u codebuddy -f
 ### From source (tsx)
 
 Useful on dev/staging boxes that track `main`. Note that systemd has no
-inherited `PATH` — point it at your Node install explicitly:
+inherited `PATH`. Adjust `/usr/local/bin` to your Node installation:
 
 ```ini
 [Service]
 WorkingDirectory=/home/youruser/code-buddy
 EnvironmentFile=-/home/youruser/.codebuddy/fleet.env
-Environment=PATH=/home/youruser/.nvm/versions/node/v24.14.1/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=/home/youruser/.nvm/versions/node/v24.14.1/bin/npx tsx src/index.ts server --port 3001 --host 0.0.0.0
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=CODEBUDDY_OWNER_USER_ID=operator
+ExecStart=/usr/local/bin/npx tsx src/index.ts server --port 3001 --host 0.0.0.0
 ```
 
 > `--no-auth` on a non-loopback host is refused at startup. If the listener
@@ -191,6 +197,7 @@ docker run -d --name codebuddy \
   -p 3000:3000 \
   -e NODE_ENV=production \
   -e JWT_SECRET="$(openssl rand -hex 32)" \
+  -e CODEBUDDY_OWNER_USER_ID=operator \
   -e GROK_API_KEY="$GROK_API_KEY" \
   -e CORS_ORIGINS="https://app.example.com" \
   -v codebuddy-data:/home/codebuddy/.codebuddy \
@@ -207,7 +214,7 @@ root runs exactly this as a single `codebuddy` **server** service
 `JWT_SECRET` required):
 
 ```bash
-cp .env.example .env          # set JWT_SECRET + a provider key
+cp .env.example .env          # set JWT_SECRET, CODEBUDDY_OWNER_USER_ID + a provider key
 docker compose up -d
 ```
 
@@ -295,7 +302,8 @@ add them; do not expose `/api/mobile` through one.
 Observability backends: collection is off until `/telemetry on`. Then set
 `SENTRY_DSN` (errors) and/or `OTEL_EXPORTER_OTLP_ENDPOINT` (traces).
 `DO_NOT_TRACK=1` disables collection even when the saved setting is on.
-`buddy doctor` diagnoses a misbehaving install (`--fix` applies auto-migrations).
+`buddy doctor` diagnoses a misbehaving install. For `buddy doctor --fix`, stop affected processes first.
+[Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
 
 ---
 
@@ -306,13 +314,13 @@ Observability backends: collection is off until `/telemetry on`. Then set
    `~/.codebuddy`.
 2. Deploy the new version (rebuild image / `git pull && npm ci && npm
    run build` / `buddy update`).
-3. Restart the service. **SQLite schema migrations run automatically at
+3. Run `buddy doctor` in the service working directory. If you need
+   `buddy doctor --fix`, stop affected processes first, including the service.
+   [Automatic repairs can download an Ollama model and delete `.lock` and `.pid` files without confirmation](install.md#before-automatic-repairs).
+4. Restart the service. **SQLite schema migrations run automatically at
    startup** — the manager walks `schema_version` up to the current
    `SCHEMA_VERSION` (covered end-to-end by
    `tests/database/migration-e2e.test.ts`).
-4. Legacy JSON installs (pre-SQLite `~/.codebuddy/*.json`) are imported
-   by the JSON→SQLite migration; `buddy doctor --fix` triggers it if
-   needed.
 5. If anything goes wrong: stop the service, `buddy backup restore
    <file> --confirm` (merge into the project `.codebuddy/`; extra files
    are kept), redeploy the previous version.

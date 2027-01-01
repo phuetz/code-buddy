@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { GIT_FILTER_QUERY, gitFilterNames, gitNullDevice, withGitSafety } from '../utils/git-safety.js';
-import { isPathInside } from './path-comparison.js';
+import { restrictionPath } from './path-comparison.js';
 import { realPathOf } from './protected-project-paths.js';
 import { classifySecretPath, scanTrackedNames, toolsWithoutCommandExecution } from './secret-files.js';
 
@@ -66,7 +66,7 @@ export function* trackedInventory(
       const real = realPathOf(candidate);
       fs.accessSync(real, fs.constants.X_OK);
       return fs.statSync(real).isFile() && [...repos].every(repo =>
-        !isPathInside(candidate, repo) && !isPathInside(real, repo));
+        !restrictionPath(candidate).inside(repo) && !restrictionPath(real).inside(repo));
     } catch { return false; }
   });
   if (!git) return unknownRepo;

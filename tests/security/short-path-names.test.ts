@@ -133,7 +133,7 @@ describe('Git discovery under a short name', () => {
     expect(() => createUserDataScope(short, 'Fix calc.js')).toThrow('project directory');
   });
 
-  it('lists ignored data from the native subdirectory but returns the original spelling', () => {
+  it('lists ignored data from the native subdirectory under its full name', () => {
     initializeGitFixture(full);
     vi.stubEnv('GIT_CEILING_DIRECTORIES', base);
     vi.stubEnv('CODEBUDDY_USER_DATA_SCAN_LIMIT', '3');
@@ -144,8 +144,9 @@ describe('Git discovery under a short name', () => {
       for (const name of ['a.js', 'b.js', 'data.csv']) fs.writeFileSync(path.join(sub, 'cache', name), '');
     }
     // A fallback walk would exceed the limit. Git can skip the ignored scripts.
-    const root = path.join(short, 'sub');
-    expect(createUserDataScope(root, 'Fix calc.js')).toMatchObject({
+    // Every guard resolves both names, so the scope keeps the full one.
+    const root = path.join(full, 'sub');
+    expect(createUserDataScope(path.join(short, 'sub'), 'Fix calc.js')).toMatchObject({
       root, paths: [path.join(root, 'cache', 'data.csv')],
     });
   });

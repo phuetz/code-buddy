@@ -394,7 +394,10 @@ describe('LSPClient', () => {
   });
 
   it('should return empty symbols without server', async () => {
+    // ensureServer auto-registers rust-analyzer if it is installed on the runner.
+    const start = jest.spyOn(client, 'startServer').mockResolvedValue(false);
     const result = await client.getDocumentSymbols('test.rs');
+    expect(start).toHaveBeenCalledWith('rust');
     expect(result).toEqual([]);
   });
 

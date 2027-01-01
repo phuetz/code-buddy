@@ -9,6 +9,8 @@ import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { checkUserDenyRules, resetDenyGuardCache } from '../../src/security/bash-allowlist/deny-guard.js';
+import { SandboxManager } from '../../src/security/sandbox.js';
+import { checkCommand } from '../../src/tools/bash/command-review.js';
 import { validateCommand } from '../../src/tools/bash/command-validator.js';
 
 let home: string;
@@ -32,6 +34,35 @@ afterEach(() => {
 });
 
 describe('checkUserDenyRules', () => {
+  it('keeps an operator refusal absolute when an extra check is unknown', () => {
+    const unknown = { valid: false, unknown: true, reason: 'needs review' } as const;
+    const options = { checkRestrictions: () => unknown };
+    expect(validateCommand('git status', undefined, options)).toEqual(unknown);
+    writeStore([{ id: '1', pattern: 'git status', type: 'prefix', decision: 'deny', enabled: true }]);
+    expect(validateCommand('git status', undefined, options)).toEqual({
+      valid: false, reason: expect.stringContaining('Blocked by user deny rule'),
+    });
+  });
+
+  it('applies an instance restriction without relaxing configured blocks', () => {
+    class Restricted extends SandboxManager {
+      override checkRestrictions(command: string) {
+        return command === 'git status' ? { valid: false, reason: 'local restriction' } : { valid: true };
+      }
+    }
+    const sandbox = new Restricted({ blockedPaths: ['protected-marker'] });
+    expect(sandbox.validateCommand('git status')).toEqual({ valid: false, reason: 'local restriction' });
+    expect(sandbox.validateCommand('git status -- protected-marker')).toMatchObject({
+      valid: false, reason: expect.stringContaining('blocked path'),
+    });
+    expect(checkCommand('git status', process.cwd(), sandbox)).toMatchObject({
+      gate: 'sandbox-manager', valid: false, reason: 'local restriction',
+    });
+    expect(checkCommand('git status -- protected-marker', process.cwd(), sandbox)).toMatchObject({
+      gate: 'sandbox-manager', valid: false, reason: expect.stringContaining('blocked path'),
+    });
+  });
+
   it('denies on an enabled deny pattern (prefix)', () => {
     writeStore([
       { id: '1', pattern: 'git push --force', type: 'prefix', decision: 'deny', enabled: true, description: 'jamais de force-push' },

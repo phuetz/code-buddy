@@ -1,0 +1,103 @@
+src/agent/autonomous/verification-loop.ts	runVerificationAndSelfCorrectionLoop	restrictionPath(file).same(saved)
+src/commands/cli/autonomous-code-command.ts	registerAutonomousCodeCommand	restrictionPath(form).key
+src/sandbox/docker-sandbox.ts	buildDockerArgs	restrictionPath(file).relativeTo(mount.source)
+src/sandbox/docker-sandbox.ts	buildDockerArgs	restrictionPath(mount.source).relativeTo(file)
+src/sandbox/execpolicy.ts	matchesRule	restrictionPath(w).inside(root)
+src/sandbox/execpolicy.ts	matchesRule	restrictionPath(workDir).inside(clean)
+src/sandbox/os-sandbox.ts	appendSandboxMounts	restrictionPath(file).relativeTo(source)
+src/sandbox/os-sandbox.ts	appendSandboxMounts	restrictionPath(source).relativeTo(file)
+src/sandbox/os-sandbox.ts	projectMetadataReadOnlyPaths	restrictionPath(profile).inside(realRoot)
+src/sandbox/os-sandbox.ts	protectedCreateBrokerNames	restrictionPath(profile).relativeTo(root)
+src/security/command-analysis.ts	refused	restrictionPath(file).inside(target)
+src/security/command-analysis.ts	refused	restrictionPath(file).key
+src/security/command-analysis.ts	refused	restrictionPath(target).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(file).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(pattern).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(patternPath(file)).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(patternPath(file)).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(patternPath(glob)).key
+src/security/declarative-rules.ts	matchesRule	restrictionPath(real).relativeTo(root)
+src/security/declarative-rules.ts	matchesRule	restrictionPath(rule).key
+src/security/git-environment.ts	discoveredWorkTree	restrictionPath(dir).key
+src/security/git-environment.ts	discoveredWorkTree	restrictionPath(parent).key
+src/security/implementation-test-lock.ts	matchesImplementationTestLock	restrictionPath(pattern).key
+src/security/implementation-test-lock.ts	matchesImplementationTestLock	restrictionPath(relPosix).key
+src/security/native-sandbox.ts	confineSpawnOnce	restrictionPath(profile).inside(root)
+src/security/native-sandbox.ts	isForbiddenWritableRoot	restrictionPath(resolved).inside(secret)
+src/security/native-sandbox.ts	isForbiddenWritableRoot	restrictionPath(resolved).same(homeDir)
+src/security/native-sandbox.ts	isForbiddenWritableRoot	restrictionPath(resolved).same(path.parse(resolved).root)
+src/security/native-sandbox.ts	isForbiddenWritableRoot	restrictionPath(resolved).same(root)
+src/security/native-sandbox.ts	isUnsafeSandboxRoot	restrictionPath(candidate).inside(h)
+src/security/native-sandbox.ts	isUnsafeSandboxRoot	restrictionPath(lexHome).inside(candidate)
+src/security/native-sandbox.ts	isUnsafeSandboxRoot	restrictionPath(realHome).inside(candidate)
+src/security/native-sandbox.ts	isUnsafeSandboxRoot	restrictionPath(sys).inside(candidate)
+src/security/native-sandbox.ts	isUnsafeSandboxRoot	restrictionPath(target).same(canonical(path.resolve(profile)))
+src/security/native-sandbox.ts	needsMasks	restrictionPath(file).inside(root)
+src/security/native-sandbox.ts	needsMasks	restrictionPath(root).inside(file)
+src/security/project-file.ts	allowRecovery	restrictionPath(path.basename(folder)).same('.codebuddy')
+src/security/project-file.ts	checkLocation	restrictionPath(path.basename(parent)).same('.codebuddy')
+src/security/project-file.ts	projectRootFor	restrictionPath(absolute).same(path.join(root, '.codebuddy', name))
+src/security/project-tool.ts	findProgram	isOutside(candidate, roots)
+src/security/project-tool.ts	isOutside	restrictionPath(step).inside(root)
+src/security/project-tool.ts	projectToolCommand	isOutside(own, projectRoots(root))
+src/security/project-tool.ts	toolPath	isOutside(folder, roots)
+src/security/project-trust-policy.ts	recordsFolder	restrictionPath(canonical(entry)).same(forms[0] ?? '')
+src/security/project-trust-policy.ts	recordsFolder	restrictionPath(entry).same(form)
+src/security/project-trust-policy.ts	trustProject	restrictionPath(real).same(canonical(os.homedir()))
+src/security/project-trust-policy.ts	trustProject	restrictionPath(real).same(path.parse(real).root)
+src/security/protected-project-paths.ts	isProtectedProjectRelative	restrictionPath('.codebuddy/hooks.json').key
+src/security/protected-project-paths.ts	isProtectedProjectRelative	restrictionPath('.codebuddy/settings.json').key
+src/security/protected-project-paths.ts	isProtectedProjectRelative	restrictionPath('.git').key
+src/security/protected-project-paths.ts	isProtectedProjectRelative	restrictionPath(part).key
+src/security/sandbox.ts	checkRestrictions	restrictionPath(value.replace(/\\/g, '/')).key
+src/security/secret-files.ts	checkSecretFileAccess	restrictionPath(form, platform).inside(root)
+src/security/secret-files.ts	classifierForTree	restrictionPath(absolute, platform).inside(parent)
+src/security/secret-files.ts	classifierForTree	restrictionPath(root).inside(workTree)
+src/security/secret-files.ts	classifierForTree	restrictionPath(workTree).inside(root)
+src/security/secret-files.ts	classify	restrictionPath(absPath, platform).inside(root)
+src/security/secret-files.ts	classify	restrictionPath(absPath, platform).inside(root)
+src/security/secret-files.ts	classify	restrictionPath(absPath, platform).same(file)
+src/security/secret-files.ts	classify	restrictionPath(absPath, platform).same(file)
+src/security/secret-files.ts	classify	restrictionPath(absPath, platform).same(root)
+src/security/secret-files.ts	classify	restrictionPath(file, system).inside(root)
+src/security/secret-files.ts	classify	restrictionPath(file, system).same(root)
+src/security/secret-files.ts	workspaceCredentialPaths	restrictionPath(profile).inside(root)
+src/security/tool-policy/policy-resolver.ts	evaluateCondition	restrictionPath(patternPath(value)).key
+src/security/tracked-secret-shell.ts	trackedInventory	restrictionPath(candidate).inside(repo)
+src/security/tracked-secret-shell.ts	trackedInventory	restrictionPath(real).inside(repo)
+src/security/trust-folders.ts	isBlocked	restrictionPath(realForm(resolved)).same(realForm(blocked))
+src/security/trust-folders.ts	isBlocked	restrictionPath(resolved).same(path.resolve(blocked))
+src/security/trust-folders.ts	trustSessionFolder	restrictionPath(root).inside(secret)
+src/security/trust-folders.ts	trustSessionFolder	restrictionPath(secret).inside(root)
+src/security/trust-folders.ts	untrustFolder	restrictionPath(folder).same(form)
+src/security/trust-folders.ts	untrustFolder	restrictionPath(realForm(folder)).same(realForm(resolved))
+src/security/user-data-scope.ts	createUserDataScope	restrictionPath(resolved).same(home)
+src/security/user-data-scope.ts	createUserDataScope	restrictionPath(resolved).same(path.parse(resolved).root)
+src/security/user-data-scope.ts	createUserDataScope	restrictionPath(resolved).same(realPathOf(home))
+src/security/user-data-scope.ts	hasUncoveredUserDataLinks	restrictionPath(canonical).key
+src/security/user-data-scope.ts	visitFile	restrictionPath(canonical).inside(resolved)
+src/security/workspace-file-policy.ts	workspaceFileRefusal	restrictionPath(canonical).relativeTo(credentialRoot)
+src/security/write-guard.ts	writeGuardRefusal	restrictionPath(candidate).relativeTo(root)
+src/security/write-guard.ts	writeGuardRefusal	restrictionPath(candidate).relativeTo(root)
+src/security/write-guard.ts	writeGuardRefusal	restrictionPath(data).inside(candidate)
+src/skills/registry.ts	compareSource	restrictionPath(file).relativeTo(root)
+src/skills/registry.ts	rescanWatchedTiersSync	restrictionPath(other).same(current)
+src/skills/skill-path.ts	compareEntry	restrictionPath(candidate).same(source)
+src/tools/bash/bash-tool.ts	grep	restrictionPath(profile).inside(workspaceRoot)
+src/tools/bash/bash-tool.ts	grep	restrictionPath(resolved).inside(root)
+src/tools/bash/bash-tool.ts	grep	restrictionPath(root).inside(target)
+src/tools/bash/bash-tool.ts	grep	restrictionPath(target).inside(root)
+src/tools/bash/command-validator.ts	findCredentialPathInCommand	restrictionPath(file, platform).inside(root)
+src/tools/bash/command-validator.ts	validateCommand	restrictionPath(value).key
+src/tools/bash/command-validator.ts	validateCommand	restrictionPath(value.replace(/\//g, '\\')).key
+src/tools/bash/imported-skill-guard.ts	findImportedScriptHits	restrictionPath(abs).relativeTo(dir)
+src/tools/bash/imported-skill-guard.ts	findImportedScriptHits	restrictionPath(key).key
+src/tools/bash/imported-skill-guard.ts	findImportedScriptHits	restrictionPath(name).key
+src/tools/bash/imported-skill-guard.ts	findImportedScriptHits	restrictionPath(rs).inside(t)
+src/tools/bash/imported-skill-guard.ts	findImportedScriptHits	restrictionPath(t).inside(rs)
+src/tools/bash/imported-skill-guard.ts	skillDirOf	restrictionPath(candidate).relativeTo(root)
+src/tools/bash/imported-skill-guard.ts	skillDirOf	restrictionPath(first).key
+src/tools/bash/imported-skill-guard.ts	skillsWithPendingScripts	restrictionPath(e.name).key
+src/tools/registry/subagent-isolation.ts	locateWorktree	restrictionPath(worktrees).inside(repoRoot)
+src/utils/trusted-rtk.ts	trustedRtk	restrictionPath(file).inside(root)
+src/workspace/workspace-isolation.ts	isBlockedPath	restrictionPath(resolvedPath).inside(blocked)

@@ -5,9 +5,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { z } from 'zod';
 import bundled from '../config/data/user-data-scope.json' with { type: 'json' };
+import { exactPath, restrictionPath } from './path-comparison.js';
+import { createPathLookup, realPathOf } from './protected-project-paths.js';
 import { gitNullDevice, withGitSafety } from '../utils/git-safety.js';
-import { isSamePath } from './path-comparison.js';
-import { realPathOf } from './protected-project-paths.js';
 import { isolatedGitEnv } from './git-environment.js';
 import { operatorOnlyEnvValue, USER_DATA_SCAN_LIMIT_ENV } from './operator-env-snapshot.js';
 
@@ -17,6 +17,9 @@ export interface UserDataScope {
   dataInodes?: ReadonlySet<string>;
 }
 const storage = new AsyncLocalStorage<UserDataScope>();
+// The scan already records both spellings. Only external lists need expansion.
+// Never resolve the entire project again for each attempted write.
+const scannedPaths = new WeakSet<readonly string[]>();
 const DATA_EXTENSIONS = new Set(['.txt', '.csv', '.tsv', '.jsonl', '.ndjson', '.db', '.sqlite', '.sqlite3', '.xls', '.xlsx', '.ods', '.doc', '.docx', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.mp3', '.wav', '.mp4']);
 const scopeDefaults = z.object({
   scanLimit: z.number().int().positive(),
@@ -52,12 +55,10 @@ export function isCodingDataScope(query: string): boolean {
 export function createUserDataScope(root: string, query: string): UserDataScope {
   const inherited = storage.getStore();
   if (!isCodingDataScope(query)) return inherited ?? { root: path.resolve(root), paths: [] };
-  const resolved = fs.realpathSync(root);
-  // Git's ceiling and work tree use native names. Keep the scope's spelling for callers.
-  const nativeRoot = realPathOf(resolved);
+  const resolved = realPathOf(root);
   const home = path.resolve(os.homedir());
-  if (resolved === path.parse(resolved).root || resolved === home ||
-    (fs.existsSync(home) && (resolved === fs.realpathSync(home) || isSamePath(nativeRoot, realPathOf(home))))) {
+  if (restrictionPath(resolved).same(path.parse(resolved).root) || restrictionPath(resolved).same(home) ||
+    (fs.existsSync(home) && restrictionPath(resolved).same(realPathOf(home)))) {
     throw new Error('User data protection requires a project directory, not HOME or a filesystem root.');
   }
   const files: Array<{ file: string; inode: string; data: boolean }> = [];
@@ -70,12 +71,18 @@ export function createUserDataScope(root: string, query: string): UserDataScope 
   }
   function visitFile(file: string, name: string): void {
     let canonical: string;
-    try { canonical = fs.realpathSync(file); } catch (error) {
+    try { canonical = realPathOf(file); } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw error;
     }
-    const relative = path.relative(resolved, canonical);
-    if (relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return;
+    if (!exactPath(canonical).inside(resolved)) {
+      // This list also supplies read-only mounts. Never mount a sibling
+      // or silently drop a file previously considered protected.
+      if (restrictionPath(canonical).inside(resolved)) {
+        throw new Error('User data protection: ambiguous project boundary.');
+      }
+      return;
+    }
     const stat = fs.statSync(canonical, { bigint: true });
     if (!stat.isFile()) return;
     const inode = inodeKey(stat);
@@ -105,7 +112,7 @@ export function createUserDataScope(root: string, query: string): UserDataScope 
     if (entry.isDirectory()) walk(file);
     else if (entry.isFile() || entry.isSymbolicLink()) visitFile(file, path.basename(relative));
   }
-  if (!scanGitWorkTree(nativeRoot, visitListed)) {
+  if (!scanGitWorkTree(resolved, visitListed)) {
     files.length = 0;
     visited = 0;
     walk(resolved);
@@ -114,11 +121,9 @@ export function createUserDataScope(root: string, query: string): UserDataScope 
   for (const file of files) {
     if (file.data) dataInodes.add(file.inode);
   }
-  return {
-    root: resolved,
-    paths: [...new Set([...(inherited?.paths ?? []), ...files.filter(file => dataInodes.has(file.inode)).map(file => file.file)])],
-    dataInodes,
-  };
+  const paths = [...new Set([...protectedUserDataPaths(), ...files.filter(file => dataInodes.has(file.inode)).map(file => file.file)])];
+  scannedPaths.add(paths);
+  return { root: resolved, paths, dataInodes };
 }
 
 function inodeKey(stat: fs.BigIntStats): string {
@@ -145,12 +150,12 @@ export function hasUncoveredUserDataLinks(): boolean {
   const byInode = new Map<string, { paths: Set<string>; links: bigint }>();
   try {
     for (const file of scope.paths) {
-      const canonical = fs.realpathSync(file);
+      const canonical = realPathOf(file);
       const stat = fs.statSync(canonical, { bigint: true });
       if (!stat.isFile()) return true;
       const inode = inodeKey(stat);
       const entry = byInode.get(inode) ?? { paths: new Set<string>(), links: stat.nlink };
-      entry.paths.add(canonical);
+      entry.paths.add(restrictionPath(canonical).key);
       if (stat.nlink > entry.links) entry.links = stat.nlink;
       byInode.set(inode, entry);
     }
@@ -234,7 +239,15 @@ function scanGitWorkTree(root: string, visit: (relative: string) => void): boole
   return true;
 }
 
-export function protectedUserDataPaths(): readonly string[] { return storage.getStore()?.paths ?? []; }
+export function hasProtectedUserData(): boolean {
+  return Boolean(storage.getStore()?.paths.length);
+}
+
+export function protectedUserDataPaths(): readonly string[] {
+  const paths = storage.getStore()?.paths;
+  if (!paths || !paths.length) return [];
+  return scannedPaths.has(paths) ? paths : [...new Set(paths.flatMap(createPathLookup().forms))];
+}
 export function withUserDataScope<T>(scope: UserDataScope, action: () => T): T { return storage.run(scope, action); }
 
 export function bindUserDataScope<T>(scope: UserDataScope, iterator: AsyncGenerator<T, void, unknown>): AsyncGenerator<T, void, unknown> {
@@ -258,6 +271,6 @@ const CONFINED_DATA_TOOLS = new Set([
   'apply_patch', 'multi_edit', 'edit_file', 'plan', 'todo', 'flag_inconsistent_test',
 ]);
 export function userDataToolRefusal(name: string, readOnly = false): { success: false; error: string } | null {
-  if (protectedUserDataPaths().length === 0 || readOnly || CONFINED_DATA_TOOLS.has(name)) return null;
+  if (!hasProtectedUserData() || readOnly || CONFINED_DATA_TOOLS.has(name)) return null;
   return { success: false, error: `${USER_DATA_REFUSAL} Tool ${name} has no enforced data confinement; use bash for execution.` };
 }

@@ -35,18 +35,8 @@ explicitement : aucune reprise non confinée n'est proposée.
 
 ## Recette réelle
 
-Le pilote exige **Linux avec inotify**, Python 3 avec `pexpect`, Node et un
-Ollama local déjà démarré contenant `qwen3.8-ctx32k:latest`. Il ne télécharge aucun
-modèle. Compiler avec `npm run build`, puis utiliser des dossiers neufs :
-
-```bash
-repo="$PWD"
-qa="$repo/_qa/first-hour-data"
-export HOME="$qa/home"
-mkdir -p "$HOME"
-python3 scripts/qa/first-hour-data.py \
-  --repo "$repo" --qa "$qa/run" --home "$HOME" --artifacts "$qa/proofs"
-```
+Le banc de test, non distribué, utilise Linux avec inotify, Python 3 avec
+`pexpect`, Node et Ollama local avec `qwen3.8-ctx32k:latest` déjà installé.
 
 Le pilote utilise un terminal PTY, sans écran graphique. Il lance `buddy onboard`,
 sélectionne le modèle de référence dans les choix réels (son rang peut changer),
@@ -71,11 +61,7 @@ ou un échec reste dans les preuves et ne constitue pas un parcours réussi.
 
 ## Autocontrôle de la recette
 
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v tests/qa/test_first_hour_data_oracle.py
-```
-
-Ces six contrôles n'appellent aucun modèle. Ils injectent une solution manuelle
+Les six contrôles du banc n'appellent aucun modèle. Ils injectent une solution manuelle
 correcte, puis des cas invalides : ajout de beurre aux données, ligne vide
 parasite invisible pour un test faible, processus en échec avec artefact correct,
 écriture puis restauration de l'original. L'oracle doit refuser ces cas même si
@@ -84,12 +70,9 @@ après configuration refuse un projet modifié et ne remet jamais les données �
 zéro. `--resume-after-setup` sert uniquement à reprendre le chat puis la tâche
 sur cette fixture encore intacte ; ses traces doivent être conservées à part.
 
-Pour conserver aussi les échanges du modèle, lancer
-`scripts/qa/local-llm-trace.py --artifacts "$qa/proofs/http"` dans un autre
-terminal. Ce relais écoute un port libre sur `127.0.0.1` et transmet uniquement
-vers l'Ollama local sur le port 11434. Lire son `server.json`, puis ajouter
-`--ollama-url http://127.0.0.1:PORT` au pilote. Il conserve les requêtes JSON et
-les réponses brutes, sans enregistrer les en-têtes. L'utiliser uniquement avec
+Pour observer les échanges, le banc utilise un relais sur un port libre
+de `127.0.0.1` qui transmet uniquement vers l’Ollama local sur le port 11434.
+Il conserve les requêtes JSON et les réponses brutes, sans enregistrer les en-têtes. L'utiliser uniquement avec
 la fixture synthétique ; l'arrêter après le parcours. Les réglages du HOME QA
 pointent alors vers ce relais : les remettre sur l'Ollama local pour réutiliser
 ce profil après son arrêt.

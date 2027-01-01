@@ -38,7 +38,10 @@ it.skipIf(process.platform === 'win32')('compares seeded literal arguments and d
       const name = pick('private', 'alias/..', '"private"', 'pri\\vate');
       const words = flag + name + '/fixture';
       if (i % 4 === 0) {
-        const actual = execFileSync('bash', ['--noprofile', '--norc', '-c', line('printf "%s|" ' + words)], { cwd, encoding: 'utf8' });
+        // BSD env only accepts -C. Keep --chdir in the parser and policy corpus.
+        const probe = line('printf "%s|" ' + words);
+        const actual = execFileSync('bash', ['--noprofile', '--norc', '-c',
+          process.platform === 'darwin' ? probe.replace('env --chdir ', 'env -C ') : probe], { cwd, encoding: 'utf8' });
         const parsed = parseShellCommand(line('rg ' + words), { shell: 'bash' });
         expect(parsed.commands.find(c => c.command === 'rg')?.args).toEqual(actual.split('|').slice(0, -1));
       }

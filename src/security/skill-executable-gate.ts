@@ -31,7 +31,7 @@ export { importedSkillRoots } from './imported-skill-roots.js';
 import { getCodeBuddyPath } from '../utils/codebuddy-home.js';
 import { logger } from '../utils/logger.js';
 import { BLOCKED_PATHS } from '../tools/bash/security-patterns.js';
-import { isPathInside } from './path-comparison.js';
+import { exactPath } from './path-comparison.js';
 import { workspaceCredentialPaths } from './secret-files.js';
 
 /** Extensions interprétées ou chargées par un moteur d'exécution courant. */
@@ -317,8 +317,8 @@ export function workspaceSandboxMasks(...[roots, home, env = process.env, exists
 export function bubblewrapMasks(hidden: Iterable<[string, boolean]>, visible: string[] = []): string[] {
   const masks = [...hidden];
   const bind = (files: string[]) => files.flatMap(file => ['--ro-bind', file, file]);
-  const below = (dir: string) => visible.filter(file => isPathInside(file, dir));
-  return [...bind(visible.filter(file => !masks.some(([dir]) => isPathInside(file, dir)))),
+  const below = (dir: string) => visible.filter(file => exactPath(file).inside(dir));
+  return [...bind(visible.filter(file => !masks.some(([dir]) => exactPath(file).inside(dir)))),
     ...masks.flatMap(([file, directory]) => directory ? ['--tmpfs', file, ...bind(below(file)), '--remount-ro', file]
       : ['--ro-bind', '/dev/null', file])];
 }

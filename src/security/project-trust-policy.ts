@@ -26,7 +26,7 @@ import { operatorOnlyEnvValue } from './operator-env-snapshot.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { isMissingConfigFile } from '../utils/config-file.js';
 import { canonicalViaExistingAncestor } from './protected-project-paths.js';
-import { isPathInside, isSamePath } from './path-comparison.js';
+import { exactPath, restrictionPath } from './path-comparison.js';
 
 export const PROJECT_TRUST_ENV = 'CODEBUDDY_TRUST_PROJECT' as const;
 
@@ -66,7 +66,7 @@ function recordedForms(dir: string): string[] {
  * entry is safe here because it can take trust away, never grant it.
  */
 function recordsFolder(entry: string, forms: string[]): boolean {
-  return forms.some((form) => isSamePath(entry, form)) || isSamePath(canonical(entry), forms[0] ?? '');
+  return forms.some((form) => restrictionPath(entry).same(form)) || restrictionPath(canonical(entry)).same(forms[0] ?? '');
 }
 
 function readTrusted(): string[] {
@@ -97,14 +97,14 @@ function writeTrusted(folders: string[]): void {
  * Compares the folders themselves: `.codebuddy` belongs to the project and may be a link.
  */
 export function isGlobalConfigDir(projectDir: string): boolean {
-  return isSamePath(canonical(projectDir), canonical(os.homedir()));
+  return exactPath(canonical(projectDir)).same(canonical(os.homedir()));
 }
 
 /** Personal and approved project modules, each physical directory at most once. */
 export function moduleDirectories(kind: 'extensions' | 'plugins'): string[] {
   const home = path.join(os.homedir(), '.codebuddy', kind);
   const local = path.join(process.cwd(), '.codebuddy', kind);
-  if (!isProjectConfigTrusted(process.cwd()) || isSamePath(canonical(home), canonical(local))) return [home];
+  if (!isProjectConfigTrusted(process.cwd()) || exactPath(canonical(home)).same(canonical(local))) return [home];
   return kind === 'plugins' ? [home, local] : [local, home];
 }
 
@@ -159,7 +159,7 @@ export function isProjectConfigTrusted(projectDir: string, env: NodeJS.ProcessEn
   if (operatorTrustsAllProjects(projectDir, env)) return true;
   if (isGlobalConfigDir(projectDir)) return true;
   const forms = recordedForms(projectDir);
-  return readTrusted().some((folder) => forms.some((form) => isSamePath(form, folder) || isPathInside(form, folder)));
+  return readTrusted().some((folder) => forms.some((form) => exactPath(form).inside(folder)));
 }
 
 export type TrustResult = { ok: true; folder: string } | { ok: false; reason: string };
@@ -167,17 +167,17 @@ export type TrustResult = { ok: true; folder: string } | { ok: false; reason: st
 /** Record `dir` (real path) as trusted. `/` and HOME are refused: too broad. */
 export function trustProject(dir: string): TrustResult {
   const real = canonical(dir);
-  if (isSamePath(real, path.parse(real).root)) {
+  if (restrictionPath(real).same(path.parse(real).root)) {
     return { ok: false, reason: `refusing to trust the filesystem root ${real}` };
   }
-  if (isSamePath(real, canonical(os.homedir()))) {
+  if (restrictionPath(real).same(canonical(os.homedir()))) {
     return { ok: false, reason: 'refusing to trust the whole home directory; trust each project instead' };
   }
   const folders = readTrusted();
   // One entry per folder: a former spelling left behind would survive a revocation.
   const forms = recordedForms(dir);
   const others = folders.filter((folder) => !recordsFolder(folder, forms));
-  if (others.length !== folders.length - 1 || !folders.some((folder) => isSamePath(folder, real))) {
+  if (others.length !== folders.length - 1 || !folders.some((folder) => exactPath(folder).same(real))) {
     writeTrusted([...others, real]);
   }
   warned.clear();

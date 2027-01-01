@@ -107,7 +107,7 @@ export function inventory(dir: string, reviews: Map<string, Review>, imports?: S
 
 // These are the shared inputs of the current certificates. Add a dependency
 // here before relying on it in a reason. No paths are read from the ledger.
-const dependencies = ['src/providers/model-egress.ts', 'src/utils/git-safety.ts'];
+const dependencies = ['src/providers/model-egress.ts', 'src/providers/loopback.ts', 'src/utils/git-safety.ts'];
 
 export function fingerprint(review: Review, decisions = ''): string {
   const inputs = decisions.includes(' | ')

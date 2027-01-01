@@ -366,6 +366,106 @@ class MyClass {}
     beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coding-style-')); });
     afterEach(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
+    it.each(['app.test.local', 'app.spec.local', 'tests'])('samples alternating tests and sources under %s', async parent => {
+      const project = path.join(dir, parent, 'project');
+      fs.mkdirSync(project, { recursive: true });
+      fs.writeFileSync(path.join(project, '0.ts'), 'export {};');
+      for (let i = 1; i < STYLE_SAMPLE_FILES; i++) {
+        const base = path.join(project, 'module-' + String(i).padStart(3, '0'));
+        fs.writeFileSync(base + '.test.ts', 'test("example", () => {});');
+        fs.writeFileSync(base + '.ts', 'export {};');
+      }
+      const read = vi.spyOn(analyzer, 'analyzeContent');
+      const profile = await analyzer.analyzeDirectory(project);
+      const files = read.mock.calls.map(([, file]) => file);
+      expect(new Set(files).size).toBe(STYLE_SAMPLE_FILES);
+      expect(files.filter(file => file.endsWith('.test.ts'))).toHaveLength(STYLE_SAMPLE_FILES / 2);
+      expect(profile?.testingPattern).toBe('test-only');
+    });
+
+    it.each(['test', 'tests', '__tests__', 'spec'])('recognizes plain files inside the project’s %s directory', async folder => {
+      const nested = path.join(dir, 'src', folder);
+      fs.mkdirSync(nested, { recursive: true });
+      fs.writeFileSync(path.join(nested, 'example.ts'), 'test("example", () => {});');
+      fs.writeFileSync(path.join(dir, 'main.ts'), 'export {};');
+      expect((await analyzer.analyzeDirectory(dir))?.testingPattern).toBe('test-only');
+    });
+
+    it('does not infer conventions without readable, nonempty sources', async () => {
+      expect(await analyzer.analyzeDirectory(dir)).toBeUndefined();
+      fs.writeFileSync(path.join(dir, 'empty.ts'), '   ');
+      expect(await analyzer.analyzeDirectory(dir)).toBeUndefined();
+      expect(await analyzer.analyzeDirectory(path.join(dir, 'gone'))).toBeUndefined();
+    });
+
+    it.each(['home', 'root'])('skips directory aliases of the %s before walking them', async kind => {
+      const alias = path.join(dir, 'alias');
+      const target = kind === 'home' ? os.homedir() : path.parse(dir).root;
+      fs.symlinkSync(target, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      const read = vi.spyOn(fs.promises, 'readdir').mockResolvedValue([]);
+      try {
+        const profile = await analyzer.analyzeDirectory(alias);
+        expect(read).not.toHaveBeenCalled();
+        expect(profile).toBeUndefined();
+      } finally { read.mockRestore(); }
+    });
+
+    it('resolves a linked home while still measuring its project subdirectory', async () => {
+      const home = path.join(dir, 'home');
+      const alias = path.join(dir, 'alias');
+      const project = path.join(home, 'project');
+      fs.mkdirSync(project, { recursive: true });
+      fs.writeFileSync(path.join(project, 'main.ts'), 'const name = "hello"');
+      fs.symlinkSync(home, alias, process.platform === 'win32' ? 'junction' : 'dir');
+      vi.stubEnv('HOME', alias);
+      vi.stubEnv('USERPROFILE', alias);
+      try {
+        expect(await analyzer.analyzeDirectory(home)).toBeUndefined();
+        expect((await analyzer.analyzeDirectory(path.join(alias, 'project')))?.quoteStyle).toBe('double');
+      } finally { vi.unstubAllEnvs(); }
+    });
+
+    it.each([['ENOENT', 'double'], ['EACCES', undefined]])('handles a home that cannot be resolved (%s)', async (code, expected) => {
+      const home = path.join(dir, 'missing-home');
+      const project = path.join(dir, 'project');
+      fs.mkdirSync(project);
+      fs.writeFileSync(path.join(project, 'main.ts'), 'const name = "hello"');
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      const realpath = fs.promises.realpath.bind(fs.promises);
+      const spy = vi.spyOn(fs.promises, 'realpath').mockImplementation((async (target: string) => {
+        if (target === home) throw Object.assign(new Error(code), { code });
+        return realpath(target);
+      }) as typeof fs.promises.realpath);
+      try {
+        expect((await analyzer.analyzeDirectory(project))?.quoteStyle).toBe(expected);
+        expect(await analyzer.analyzeDirectory(path.parse(dir).root)).toBeUndefined();
+      } finally { spy.mockRestore(); vi.unstubAllEnvs(); }
+    });
+
+    it('does not enumerate the home directory or the filesystem root', async () => {
+      const read = vi.spyOn(fs.promises, 'readdir').mockResolvedValue([]);
+      try {
+        expect(await analyzer.analyzeDirectory(os.homedir())).toBeUndefined();
+        expect(await analyzer.analyzeDirectory(path.parse(dir).root)).toBeUndefined();
+        expect(read).not.toHaveBeenCalled();
+      } finally { read.mockRestore(); }
+    });
+
+    it('walks subdirectories without synchronous directory reads', async () => {
+      for (let i = 0; i < 32; i++) fs.mkdirSync(path.join(dir, String(i)));
+      const sync = vi.spyOn(fs, 'readdirSync');
+      const asyncRead = vi.spyOn(fs.promises, 'readdir');
+      try {
+        await analyzer.analyzeDirectory(dir);
+        expect(sync).not.toHaveBeenCalled();
+        expect(asyncRead).toHaveBeenCalledTimes(33);
+      } finally {
+        sync.mockRestore();
+        asyncRead.mockRestore();
+      }
+    });
+
     it('reads an even sample of a large tree without blocking the process', async () => {
       const count = STYLE_SAMPLE_FILES * 3;
       for (let i = 0; i < count; i++) {
@@ -383,7 +483,7 @@ class MyClass {}
       expect(files.filter(file => path.basename(path.dirname(file)) === 'a')).toHaveLength(STYLE_SAMPLE_FILES / 2);
       expect(path.basename(files.at(-1)!)).toBe(`${String(count - 1).padStart(4, '0')}.ts`);
       expect(turns).toBeGreaterThan(0);
-      expect(profile.quoteStyle).toBe('single');
+      expect(profile?.quoteStyle).toBe('single');
     });
 
     it('reads every file of a small project', async () => {

@@ -61,8 +61,7 @@ avatar ni de nouvelles matières.
 
 La source est le témoin corrigé `lisa-d-salut.glb`, SHA256
 `bcafcae66aa32574bf079bb7a68197f1747f53172bd7a85348debe21420ecec1`.
-Sa provenance reste le travail TRELLIS/QuadriFlow/Blender décrit dans le rapport
-`20261017-lisa-3d-style-d/reprise-1/auteur/RAPPORT.md` du partage.
+Ce témoin a été produit avec TRELLIS, QuadriFlow et Blender.
 Les chemins absolus des extras du GLB ont été retirés du livrable.
 
 GLB + Three.js est retenu : les 19 os et le salut sont utilisables directement,
@@ -128,15 +127,21 @@ Sources primaires : [Three.js MIT](https://github.com/mrdoob/three.js/blob/r186/
 
 ## Recette réelle reproductible
 
+Depuis la racine du dépôt, après `npm run build`, adapter les deux chemins de
+Piper. Le test exige un HOME isolé dont le nom contient `_qa`. Conserver le
+chemin affiché pour retrouver les résultats.
+
 ```bash
-env HOME=<workspace>DEV/_qa/cb-mobile-lisa-3d/home \
-  LISA_QA_DIR=<workspace>DEV/_qa/cb-mobile-lisa-3d/recette \
-  LISA_QA_OUT=<workspace>DEV/_qa/cb-mobile-lisa-3d/preuves \
+work=$(mktemp -d "${TMPDIR:-/tmp}/lisa_qa.XXXXXXXX") || exit 1
+printf '%s\n' "$work"
+env HOME="$work" \
+  LISA_QA_DIR="$work/recette" \
+  LISA_QA_OUT="$work/preuves" \
   CODEBUDDY_PIPER_BIN=/path/to/piper/piper \
-  CODEBUDDY_PIPER_VOICE=/path/to/DEV/ai-stack/voice/voices/fr_FR-siwis-medium.onnx \
+  CODEBUDDY_PIPER_VOICE=/path/to/voices/fr_FR-siwis-medium.onnx \
   LISA_QA_BUILT=true \
   LISA_QA_SLOW=true \
-  lm-resizer exec -- node tests/e2e/mobile-lisa-3d.real.mjs
+  node tests/e2e/mobile-lisa-3d.real.mjs
 ```
 
 Prérequis : Linux, Xvfb/xauth, Chrome avec sandbox utilisable, ffmpeg, Piper et

@@ -21,7 +21,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from '../utils/logger.js';
 import { allowProjectConfig, isProjectConfigTrusted } from './project-trust.js';
-import { matchGlobPatterns, resolvePathPattern } from '../utils/glob-utils.js';
+import { restrictionPath } from './path-comparison.js';
+import { createPathLookup, matchesPathPattern, patternPath, relativeInsideRoot } from './protected-project-paths.js';
+import { expandBraces, globToRegex, matchGlob, matchGlobPatterns, resolvePathPattern } from '../utils/glob-utils.js';
 import { TOOL_ALIASES } from '../tools/registry/tool-alias-map.js';
 
 // ============================================================================
@@ -236,7 +238,8 @@ function matchesRule(
   toolName: string,
   primaryArg: string | null,
   projectRoot: string,
-  options: { canonicalPath?: boolean; rootFile?: boolean } = {},
+  deny = false,
+  lookup = createPathLookup(),
 ): boolean {
   const parsed = parseRule(rule);
 
@@ -255,48 +258,78 @@ function matchesRule(
     normalizePermissionToolName(toolName),
   );
 
-  if (isPathTool && (parsed.argPattern.includes('/') || parsed.argPattern.startsWith('~') || parsed.argPattern.includes('**'))) {
-    // Parse comma-separated patterns with potential negation
-    const patterns = parsed.argPattern.split(',').map(p => p.trim());
-    // Resolve path prefixes (~/, //, /)
-    const resolvedPatterns = patterns.map(p => {
-      const isNeg = p.startsWith('!');
-      const raw = isNeg ? p.slice(1) : p;
-      const resolved = resolvePathPattern(raw, projectRoot);
-      return isNeg ? `!${resolved}` : resolved;
-    });
+  if (!isPathTool) return patternToRegex(parsed.argPattern).test(primaryArg);
 
-    if (options.canonicalPath) {
-      // The argument resolved against the project root (`./x`, `src/../x`,
-      // an absolute path all become one spelling) and every pattern made
-      // absolute the same way (no prefix = relative to the project root).
-      const toPosix = (value: string): string => value.replace(/\\/g, '/');
-      const canonicalArg = toPosix(path.resolve(projectRoot, primaryArg));
-      const absolutePatterns = resolvedPatterns.map((p) => {
-        const isNeg = p.startsWith('!');
-        const raw = isNeg ? p.slice(1) : p;
-        const absolute = path.isAbsolute(raw) || /^[A-Za-z]:\//.test(raw)
-          ? raw
-          : `${toPosix(projectRoot).replace(/\/+$/, '')}/${raw}`;
-        return isNeg ? `!${absolute}` : absolute;
+  const pattern = patternPath(parsed.argPattern);
+  const glob = (value: string) => value.includes('/') || value.startsWith('~') || value.includes('**');
+  // Preserve both original refusal checks, including the old // prefix
+  // convention. In particular a raw UNC name must reach the resolver intact.
+  if (deny) {
+    const posix = (value: string) => value.replace(/\\/g, '/');
+    if (glob(parsed.argPattern)) {
+      const map = (convert: (value: string) => string) => parsed.argPattern!.split(',').map(p => {
+        const name = p.trim();
+        return name.startsWith('!') ? '!' + convert(name.slice(1)) : convert(name);
       });
-      return matchGlobPatterns(canonicalArg, absolutePatterns);
+      const resolve = (name: string) => resolvePathPattern(name, projectRoot);
+      if (matchGlobPatterns(primaryArg, map(resolve))) return true;
+      const absolute = map(name => {
+        const value = resolve(name);
+        return path.isAbsolute(value) || /^[A-Za-z]:\//.test(value)
+          ? value : posix(projectRoot).replace(/\/+$/, '') + '/' + value;
+      });
+      if (matchGlobPatterns(path.resolve(projectRoot, primaryArg), absolute)) return true;
+    } else {
+      const original = patternToRegex(parsed.argPattern);
+      if (original.test(primaryArg) || original.test(posix(path.relative(projectRoot, path.resolve(projectRoot, primaryArg))))) return true;
     }
-
-    // Normalize the primary arg for comparison
-    const normalizedArg = primaryArg.replace(/\\/g, '/');
-    return matchGlobPatterns(normalizedArg, resolvedPatterns);
+  }
+  if (glob(pattern)) {
+    const patterns = parsed.argPattern.split(',').map(p => p.trim()).map(p => {
+      const negative = p.startsWith('!');
+      const name = negative ? p.slice(1) : p;
+      const value = path.sep === '\\' && name.startsWith('\\\\')
+        ? name : resolvePathPattern(patternPath(name), projectRoot);
+      return (negative ? '!' : '') + value;
+    });
+    const raw = patternPath(primaryArg);
+    const applies = (rule: string, restricts: boolean) => {
+      const matches = (file: string, glob: string) => {
+        const value = restricts ? restrictionPath(patternPath(file)).key : patternPath(file);
+        const source = restricts ? restrictionPath(patternPath(glob)).key : patternPath(glob);
+        // Retain legacy exclusions too. Only a restriction can also interpret
+        // a POSIX backslash as a separator.
+        return (restricts && matchGlob(value, source)) ||
+          expandBraces(source).some(p => globToRegex(p).test(value));
+      };
+      const direct = matches(raw, rule);
+      if (restricts && direct) return true;
+      if (!restricts && !direct && !deny) return false;
+      return matchesPathPattern(primaryArg, rule, projectRoot, restricts, matches, lookup);
+    };
+    return patterns.some(p => !p.startsWith('!') && applies(p, deny)) &&
+      !patterns.some(p => p.startsWith('!') && applies(p.slice(1), !deny));
   }
 
-  // Fallback: simple wildcard matching for bash commands etc.
-  const regex = patternToRegex(parsed.argPattern);
-  // A file deny rule without a folder names a file of the project root,
-  // however that file is written.
-  if (isPathTool && options.rootFile) {
-    const relative = path.relative(projectRoot, path.resolve(projectRoot, primaryArg));
-    if (regex.test(relative.replace(/\\/g, '/'))) return true;
+  // Simple names refer to the project root. Keep the original wildcard
+  // grammar (including its length limit) and never fold shell arguments.
+  const test = patternToRegex(deny ? restrictionPath(pattern).key : pattern);
+  const matches = (file: string) => test.test(deny ? restrictionPath(patternPath(file)).key : patternPath(file));
+  const raw = matches(primaryArg);
+  const target = path.resolve(projectRoot, primaryArg);
+  if (deny && (raw || matches(path.relative(projectRoot, target)))) return true;
+  if (!deny && !raw) return false;
+  const root = lookup.canonical(projectRoot);
+  const real = lookup.canonical(target);
+  if (!root || !real) return false;
+  if (!deny && !pattern.includes('*')) {
+    return matchesPathPattern(target, pattern, projectRoot, false, (file, rule) => file === rule, lookup);
   }
-  return regex.test(primaryArg);
+  const relative = deny ? restrictionPath(real).relativeTo(root) : relativeInsideRoot(root, real);
+  if (relative !== null && matches(relative)) return true;
+  // A short literal in the rule may itself name an existing root file.
+  return deny && !pattern.includes('*') && matchesPathPattern(target, pattern, projectRoot, true,
+    (file, rule) => restrictionPath(file).key === restrictionPath(rule).key, lookup);
 }
 
 /**
@@ -386,14 +419,12 @@ function explainSingleCommand(
   permissions: DeclarativePermissions,
   projectRoot: string,
 ): DeclarativePermissionExplanation {
+  const lookup = createPathLookup();
   // Deny rules take precedence. A path deny also matches the canonical form of
   // the path, so `./x`, `src/../x` or the absolute path cannot slip past it.
   if (permissions.deny) {
     for (const rule of permissions.deny) {
-      if (
-        matchesRule(rule, toolName, primaryArg, projectRoot)
-        || matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true, rootFile: true })
-      ) {
+      if (matchesRule(rule, toolName, primaryArg, projectRoot, true, lookup)) {
         logger.debug(`Declarative deny: ${toolName} matched rule "${rule}"`);
         return { decision: 'deny', matchedRule: rule };
       }
@@ -404,10 +435,7 @@ function explainSingleCommand(
   // the canonical form, so `src/../package.json` is not covered by `src/**`.
   if (permissions.allow) {
     for (const rule of permissions.allow) {
-      if (
-        matchesRule(rule, toolName, primaryArg, projectRoot)
-        && matchesRule(rule, toolName, primaryArg, projectRoot, { canonicalPath: true })
-      ) {
+      if (matchesRule(rule, toolName, primaryArg, projectRoot, false, lookup)) {
         logger.debug(`Declarative allow: ${toolName} matched rule "${rule}"`);
         return { decision: 'allow', matchedRule: rule };
       }

@@ -14,7 +14,7 @@ import * as os from 'os';
 import { logger } from '../utils/logger.js';
 import { writeJsonAtomicSync } from '../utils/atomic-write.js';
 import { getHomeCredentialRoots } from './secret-files.js';
-import { isPathInside, isSamePath } from './path-comparison.js';
+import { exactPath, restrictionPath } from './path-comparison.js';
 import { canonicalViaExistingAncestor, realPathOf } from './protected-project-paths.js';
 
 const CONFIG_DIR = path.join(os.homedir(), '.codebuddy');
@@ -69,7 +69,7 @@ function recordedForms(target: string): string[] {
 
 /** Same folder, or below it. Working at the root of a disk never opens the whole disk. */
 function isWithinFolder(form: string, folder: string): boolean {
-  return isSamePath(form, folder) || (path.dirname(folder) !== folder && isPathInside(form, folder));
+  return path.dirname(folder) === folder ? exactPath(form).same(folder) : exactPath(form).inside(folder);
 }
 
 export class TrustFolderManager {
@@ -107,7 +107,7 @@ export class TrustFolderManager {
     // A system folder is not trusted that way. The home directory still is: a
     // terminal often starts there, and refusing it would stop every file tool.
     const cwd = process.cwd();
-    if (this.isBlocked(cwd) && !isSamePath(realForm(cwd), realForm(os.homedir()))) return false;
+    if (this.isBlocked(cwd) && !exactPath(realForm(cwd)).same(realForm(os.homedir()))) return false;
     return inside(cwd) || inside(realForm(cwd));
   }
 
@@ -143,20 +143,14 @@ export class TrustFolderManager {
    * in `tool-handler.ts`. Returning true here never authorizes a write.
    */
   isReadableSkillsPath(targetPath: string): boolean {
-    let resolved: string;
-    try {
-      resolved = fs.realpathSync(targetPath);
-    } catch {
-      resolved = path.resolve(targetPath);
-    }
-    const skillsRoot = (() => {
-      try {
-        return fs.realpathSync(SKILLS_READ_DIR);
-      } catch {
-        return path.resolve(SKILLS_READ_DIR);
-      }
-    })();
-    return resolved === skillsRoot || resolved.startsWith(skillsRoot + path.sep);
+    const root = canonicalViaExistingAncestor(SKILLS_READ_DIR);
+    const target = canonicalViaExistingAncestor(targetPath);
+    if (!root || !target || !exactPath(target).inside(root)) return false;
+    // Keep the original read exception narrow even for a missing leaf.
+    const original = (name: string) => {
+      try { return fs.realpathSync(name); } catch { return path.resolve(name); }
+    };
+    return exactPath(original(targetPath)).inside(original(SKILLS_READ_DIR));
   }
 
   /**
@@ -165,8 +159,8 @@ export class TrustFolderManager {
   isBlocked(dirPath: string): boolean {
     const resolved = path.resolve(dirPath);
     // A link, a macOS `/private` path or a Windows second name is the same folder.
-    return ALWAYS_BLOCKED.some(blocked => isSamePath(resolved, path.resolve(blocked)) ||
-      isSamePath(realForm(resolved), realForm(blocked)));
+    return ALWAYS_BLOCKED.some(blocked => restrictionPath(resolved).same(path.resolve(blocked)) ||
+      restrictionPath(realForm(resolved)).same(realForm(blocked)));
   }
 
   /**
@@ -197,7 +191,7 @@ export class TrustFolderManager {
     const secrets = getHomeCredentialRoots().flatMap(secret => [secret, realForm(secret)]);
     for (const root of [lexical, canonical]) {
       if (this.isBlocked(root) ||
-        secrets.some(secret => isPathInside(root, secret) || isPathInside(secret, root))) return false;
+        secrets.some(secret => restrictionPath(root).inside(secret) || restrictionPath(secret).inside(root))) return false;
     }
     this.sessionFolders.add(canonical);
     return true;
@@ -211,7 +205,7 @@ export class TrustFolderManager {
     // Stale approvals can be removed too. Resolving an entry is safe here: it only takes trust away.
     const forms = [resolved, ...recordedForms(resolved)];
     const removed = [...this.trustedFolders].filter(folder =>
-      forms.some(form => isSamePath(folder, form)) || isSamePath(realForm(folder), realForm(resolved)));
+      forms.some(form => restrictionPath(folder).same(form)) || restrictionPath(realForm(folder)).same(realForm(resolved)));
     for (const folder of removed) this.trustedFolders.delete(folder);
     if (removed.length > 0) this.save();
     return removed.length > 0;

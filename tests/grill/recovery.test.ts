@@ -316,6 +316,7 @@ describe('independent review regressions', () => {
     const events: GrillEvent[] = [];
     try {
       await new GrillSession(fake(reads('fact.txt'), tree()), 'App', cwd, 'en', e => events.push(e)).start();
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(true);
       expect(events.at(-1)?.content).toContain('ERROR');
       expect(events.at(-1)?.content).not.toContain('RACE-MARKER');
     } finally { spy.mockRestore(); }

@@ -5,7 +5,7 @@
 | `moonshotai/kimi-k3` | oui | OK | 4.1 s |  |
 | `mistralai/mistral-nemotron` | oui | TimeoutError | 25.1 s | The read operation timed out |
 | `nvidia/llama-3.3-nemotron-super-49b-v1` | oui | OK | 0.4 s | OK |
-| `nvidia/llama-3.1-nemotron-ultra-253b-v1` | oui | HTTP 404 | 0.1 s | {"status":404,"title":"Not Found","detail":"Function '84bf12ff-edbd-4435-baea-0fa6a7453d2e': Not found for account 'ZMKZ5LOsvfOvxiekHqQYNaCfgmPooHMUBEQVFDCS3x8' |
+| `nvidia/llama-3.1-nemotron-ultra-253b-v1` | oui | HTTP 404 | 0.1 s | {"status":404,"title":"Not Found","detail":"Function '84bf12ff-edbd-4435-baea-0fa6a7453d2e': Not found for account '<redacted>' |
 | `z-ai/glm-5.2` | NON | HTTP 410 | 0.1 s | {"type":"about:blank","title":"Gone","status":410,"detail":"The model 'z-ai/glm-5.2' has reached its end of life on 2026-08-21T09:00:00Z and is no longer availa |
 | `minimaxai/minimax-m2.7` | NON | HTTP 410 | 0.1 s | {"type":"about:blank","title":"Gone","status":410,"detail":"The model 'minimaxai/minimax-m2.7' has reached its end of life on 2026-07-27T00:00:00Z and is no lon |
 | `google/gemma-4-31b-it` | oui | TimeoutError | 25.1 s | The read operation timed out |
@@ -19,7 +19,7 @@
 | `stepfun-ai/step-3.7-flash` | oui | OK | 3.0 s |  |
 | `deepseek-ai/deepseek-v4-pro` | NON | HTTP 410 | 0.1 s | {"type":"about:blank","title":"Gone","status":410,"detail":"The model 'deepseek-ai/deepseek-v4-pro' has reached its end of life on 2026-08-07T09:00:00Z and is n |
 | `deepseek-ai/deepseek-v4-flash` | NON | HTTP 410 | 0.1 s | {"type":"about:blank","title":"Gone","status":410,"detail":"The model 'deepseek-ai/deepseek-v4-flash' has reached its end of life on 2026-08-07T09:00:00Z and is |
-| `moonshotai/kimi-k2.6` | oui | HTTP 404 | 0.2 s | {"status":404,"title":"Not Found","detail":"Function '23d4f03a-b8a6-4adb-a183-7daa083a09cc': Not found for account 'ZMKZ5LOsvfOvxiekHqQYNaCfgmPooHMUBEQVFDCS3x8' |
+| `moonshotai/kimi-k2.6` | oui | HTTP 404 | 0.2 s | {"status":404,"title":"Not Found","detail":"Function '23d4f03a-b8a6-4adb-a183-7daa083a09cc': Not found for account '<redacted>' |
 | `openai/gpt-oss-120b` | oui | TimeoutError | 25.1 s | The read operation timed out |
 | `openai/gpt-oss-20b` | oui | OK | 0.4 s |  |
 | `nvidia/nemotron-3-super-120b-a12b` | oui | OK | 1.3 s | The user says: "Réponds |

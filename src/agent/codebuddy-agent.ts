@@ -964,11 +964,13 @@ export class CodeBuddyAgent extends BaseAgent {
    * This is called at the start of every message processing cycle.
    */
   private _dmProviderWired = false;
+  private docsProviderWired = false;
   private ensureDecisionMemoryProvider(): void {
-    if (this._dmProviderWired) return;
-    this._dmProviderWired = true;
     // Skip in test environment to avoid expensive module loading
     if (typeof process !== 'undefined' && process.env[clientRuntime.agentEnv.nodeEnv] === 'test') return;
+    if (!this.docsProviderWired) void this.wireDocsProvider();
+    if (this._dmProviderWired) return;
+    this._dmProviderWired = true;
     // Fire-and-forget: wires the provider once the module is loaded.
     // The executor will skip decision memory injection until the provider is set.
     import('../memory/decision-memory.js').then(({ getDecisionMemory }) => {
@@ -1308,24 +1310,31 @@ export class CodeBuddyAgent extends BaseAgent {
         }
       });
     }).catch((e) => { logger.debug('Code graph context provider load failed (optional)', { error: String(e) }); });
+  }
 
-    // Wire docs context provider into executor + reasoning middleware
-    import('../docs/docs-context-provider.js').then(async ({ getDocsContextProvider }) => {
-      const docsProvider = getDocsContextProvider();
-      await docsProvider.loadDocsIndex(process.cwd());
-      if (docsProvider.isLoaded) {
-        const provider = (message: string) => docsProvider.getRelevantContext(message);
-        setDocsContextProvider(provider);
-        // Also wire into reasoning middleware + workflow guard
-        import('./middleware/reasoning-middleware.js').then(({ setReasoningDocsProvider }) => {
-          setReasoningDocsProvider(provider);
-        }).catch(err => logger.debug('Optional init failed', { error: String(err) }));
-        import('./middleware/workflow-guard.js').then(({ setWorkflowGuardDocsProvider }) => {
-          setWorkflowGuardDocsProvider(provider);
-        }).catch(err => logger.debug('Optional init failed', { error: String(err) }));
-        logger.debug('Docs context provider wired into executor + reasoning');
+  // A missing index or a failed optional import must not disable later turns.
+  private async wireDocsProvider(): Promise<void> {
+    this.docsProviderWired = true;
+    try {
+      const docs = await this.promptBuilder.getProjectDocs();
+      if (!docs.isLoaded) {
+        this.docsProviderWired = false;
+        return;
       }
-    }).catch(err => logger.debug('Optional init failed', { error: String(err) }));
+      const provider = (message: string) =>
+        docs.projectRoot === process.cwd() ? docs.getRelevantContext(message) : null;
+      setDocsContextProvider(provider);
+      const [reasoning, workflow] = await Promise.all([
+        import('./middleware/reasoning-middleware.js'),
+        import('./middleware/workflow-guard.js'),
+      ]);
+      reasoning.setReasoningDocsProvider(provider);
+      workflow.setWorkflowGuardDocsProvider(provider);
+      logger.debug('Docs context provider wired into executor + reasoning');
+    } catch (err) {
+      this.docsProviderWired = false;
+      logger.debug('Docs context provider load failed (optional)', { error: String(err) });
+    }
   }
 
   private applySkillMatching(message: string): void {

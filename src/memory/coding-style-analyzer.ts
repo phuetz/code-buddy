@@ -8,6 +8,7 @@
 
 import { logger } from '../utils/logger.js';
 import * as fs from 'fs';
+import { homedir } from 'node:os';
 import * as path from 'path';
 
 export interface CodingStyleProfile {
@@ -36,6 +37,21 @@ export interface ImportPattern {
 /** Conventions show in a sample. A whole tree froze the start for seconds on Windows. */
 export const STYLE_SAMPLE_FILES = 200;
 
+function isTestFile(file: string): boolean {
+  const name = path.basename(file);
+  if (name.includes('.test.') || name.includes('.spec.')) return true;
+  // Only project-relative paths have a known boundary for test directories.
+  return !path.isAbsolute(file) && path.dirname(file).split(path.sep)
+    .some(part => /^(?:tests?|__tests__|specs?)$/i.test(part));
+}
+
+function sample(files: string[], count: number): string[] {
+  if (files.length <= count) return files;
+  if (count === 1) return [files[0]!];
+  const step = (files.length - 1) / (count - 1);
+  return Array.from({ length: count }, (_, i) => files[Math.round(i * step)]!);
+}
+
 export class CodingStyleAnalyzer {
   /**
    * Analyze a single file's content using regex heuristics.
@@ -56,8 +72,7 @@ export class CodingStyleAnalyzer {
     result.namingConventions = this.detectNamingConventions(content);
     result.typeAnnotationDensity = this.detectTypeAnnotationDensity(content);
 
-    const ext = path.extname(filePath);
-    if (filePath.includes('.test.') || filePath.includes('.spec.')) {
+    if (isTestFile(filePath)) {
       result.testingPattern = this.detectTestingPattern(content);
     }
 
@@ -68,35 +83,61 @@ export class CodingStyleAnalyzer {
    * Analyze multiple files and merge into a unified profile by majority voting.
    */
   async analyzeFiles(filePaths: string[]): Promise<CodingStyleProfile> {
+    return this.mergeProfiles(await this.readProfiles(filePaths));
+  }
+
+  private async readProfiles(filePaths: string[], root?: string): Promise<Partial<CodingStyleProfile>[]> {
     const partials: Partial<CodingStyleProfile>[] = [];
 
     for (const filePath of filePaths) {
       try {
         const content = await fs.promises.readFile(filePath, 'utf-8');
-        const partial = this.analyzeContent(content, filePath);
-        partials.push(partial);
+        if (content.trim()) partials.push(this.analyzeContent(content, root ? path.relative(root, filePath) : filePath));
       } catch (_err) {
         logger.debug(`Failed to read file for style analysis: ${filePath}`);
       }
     }
 
-    return this.mergeProfiles(partials);
+    return partials;
   }
 
   /**
    * Find the matching files recursively and analyze them, or an even sample
    * over the sorted tree when there are more than STYLE_SAMPLE_FILES.
+   * Omit the profile when the scan is skipped or yields no usable content.
    */
   async analyzeDirectory(
     dirPath: string,
     extensions: string[] = ['.ts', '.tsx', '.js', '.jsx']
-  ): Promise<CodingStyleProfile> {
-    const files = this.findFilesRecursively(dirPath, extensions);
-    if (files.length <= STYLE_SAMPLE_FILES) return this.analyzeFiles(files);
+  ): Promise<CodingStyleProfile | undefined> {
+    const requested = path.resolve(dirPath);
+    if (requested === path.parse(requested).root || requested === path.resolve(homedir())) return undefined;
+    const [root, home] = await Promise.all([
+      fs.promises.realpath(requested).catch(() => undefined),
+      // A missing home cannot be the project. Any other failure stays closed.
+      fs.promises.realpath(homedir()).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : undefined),
+    ]);
+    if (!root || home === undefined || root === path.parse(root).root) return undefined;
+    if (home !== null && path.relative(home, root) === '') return undefined;
+
+    const files: string[] = [];
+    await this.findFilesRecursively(root, extensions, files);
+    const selected = files.length > STYLE_SAMPLE_FILES ? this.sampleFiles(files, root) : files;
+    const partials = await this.readProfiles(selected, root);
+    return partials.length ? this.mergeProfiles(partials) : undefined;
+  }
+
+  private sampleFiles(files: string[], root: string): string[] {
     files.sort();
-    // From the first to the last path: test folders often sort last.
-    const step = (files.length - 1) / (STYLE_SAMPLE_FILES - 1);
-    return this.analyzeFiles(Array.from({ length: STYLE_SAMPLE_FILES }, (_, i) => files[Math.round(i * step)]!));
+    // A fixed stride can skip every colocated test. Sample the two groups
+    // proportionally, retaining their endpoints whenever possible.
+    const tests: string[] = [], sources: string[] = [];
+    for (const file of files) (isTestFile(path.relative(root, file)) ? tests : sources).push(file);
+    const testCount = Math.max(Math.min(2, tests.length), Math.min(
+      STYLE_SAMPLE_FILES - Math.min(2, sources.length),
+      Math.round(STYLE_SAMPLE_FILES * tests.length / files.length),
+    ));
+    return [...sample(tests, testCount), ...sample(sources, STYLE_SAMPLE_FILES - testCount)].sort();
   }
 
   /**
@@ -452,11 +493,9 @@ export class CodingStyleAnalyzer {
     };
   }
 
-  private findFilesRecursively(dirPath: string, extensions: string[]): string[] {
-    const results: string[] = [];
-
+  private async findFilesRecursively(dirPath: string, extensions: string[], results: string[]): Promise<void> {
     try {
-      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
 
       for (const entry of entries) {
         const fullPath = path.join(dirPath, entry.name);
@@ -473,7 +512,7 @@ export class CodingStyleAnalyzer {
           ) {
             continue;
           }
-          results.push(...this.findFilesRecursively(fullPath, extensions));
+          await this.findFilesRecursively(fullPath, extensions, results);
         } else if (entry.isFile()) {
           const ext = path.extname(entry.name);
           if (extensions.includes(ext)) {
@@ -484,8 +523,6 @@ export class CodingStyleAnalyzer {
     } catch (_err) {
       logger.debug(`Failed to read directory: ${dirPath}`);
     }
-
-    return results;
   }
 
   private formatIndentation(indentation: string): string {

@@ -48,15 +48,12 @@ Scenebuilder. Références :
 Référence visuelle :
 [`designs/code-buddy-flow-studio-concept.png`](designs/code-buddy-flow-studio-concept.png).
 
-Audit de parité et backlog vérifié :
-Internal validation record (not included in the public tree).
-
 ## Production hybride avec un catalogue compagnon et YouTube
 
 La production commerciale n'utilise pas un moteur unique :
 
 - LongCat sur GPU node anime les avatars parlants et synchronise chaque langue ;
-- ComfyUI sur GPU node produit le volume, avec Minstar comme secours ;
+- ComfyUI sur GPU node produit le volume, avec un second poste en secours ;
 - Google Flow/Veo est réservé aux plans publics `safe` sans parole : variations,
   plans cinématiques et quelques plans premium ;
 - les médias `sensual` et `explicit` restent sur l'infrastructure contrôlée par le
@@ -67,78 +64,16 @@ Flow est un handoff assisté par navigateur : il ne tente pas de transformer les
 crédits de l'abonnement Google AI Ultra en crédits API, ne se connecte pas au
 compte et ne publie rien automatiquement.
 
-Depuis la racine du projet contenant le dossier `youtube-shorts-workspace`, préparer un seul Short en simulation :
-
-```bash
-npx tsx ~/code-buddy/scripts/mysoulmate/export-google-flow-batch.ts \
-  --model fast \
-  --remaining-credits 25000 \
-  --max-credits 100
-```
-
-Ajouter `--write` écrit uniquement le manifeste local sous
-`youtube-shorts-workspace/google-flow/`. `--all` doit rester explicite ; sans ce
-flag, le premier Short seulement est préparé. Chaque image est confinée dans
-`companion-image-cache`, relue sans suivre de lien symbolique et comparée au
-SHA-256 du plan. Les plans visuels identiques partagés par plusieurs langues sont
-dédupliqués avant l'estimation.
-
-Le handoff Flow V2 est lié au SHA-256 canonique du plan V3 et porte sa propre
-empreinte. Après une génération effectuée manuellement dans Flow, placer
-exactement un fichier `<job-id>.mp4` par job dans un répertoire local, puis
-importer sans connexion ni appel fournisseur :
-
-```bash
-npx tsx scripts/mysoulmate/import-google-flow-results.ts \
-  --handoff youtube-shorts-workspace/google-flow/<batch>.json \
-  --results-dir /chemin/absolu/resultats-flow \
-  --output-dir /chemin/absolu/imports-flow
-```
-
-L'import relit les fichiers avec `NOFOLLOW`, vérifie ratio et durée via
-`ffprobe`, supprime toute piste audio avec `ffmpeg`, reprobe le résultat puis
-écrit un reçu immuable `pending-human-review`. La revue exige l'empreinte du
-reçu affiché et tous les contrôles explicites :
-
-```bash
-npx tsx scripts/mysoulmate/review-google-flow-results.ts \
-  --receipt /chemin/imports-flow/<batch>/receipt.json \
-  --receipt-sha <sha256-du-recu> \
-  --reviewer "Relecteur" --reason "Contrôle image par image" \
-  --checks identity,anatomy,motion,cleanEnd,noSpeech,noTextOrLogo,safeContent
-```
-
-Cette approbation autorise seulement le montage local. Elle ne soumet aucun job,
-ne consomme aucun crédit et ne publie rien.
-
-Le rendu LongCat commercial possède un preflight sans génération :
-
-```bash
-npx tsx ~/code-buddy/scripts/mysoulmate/render-youtube-short-batch.ts \
-  --plan ./youtube-shorts-workspace/plan.json \
-  --all --preflight
-```
-
-Il valide la durée finale après fondus, les sources et leurs empreintes, les
-profils vocaux localisés et leur provenance, puis la capacité du worker. Le
+Le processus de production décrit ici utilise des scripts non distribués.
+Pour les commandes disponibles dans le dépôt, voir le [guide du pilote Flow](google-flow-driver.md).
+Vérifier les sources, les durées, les empreintes et les droits des voix avant le montage. Le
 registre reste local dans `~/.codebuddy/voice-rights-registry.json`. Le fichier
 [`specs/voice/voice-rights-registry.example.json`](specs/voice/voice-rights-registry.example.json)
 est volontairement non approuvé : chaque profil doit être relié à une preuve de
 licence réellement revue avant d'obtenir le statut et le scope commerciaux.
 
 Après rendu, le gate technique vérifie le master vertical, les trois clips, les
-droits, les codecs, l'audio, les images noires, le VTT et tous les SHA-256. La
-revue humaine puis le bundle privé sont deux commandes séparées :
-
-```bash
-npx tsx scripts/mysoulmate/review-youtube-master.ts technical --video /chemin/master.mp4
-npx tsx scripts/mysoulmate/review-youtube-master.ts review \
-  --video /chemin/master.mp4 --reviewer "Relecteur" --reason "Master vérifié" \
-  --checks voice,lipSync,identity,anatomy,captions,disclosure,editorial
-npx tsx scripts/mysoulmate/review-youtube-master.ts bundle \
-  --video /chemin/master.mp4 --review-receipt /chemin/master.mp4.review.<sha>.json \
-  --output-dir /chemin/bundles-prives
-```
+droits, les codecs, l'audio, les images noires, le VTT et tous les SHA-256. La revue humaine précède la création du bundle privé.
 
 Le bundle porte toujours `visibility: private` et `autoPublish: false`. Il ne
 contient aucun client OAuth ni action d'upload.

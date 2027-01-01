@@ -81,7 +81,7 @@ describe('security audit scope and profile option', () => {
     expect(report.passed).toBe(false);
     expect(report.status).toBe('failed');
     expect(report.effectiveProjectDir).toBeNull();
-    expect(report.effectiveProfileDir).toBe(realpathSync(profile));
+    expect(report.effectiveProfileDir).toBe(realpathSync.native(profile));
     expect(report.findings.map((item) => item.checkId)).toContain('audit.scope.inaccessible');
     expect(formatSecurityAuditText(report).startsWith('Security audit: passed')).toBe(false);
   });
@@ -105,8 +105,8 @@ describe('security audit scope and profile option', () => {
     const report = audit(profile, project);
     expect(report.passed).toBe(true);
     expect(report.status).toBe('passed');
-    expect(report.effectiveProfileDir).toBe(realpathSync(profile));
-    expect(report.effectiveProjectDir).toBe(realpathSync(project));
+    expect(report.effectiveProfileDir).toBe(realpathSync.native(profile));
+    expect(report.effectiveProjectDir).toBe(realpathSync.native(project));
     expect(report.profileDir).toBe(profile);
     expect(report.projectDir).toBe(project);
   });
@@ -297,7 +297,7 @@ describe('security audit critical suppressions and incomplete checks', () => {
 
   it('fails if a measured skill becomes unreadable during the firewall scan', () => {
     const { profile, project } = workspace();
-    const dir = path.join(realpathSync(profile), 'skills', 'demo', 'references');
+    const dir = path.join(realpathSync.native(profile), 'skills', 'demo', 'references');
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(path.join(dir, '..', 'SKILL.md'), '# note\n', { mode: 0o600 });
     expect(audit(profile, project).passed).toBe(true);
@@ -470,7 +470,7 @@ describe('security audit through the real CLI entry point', () => {
     expect(report.passed).toBe(false);
     expect(report.findings?.map((item) => item.checkId)).toContain('profile.directory.world_writable');
     expect(report.profileDir).not.toBe('core');
-    expect(report.effectiveProfileDir).toBe(realpathSync(profile));
+    expect(report.effectiveProfileDir).toBe(realpathSync.native(profile));
   }, 180000);
 });
 

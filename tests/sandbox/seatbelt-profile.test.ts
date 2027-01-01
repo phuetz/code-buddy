@@ -124,6 +124,21 @@ describe.skipIf(process.platform === 'win32')('generateSeatbeltProfile', () => {
     }
   });
 
+  it('denies both names of an existing external profile reached through a link', () => {
+    const name = 'external-profile';
+    fs.mkdirSync(path.join(realRoot, name));
+    vi.stubEnv('CODEBUDDY_HOME', path.join(linkRoot, name));
+    try {
+      const profile = generateSeatbeltProfile(config({}));
+      for (const root of [linkRoot, realRoot]) {
+        for (const match of ['literal', 'subpath']) {
+          const deny = `(deny file-read* file-write* (${match} "${path.join(root, name)}"))`;
+          expect(profile.indexOf(deny), deny).toBeGreaterThan(profile.indexOf('(allow file-read*)'));
+        }
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('hides imported scripts and grants only one literal read for one invocation', () => {
     const skills = path.join(realRoot, 'skills');
     const scripts = path.join(skills, 'imported-probe', 'scripts');

@@ -19,7 +19,8 @@ import {
 } from './security-patterns.js';
 import * as fs from 'node:fs';
 import { commandCredentialGuard, isEnvTemplate, isWindowsCredentialPattern } from '../../security/secret-files.js';
-import { isPathInside, pathForPlatform } from '../../security/path-comparison.js';
+import { createPathLookup } from '../../security/protected-project-paths.js';
+import { restrictionPath, pathForPlatform } from '../../security/path-comparison.js';
 import { analyzeShellCommand, refusalWords, type CommandAnalysis } from '../../security/command-analysis.js';
 import { type ParsedCommand } from '../../security/bash-parser.js';
 import { DANGEROUS_COMMANDS } from '../../security/dangerous-command-data.js';
@@ -125,7 +126,12 @@ export function hasShellBypassFeatures(command: string): { bypass: boolean; reas
 export type CommandValidation = { valid: boolean; reason?: string; unknown?: never }
   | { valid: false; unknown: true; reason: string };
 
-type ValidationOptions = { allowEnvironmentInspection?: boolean; cwd?: string; parsed?: CommandAnalysis };
+type ValidationOptions = {
+  allowEnvironmentInspection?: boolean;
+  cwd?: string;
+  parsed?: CommandAnalysis;
+  checkRestrictions?: (blockedForms: ReturnType<typeof createPathLookup>['blockedForms']) => CommandValidation;
+};
 
 export function validateCommand(command: string, shell?: string, options: ValidationOptions = {}): CommandValidation {
   command = joinCommandLines(command, shell);
@@ -135,6 +141,9 @@ export function validateCommand(command: string, shell?: string, options: Valida
   let parsed: CommandAnalysis;
   try { parsed = options.parsed ?? analyzeShellCommand(command, options.cwd, shell); }
   catch { return { valid: false, reason: 'Shell parser failed unexpectedly; command refused' }; }
+  const lookup = createPathLookup();
+  const restrictions = options.checkRestrictions?.(lookup.blockedForms);
+  if (restrictions && !restrictions.valid && !restrictions.unknown) return restrictions;
   const denyVerdict = checkUserDenyRules(command, options.cwd, parsed);
   if (denyVerdict.denied) {
     return {
@@ -174,12 +183,14 @@ export function validateCommand(command: string, shell?: string, options: Valida
   // `cat $HOME/.ssh/id_rsa`.
   const commandVariants = parsed.variants;
   for (const blockedPath of BLOCKED_PATHS) {
-    const isWindowsPath = blockedPath.includes('\\');
-    const containsBlockedPath = isWindowsPath
-      ? commandVariants.some((variant) =>
-          variant.replace(/\//g, '\\').toLowerCase().includes(blockedPath.toLowerCase()),
-        )
-      : commandVariants.some((variant) => variant.includes(blockedPath));
+    const forms = lookup.blockedForms(blockedPath);
+    const containsBlockedPath = forms.some(form => {
+      const normalize = form.includes('\\')
+        ? (value: string) => restrictionPath(value.replace(/\//g, '\\')).key.toLowerCase()
+        : (value: string) => restrictionPath(value).key;
+      const blocked = normalize(form);
+      return commandVariants.some(variant => normalize(variant).includes(blocked));
+    });
     if (containsBlockedPath) {
       auditLogger.logCommandValidation({ command, valid: false, reason: `Protected path: ${blockedPath}`, source: 'command-validator' });
       return {
@@ -239,6 +250,8 @@ export function validateCommand(command: string, shell?: string, options: Valida
     };
   }
 
+  // A reviewable result must never hide an absolute refusal above.
+  if (restrictions?.unknown) return restrictions;
   auditLogger.logCommandValidation({ command, valid: true, source: 'command-validator' });
   return { valid: true };
 }
@@ -360,7 +373,7 @@ export function findCredentialPathInCommand(
     if (scaffold && index === 1 && paths.basename(normalized) === '.env' && normalized === canonical) continue;
     for (const file of new Set([normalized, canonical])) {
       if (isSecret(file) || tokenNamesSecret(file, paths, isSecret)) return token;
-      if (!roots.some(root => isPathInside(file, root, platform))) continue;
+      if (!roots.some(root => restrictionPath(file, platform).inside(root))) continue;
       if (directory && (!single || !/^(cd|set-location)$/.test(single.name))) return token;
       if (/[*?[\]{}]/.test(file) || (reader && /[$`]/.test(token))) return token;
       if (!reader || directory || !/[\\/]/.test(token) && platform !== process.platform) continue;

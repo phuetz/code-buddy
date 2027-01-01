@@ -1,7 +1,7 @@
 # Agentic loop + goal feature: Hermes Agent ↔ Code Buddy (2026-06-16)
 
 Comparative audit of **(a)** the core agentic loop and **(b)** the autonomous "goal" feature in
-[Hermes Agent](https://github.com/) (`~/hermes-agent`, Python) vs Code Buddy (this repo, TS), plus the
+Hermes Agent (Python) vs Code Buddy (this repo, TS), plus the
 improvements shipped from it. Companion to [`hermes-openclaw-parity.md`](./hermes-openclaw-parity.md).
 
 ## A. Agentic loop
@@ -59,7 +59,7 @@ adapter (`src/desktop/codebuddy-engine-adapter.ts` loops `maybeContinueGoalAfter
 ### Real verification — reproduced 2026-06-16 (all real / no-mock)
 
 The claims below were each re-run from scratch; the earlier draft only proved *turn-0 emission*
-(`turnsUsed:0`), not the loop. Evidence is in `docs/qa/code-buddy-studio/`.
+(`turnsUsed:0`), not the loop.
 
 **A. The Ralph loop itself — headless `buddy goal` on a free local Ollama actor+judge
 (`qwen3.5-ctx32k`, $0):**

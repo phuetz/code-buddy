@@ -2,9 +2,12 @@ import { execFileSync } from 'child_process';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import electron from 'vite-plugin-electron';
-import { resolve } from 'path';
+import { dirname, resolve } from 'path';
+import { fileURLToPath } from 'node:url';
 import { builtinModules } from 'module';
 import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+
+const configDir = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Copy auxiliary main-process assets (Python workers, native helpers)
@@ -14,8 +17,8 @@ import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
 function copyMainAssets(): Plugin {
   const sources = [
     {
-      from: resolve(__dirname, 'src/main/voice/transcribe-worker.py'),
-      to: resolve(__dirname, 'dist-electron/main/transcribe-worker.py'),
+      from: resolve(configDir, 'src/main/voice/transcribe-worker.py'),
+      to: resolve(configDir, 'dist-electron/main/transcribe-worker.py'),
     },
   ];
   return {
@@ -90,7 +93,7 @@ const ignoredWatchPaths = [
 /** Révision git courte du dépôt construit ; vide hors dépôt (archive source, paquet). */
 function buildCommit(): string {
   try {
-    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: configDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   } catch {
     return '';
   }
@@ -101,14 +104,19 @@ export default defineConfig({
     react(),
     electron([
       {
-        entry: 'src/main/index.ts',
+        // Separate CJS entries for worker_threads and its --import notifier.
+        entry: [
+          'src/main/index.ts',
+          '../src/utils/windows-tree-worker.ts',
+          '../src/utils/windows-tree-exit.ts',
+        ],
         onstart(args) {
           args.startup();
         },
         vite: {
           plugins: [copyMainAssets()],
           resolve: {
-            alias: { '@codebuddy': resolve(__dirname, '..', 'src') },
+            alias: { '@codebuddy': resolve(configDir, '..', 'src') },
           },
           build: {
             outDir: 'dist-electron/main',
@@ -145,10 +153,10 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
-      '@main': resolve(__dirname, 'src/main'),
-      '@renderer': resolve(__dirname, 'src/renderer'),
-      '@codebuddy': resolve(__dirname, '..', 'src'),
+      '@': resolve(configDir, 'src'),
+      '@main': resolve(configDir, 'src/main'),
+      '@renderer': resolve(configDir, 'src/renderer'),
+      '@codebuddy': resolve(configDir, '..', 'src'),
     },
   },
   server: {

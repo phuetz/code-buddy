@@ -7,18 +7,19 @@ The working repository can retain private coordination and QA material. Do not p
 3. Choose a new output directory and a new report path outside that directory:
 
 ```bash
+work=$(mktemp -d) || exit 1
 python3 scripts/export-public-tree.py --revision HEAD \
-  --out _qa/public-candidate --report _qa/public-candidate-scan.json
+  --out "$work/public-candidate" --report "$work/scan.json"
 ```
 
-The destination must not exist. The script exports tracked files only, refuses links and unsafe archive paths, normalizes source permissions, runs the personal-data scanner with offline OCR, then runs gitleaks with redacted reporting. It also checks all retained Markdown and HTML files recursively for links to excluded targets; such links fail the export. Nonzero exit means the tree is not accepted. The report records the source revision and a digest of paths, modes and contents. Existing gitleaks fingerprints for intentional test fixtures stay active: a zero configured scan does not mean a zero raw fixture count.
+The destination must not exist. The script exports tracked files only, refuses links and unsafe archive paths, normalizes source permissions, runs the personal-data scanner with offline OCR, then runs gitleaks with redacted reporting. It also checks all retained Markdown and HTML files recursively for links to excluded targets; such links fail the export. The same check reads raw text in the guides, including examples in code blocks and inline code, nested documentation, the root README files and the changelog. It reports the file, line and rule without copying the offending text. Run `python3 scripts/check-public-links.py --public-policy` on your working tree before export. Nonzero exit means the tree is not accepted. The report records the source revision and a digest of paths, modes and contents. Existing gitleaks fingerprints for intentional test fixtures stay active: a zero configured scan does not mean a zero raw fixture count.
 
 Dependencies: Python 3, Pillow, ffprobe, Tesseract (`eng` and `fra`) and gitleaks on `PATH`. No model, account or network is used. OCR is heuristic and currently reads the first frame of images; audio/video checks cover metadata. Review the actual public media visually.
 
-Run `python3 scripts/check-public-links.py --root _qa/public-candidate` too for the separate file and anchor check. Re-run the fresh installation/build and first-contact CLI checks in the exported directory before using it.
+Run `python3 scripts/check-public-links.py --root "$work/public-candidate"` too for the separate file and anchor check. Re-run the fresh installation/build and first-contact CLI checks in the exported directory before using it.
 
 The owner reviews the tree, chooses the public author identity and makes the new root commit separately. Never push a branch from the private history as the publication step.
 
 ## Candidate and published packaging
 
-The source version in `package.json` is 2.4.0, pending publication. The Homebrew formula deliberately continues to pin the last published 2.2.0 tarball and its verified checksum. Update both only after the new tarball exists. The AUR candidate recipe also needs its final source checksum before distribution. Neither package-manager installation has been validated for this version.
+The source version in `package.json` is 2.4.1, pending publication. The Homebrew formula still pins the published 2.2.0 tarball and its verified checksum. Update both together, from a tarball that is already published. The AUR candidate recipe also needs its final source checksum before distribution. Neither package-manager installation has been validated for this version.

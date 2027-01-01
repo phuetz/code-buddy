@@ -1,9 +1,9 @@
-# Notes historiques du candidat C08
+# Notes historiques du candidat du 4 novembre
 
 Source : `d3310efc6dc421eee19e26959c528dca51df5c6a`, 4 novembre 2026.
-Ces notes décrivent le candidat C08, pas la branche intégrée 2.4.0-rc.1.
-Les chiffres, le verrou et les limites ci-dessous sont ceux rapportés par ce lot ;
-ils ne constituent pas une nouvelle validation de la branche courante.
+Ces notes concernent uniquement cette révision.
+Les chiffres, le verrou et les limites ci-dessous sont ceux relevés pour ce candidat.
+Ils ne constituent pas une nouvelle validation de la branche courante.
 
 ## [2.3.0] — « Code Buddy 2 » (candidat non publié, 4 novembre 2026)
 

@@ -57,12 +57,13 @@ seuls les compteurs fournisseur le montrent. Voir le
 
 ## Preuve locale sans API
 
-Depuis le dépôt, avec un HOME isolé sous un dossier nommé `cb-anthropic-natif` :
+Depuis le dépôt, avec un HOME isolé sous un dossier dont le nom contient `cb-anthropic-natif` :
 
 ```bash
-QA_ARTIFACTS="${QA_ARTIFACTS:-$PWD/_qa/cb-anthropic-natif/preuves}"
-mkdir -p "$PWD/_qa/cb-anthropic-natif/home" "$QA_ARTIFACTS"
-HOME="$PWD/_qa/cb-anthropic-natif/home" \
+work=$(mktemp -d "${TMPDIR:-/tmp}/cb-anthropic-natif.XXXXXXXX") || exit 1
+QA_ARTIFACTS="${QA_ARTIFACTS:-$work/preuves}"
+mkdir -p "$work/home" "$QA_ARTIFACTS"
+HOME="$work/home" \
   node --import tsx scripts/verify-anthropic-native-cache.ts "$QA_ARTIFACTS"
 ```
 

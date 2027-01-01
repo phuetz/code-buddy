@@ -9,7 +9,7 @@ to the local A2A task router. The reply from the A2A spoke (e.g. an
 Ollama model) is sent back to the originating channel as a reply to
 the user's message.
 
-This replaces the standalone Python wrapper `scripts/telegram_a2a_spoke.py`
+This replaces the standalone Python wrapper
 that hand-rolled the same flow for Telegram only. The new bridge lives
 inside the hub process, supports all 23 channels uniformly, and reuses
 the existing channel infrastructure (auth, formatting, reconnect,
@@ -97,7 +97,7 @@ attaches no reply handler and does not log `[channel-a2a-bridge] active`.
 
 ### 4. (Optional) tune defaults
 
-Two env vars override the bridge defaults:
+Three environment variables override the bridge defaults:
 - `A2A_BRIDGE_DEFAULT_SKILL` — default skill ID for plain text
   messages (default `ollama-qwen3-4b`).
 - `A2A_BRIDGE_DEFAULT_MODEL` — `metadata.model` attached to every
@@ -108,8 +108,7 @@ Two env vars override the bridge defaults:
 ### 5. Start the hub
 
 ```bash
-npm run dev
-# or in production: systemctl restart codebuddy-a2a.service
+buddy server
 ```
 
 The hub logs should show:
@@ -130,7 +129,7 @@ treated as plain text and routed via the default skill.
 |---|---|
 | `/help`, `/start` | Reply locally with a capability summary, no hub call. |
 | `/skill <id> <text>` | Route via an explicit A2A skill (e.g. `/skill ollama-gemma4-26b raconte une blague`). |
-| `/agent <name> <text>` | Route via an explicit spoke agent (e.g. `/agent ollama-gpuNode /think profond le sens de la vie`). |
+| `/agent <name> <text>` | Route via an explicit spoke agent (e.g. `/agent ollama-worker /think profond le sens de la vie`). |
 | Anything else | Plain text → default skill, smart skill selection picks the spoke. |
 
 ## Other channels
@@ -153,13 +152,9 @@ Example multi-channel config:
 }
 ```
 
-## Migration from `scripts/telegram_a2a_spoke.py`
+## Migration from the Telegram wrapper
 
-The old Python wrapper is deprecated but kept around for hosts that
-can't run the Code Buddy server itself (e.g. GPU_NODE is currently
-blocked on `better-sqlite3` for Node 24). Migration steps:
-
-1. Stop the old wrapper (or its scheduled task `TelegramA2ASpoke`).
+1. Stop the old wrapper and any scheduled task that starts it.
 2. Move the bot token from `$env:TELEGRAM_BOT_TOKEN` to
    `.codebuddy/channels.json` as shown above.
 3. Move `$env:TELEGRAM_ALLOWED_USER_IDS` from CSV to JSON array form
@@ -167,8 +162,7 @@ blocked on `better-sqlite3` for Node 24). Migration steps:
 4. Restart the hub.
 
 The user-facing behaviour is the same except:
-- The bridge now lives inside the always-on Linux hub
-  rather than GPU_NODE's session — survives GPU_NODE sleep / reboot.
+- The bridge runs with the hub and stays available when the client goes offline.
 - Bonus: Discord, Slack, etc. work via the same path.
 
 ## Implementation notes

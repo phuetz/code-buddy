@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import ts from 'typescript';
 import { canonicalSummary, effectsToReread, pathResultProblem, proofSchemaProblems } from './proof-rules.js';
 import { traceShowsEffects } from './trace-reading.js';
 
@@ -88,38 +89,50 @@ function locatedFile(root: string, relative: string): string | null {
   return null;
 }
 
-function codeTokens(source: string): string[] {
+function codeTokens(source: string, fileName: string): string[] {
+  const file = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest);
   const tokens: string[] = [];
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i]!;
-    const next = source[i + 1];
-    if (/\s/.test(char)) continue;
-    if (char === '/' && next === '/') {
-      while (i < source.length && source[i] !== '\n') i++;
-    } else if (char === '/' && next === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i++;
-    } else if (char === "'" || char === '"' || char === '`') {
-      let value = '';
-      for (i++; i < source.length && source[i] !== char; i++) {
-        if (source[i] === '\\' && i + 1 < source.length) i++;
-        value += source[i];
-      }
-      tokens.push(`string:${value}`);
-    } else if (/[\w$]/.test(char)) {
-      let word = char;
-      while (i + 1 < source.length && /[\w$]/.test(source[i + 1]!)) word += source[++i];
-      tokens.push(word);
-    } else tokens.push(char);
+  // Syntax children include punctuation (even in incomplete fragments), but
+  // preserve the parser's boundaries for JSX, regexes and template spans.
+  function visit(node: ts.Node): void {
+    if (node.pos === node.end || ts.isJSDoc(node)) return;
+    if (!ts.isToken(node)) {
+      for (const child of node.getChildren(file)) visit(child);
+    } else if (ts.isStringLiteralLike(node)) {
+      tokens.push(`string:${node.text}`);
+    } else if (ts.isJsxText(node)) {
+      // JSX trims indentation next to line breaks, not inline spaces or NBSP.
+      const text = node.text.replace(/\t/g, ' ').split(/\r\n?|\n/).map((line, i, lines) => {
+        if (i > 0) line = line.replace(/^ +/, '');
+        if (i < lines.length - 1) line = line.replace(/(?<! ) +$/, '');
+        return line;
+      }).filter(Boolean).join(' ');
+      if (text) tokens.push(`jsx:${text}`);
+    } else {
+      const text = node.getText(file);
+      if (ts.isNumericLiteral(node) || (node.kind >= ts.SyntaxKind.FirstPunctuation && node.kind <= ts.SyntaxKind.LastPunctuation)) {
+        // Preserve the original reader's fragment boundaries (?. and 3.14).
+        tokens.push(...text.match(/[\w$]+|[^\w$]/g) ?? []);
+      } else if (text) tokens.push(text);
+    }
+  }
+  visit(file);
+  return tokens;
+}
+
+function fileTokens(file: string, byFile: Map<string, string[]>): string[] {
+  let tokens = byFile.get(file);
+  if (!tokens) {
+    tokens = codeTokens(readFileSync(file, 'utf8'), file);
+    byFile.set(file, tokens);
   }
   return tokens;
 }
 
-function discoveredNames(root: string, fileName: string, kind: 'cli' | 'tool'): string[] {
+function discoveredNames(root: string, fileName: string, kind: 'cli' | 'tool', byFile: Map<string, string[]>): string[] {
   const file = locatedFile(root, fileName);
   if (!file) return [];
-  const tokens = codeTokens(readFileSync(file, 'utf8'));
+  const tokens = fileTokens(file, byFile);
   const names = new Set<string>();
   if (kind === 'cli') {
     for (let i = 0; i < tokens.length; i++) {
@@ -154,11 +167,17 @@ function discoveredNames(root: string, fileName: string, kind: 'cli' | 'tool'): 
   return [...names].filter(Boolean).sort();
 }
 
-function containsCode(source: string, fragment: string): boolean {
-  const actual = codeTokens(source);
-  const expected = codeTokens(fragment);
-  if (expected.length === 0) return false;
-  return actual.some((_, offset) => expected.every((token, index) => actual[offset + index] === token));
+function containsCode(actual: string[], fragment: string, fileName: string): boolean {
+  const matches = (expected: string[]) => expected.length > 0 &&
+    actual.some((_, offset) => expected.every((token, index) => actual[offset + index] === token));
+  if (matches(codeTokens(fragment, fileName))) return true;
+  // A fragment can omit the dividend or the keyword before a condition.
+  // Change only its context, never split a regex in the source into code.
+  if (/^\s*\//.test(fragment)) return matches(codeTokens('0 ' + fragment, fileName).slice(1));
+  if (/^\s*\(/.test(fragment) && fragment.includes('/')) {
+    return matches(codeTokens('if ' + fragment, fileName).slice(1));
+  }
+  return false;
 }
 
 function codeState(root: string, paths?: string[]): CatalogState {
@@ -166,12 +185,13 @@ function codeState(root: string, paths?: string[]): CatalogState {
   return paths.every((file) => locatedFile(root, file)) ? 'vrai' : 'faux';
 }
 
-function wiringState(root: string, checks?: Array<{ file: string; contains: string }>): CatalogState {
+function wiringState(root: string, byFile: Map<string, string[]>, checks?: Array<{ file: string; contains: string }>): CatalogState {
   if (!checks?.length) return 'inconnu';
   for (const check of checks) {
     if (!check.file || !check.contains) return 'inconnu';
     const file = locatedFile(root, check.file);
-    if (!file || !containsCode(readFileSync(file, 'utf8'), check.contains)) return 'faux';
+    if (!file) return 'faux';
+    if (!containsCode(fileTokens(file, byFile), check.contains, file)) return 'faux';
   }
   return 'vrai';
 }
@@ -334,11 +354,11 @@ const DISCOVERY_SOURCES = [
 ] as const;
 
 /** Commands and tools found in the code but absent from the inventory: the catalogue shows them as `<kind>:<name>`. */
-function discoveredEntries(root: string, inventory: Inventory): Array<{ kind: 'cli' | 'tool'; name: string; id: string }> {
+function discoveredEntries(root: string, inventory: Inventory, byFile = new Map<string, string[]>()): Array<{ kind: 'cli' | 'tool'; name: string; id: string }> {
   const declared = new Set(inventory.features.flatMap((feature) => [feature.id, feature.discoveryKey ?? '']));
   const entries: Array<{ kind: 'cli' | 'tool'; name: string; id: string }> = [];
   for (const [kind, file] of DISCOVERY_SOURCES) {
-    for (const name of discoveredNames(root, file, kind)) {
+    for (const name of discoveredNames(root, file, kind, byFile)) {
       const id = `${kind}:${name}`;
       if (!declared.has(id) && !declared.has(name)) entries.push({ kind, name, id });
     }
@@ -382,10 +402,11 @@ export function buildCatalog(options: CatalogOptions): CatalogStatus {
   const { proofs, origins, unverified } = proofsByFeature(root, inventory, warnings);
   const revision = isRevision(options.revision) ? options.revision : null;
   const installed = options.installed?.confirmed === true ? options.installed.version : null;
+  const byFile = new Map<string, string[]>();
   const features = inventory.features.map((feature): CatalogFeature => {
     const reasons: string[] = [];
     const coded = codeState(root, feature.codePaths);
-    const wired = wiringState(root, feature.entrypoint?.checks);
+    const wired = wiringState(root, byFile, feature.entrypoint?.checks);
     const evidence = proofs.get(feature.id) ?? [];
     const latestEvidence = evidence[0] ?? null;
     const lastProof = evidence.find((item) => item.result === 'passed') ?? null;
@@ -414,7 +435,7 @@ export function buildCatalog(options: CatalogOptions): CatalogStatus {
       benefit: feature.benefit ?? null, entryKind: feature.entrypoint?.kind ?? null,
       states: { coded, wired, testedInSituation, deployed }, lastProof, latestEvidence, reasons };
   });
-  for (const { kind, name, id } of discoveredEntries(root, inventory)) {
+  for (const { kind, name, id } of discoveredEntries(root, inventory, byFile)) {
     const evidence = proofs.get(id) ?? [];
     const latestEvidence = evidence[0] ?? null;
     const lastProof = evidence.find((item) => item.result === 'passed') ?? null;

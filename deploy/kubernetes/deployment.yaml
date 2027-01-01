@@ -18,6 +18,8 @@ spec:
       containers:
       - name: codebuddy
         image: codebuddy:latest
+        # The image prints its help by default.
+        args: ["server", "--port", "3000", "--host", "0.0.0.0"]
         ports:
         - containerPort: 3000
         - containerPort: 3001
@@ -34,6 +36,12 @@ spec:
             secretKeyRef:
               name: codebuddy-secrets
               key: jwt-secret
+        # Other users do not get the owner's rights.
+        - name: CODEBUDDY_OWNER_USER_ID
+          valueFrom:
+            configMapKeyRef:
+              name: codebuddy-config
+              key: CODEBUDDY_OWNER_USER_ID
         - name: GROK_MODEL
           valueFrom:
             configMapKeyRef:

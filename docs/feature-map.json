@@ -9,7 +9,7 @@
     "1703.06907": {
       "title": "Domain Randomization for Transferring Deep Neural Networks from Simulation to the Real World",
       "citedIn": [
-        "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:315"
+        "docs/feature-references.md:5"
       ],
       "verified": true,
       "year": null
@@ -33,7 +33,7 @@
     "2212.04356": {
       "title": "Whisper paper (informal name used in repo)",
       "citedIn": [
-        "docs/research/voice-realtime-notes.md:9"
+        "docs/feature-references.md:6"
       ],
       "verified": true,
       "year": null
@@ -52,8 +52,7 @@
     "2305.14325": {
       "title": "Improving Factuality and Reasoning in Language Models through Multiagent Debate",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:10",
-        "docs/research/council-scientific-notes.md:11"
+        "docs/feature-references.md:7"
       ],
       "verified": true,
       "year": null
@@ -61,8 +60,7 @@
     "2305.19118": {
       "title": "Encouraging Divergent Thinking in Large Language Models through Multi-Agent Debate",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:13",
-        "docs/research/council-scientific-notes.md:14"
+        "docs/feature-references.md:8"
       ],
       "verified": true,
       "year": null
@@ -70,8 +68,7 @@
     "2307.07924": {
       "title": "ChatDev: Communicative Agents for Software Development",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:28",
-        "docs/research/council-scientific-notes.md:29"
+        "docs/feature-references.md:9"
       ],
       "verified": true,
       "year": null
@@ -79,8 +76,7 @@
     "2308.00352": {
       "title": "MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:25",
-        "docs/research/council-scientific-notes.md:26"
+        "docs/feature-references.md:10"
       ],
       "verified": true,
       "year": null
@@ -98,16 +94,14 @@
       "title": "Should we be going MAD? A Look at Multi-Agent Debate Strategies for LLMs",
       "year": 2024,
       "citedIn": [
-        "docs/research/council-scientific-notes.md:19",
-        "docs/research/council-scientific-notes.md:20"
+        "docs/feature-references.md:11"
       ],
       "verified": true
     },
     "2312.13010": {
       "title": "AgentCoder: Multi-Agent-based Code Generation with Iterative Testing and Optimisation",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:22",
-        "docs/research/council-scientific-notes.md:23"
+        "docs/feature-references.md:12"
       ],
       "verified": true,
       "year": null
@@ -129,8 +123,7 @@
     "2406.04692": {
       "title": "Mixture-of-Agents Enhances Large Language Model Capabilities",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:7",
-        "docs/research/council-scientific-notes.md:8"
+        "docs/feature-references.md:13"
       ],
       "verified": true,
       "year": null
@@ -203,7 +196,7 @@
       "title": "Digital Cousins (CoRL 2024)",
       "year": 2024,
       "citedIn": [
-        "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:315"
+        "docs/feature-references.md:14"
       ],
       "verified": true
     },
@@ -220,8 +213,7 @@
     "2502.08788": {
       "title": "Stop Overvaluing Multi-Agent Debate -- We Must Rethink Evaluation and Embrace Model Heterogeneity",
       "citedIn": [
-        "docs/research/council-scientific-notes.md:16",
-        "docs/research/council-scientific-notes.md:17"
+        "docs/feature-references.md:15"
       ],
       "verified": true,
       "year": null
@@ -274,7 +266,7 @@
     "2506.09985": {
       "title": "V-JEPA 2 (informal name used in repo)",
       "citedIn": [
-        "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:314"
+        "docs/feature-references.md:16"
       ],
       "verified": true,
       "year": null
@@ -322,8 +314,7 @@
       "year": 2026,
       "citedIn": [
         "docs/learning-mechanisms.md:46",
-        "docs/research/council-scientific-notes.md:31",
-        "docs/research/council-scientific-notes.md:32"
+        "docs/feature-references.md:17"
       ],
       "verified": true
     },
@@ -1021,47 +1012,47 @@
         {
           "arxiv": "2406.04692",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:7"
+          "evidence": "docs/feature-references.md:13"
         },
         {
           "arxiv": "2305.14325",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:10"
+          "evidence": "docs/feature-references.md:7"
         },
         {
           "arxiv": "2305.19118",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:13"
+          "evidence": "docs/feature-references.md:8"
         },
         {
           "arxiv": "2502.08788",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:16"
+          "evidence": "docs/feature-references.md:15"
         },
         {
           "arxiv": "2311.17371",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:19"
+          "evidence": "docs/feature-references.md:11"
         },
         {
           "arxiv": "2312.13010",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:22"
+          "evidence": "docs/feature-references.md:12"
         },
         {
           "arxiv": "2308.00352",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:25"
+          "evidence": "docs/feature-references.md:10"
         },
         {
           "arxiv": "2307.07924",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:28"
+          "evidence": "docs/feature-references.md:9"
         },
         {
           "arxiv": "2606.21228",
           "link": "cited",
-          "evidence": "docs/research/council-scientific-notes.md:31"
+          "evidence": "docs/feature-references.md:17"
         }
       ],
       "notes": "La barrière ne concerne que l'entraînement du routage principal ; `buddy council` lui-même se lance à la demande. Les articles sont cités dans une note de conception, pas dans src/.",
@@ -1362,7 +1353,7 @@
         {
           "arxiv": "2212.04356",
           "link": "cited",
-          "evidence": "docs/research/voice-realtime-notes.md:9"
+          "evidence": "docs/feature-references.md:6"
         }
       ],
       "notes": "Preuve ⚠️ (usage quotidien, audit 24/09 à 25 constats) codée executed ; pas de 💤 dans l'inventaire mais la boucle parlée est opt-in (CODEBUDDY_SENSORY_SPEAK, interruption CODEBUDDY_SENSORY_BARGE_IN).",
@@ -1593,10 +1584,10 @@
         {
           "arxiv": "1703.06907",
           "link": "implements",
-          "evidence": "docs/research/ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:315"
+          "evidence": "docs/feature-references.md:5"
         }
       ],
-      "notes": "Opt-in (fail-closed) malgré l'absence de 💤 ; domain randomization dans curriculum.ts:3, rattachée à vision-train par ETUDE-PERCEPTION-MONDE-PHYSIQUE.md:89 ; pas de test dédié à curriculum.ts.",
+      "notes": "Opt-in (fail-closed) malgré l'absence de 💤 ; domain randomization dans curriculum.ts:3, rattachée à vision-train ; pas de test dédié à curriculum.ts.",
       "wiring": {
         "domain": "model-training",
         "when": "Évaluer la perception visuelle sur des scènes étiquetées.",

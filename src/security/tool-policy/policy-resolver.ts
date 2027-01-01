@@ -1,29 +1,16 @@
-/**
- * Policy Resolver
- *
- * Resolves policy decisions for tools using hierarchical rules.
- * Resolution order (highest priority first):
- * 1. Explicit session overrides
- * 2. Global overrides
- * 3. Provider-specific rules (MCP, plugins)
- * 4. Agent-specific rules
- * 5. Profile rules (by priority)
- * 6. Default action
- */
-
 import type {
-  ToolGroup,
   PolicyAction,
   PolicyRule,
   PolicyDecision,
   PolicyContext,
   PolicyCondition,
-  PolicySource,
   PolicyConfig,
 } from './types.js';
-import { isChildGroup } from './types.js';
-import { getToolGroups } from './tool-groups.js';
-import { getProfileRules } from './profiles.js';
+import { restrictionPath } from '../path-comparison.js';
+import { createPathLookup, matchesPathPattern, patternPath } from '../protected-project-paths.js';
+import { PolicyRules } from './policy-rules.js';
+
+type Resolution = PolicyContext & { paths: ReturnType<typeof createPathLookup> };
 
 // ============================================================================
 // Policy Resolver
@@ -32,9 +19,7 @@ import { getProfileRules } from './profiles.js';
 /**
  * Resolves policy decisions for tools
  */
-export class PolicyResolver {
-  constructor(private config: PolicyConfig) {}
-
+export class PolicyResolver extends PolicyRules<Resolution> {
   /**
    * Resolve policy for a tool
    * @param toolName Tool name to check
@@ -55,129 +40,12 @@ export class PolicyResolver {
     return asked.action === 'confirm' ? asked : decision;
   }
 
-  private resolveRules(toolName: string, fullContext: PolicyContext, asking = false): PolicyDecision {
-    // 1. Check session overrides (highest priority)
-    if (fullContext.sessionOverrides?.has(toolName)) {
-      return this.createDecision(
-        fullContext.sessionOverrides.get(toolName)!,
-        'Session override',
-        'session'
-      );
-    }
-
-    // 2. Check global overrides
-    if (fullContext.globalOverrides?.has(toolName)) {
-      return this.createDecision(
-        fullContext.globalOverrides.get(toolName)!,
-        'Global override',
-        'global'
-      );
-    }
-
-    // Check for tool-specific global rule
-    const globalToolRule = this.config.globalRules.find(
-      r => r.group === toolName as unknown as ToolGroup
-    );
-    if (globalToolRule && this.evaluateConditions(globalToolRule.conditions, fullContext, globalToolRule.action, asking)) {
-      return this.createDecision(
-        globalToolRule.action,
-        globalToolRule.reason || 'Global rule',
-        'global',
-        globalToolRule
-      );
-    }
-
-    // 3. Check provider-specific rules (for MCP/plugin tools)
-    if (fullContext.provider) {
-      const providerRules = this.config.providerRules[fullContext.provider];
-      if (providerRules) {
-        const decision = this.resolveFromRules(providerRules, fullContext, 'provider', asking);
-        if (decision) return decision;
-      }
-    }
-
-    // 4. Check agent-specific rules
-    if (fullContext.agentId) {
-      const agentRules = this.config.agentRules[fullContext.agentId];
-      if (agentRules) {
-        const decision = this.resolveFromRules(agentRules, fullContext, 'agent', asking);
-        if (decision) return decision;
-      }
-    }
-
-    // 5. Check global rules by group
-    const globalGroupDecision = this.resolveFromRules(
-      this.config.globalRules,
-      fullContext,
-      'global',
-      asking
-    );
-    if (globalGroupDecision) return globalGroupDecision;
-
-    // 6. Check profile rules
-    const profileRules = getProfileRules(this.config.activeProfile);
-    const profileDecision = this.resolveFromRules(profileRules, fullContext, 'profile', asking);
-    if (profileDecision) return profileDecision;
-
-    // 7. Fall back to default action
-    return this.createDecision(
-      this.config.defaultAction,
-      'No matching rule found, using default',
-      'default'
-    );
-  }
-
-  /**
-   * Resolve from a list of rules
-   */
-  private resolveFromRules(
-    rules: PolicyRule[],
-    context: PolicyContext,
-    source: PolicySource,
-    asking: boolean
-  ): PolicyDecision | null {
-    // Sort rules by priority (highest first)
-    const sortedRules = [...rules].sort(
-      (a, b) => (b.priority || 0) - (a.priority || 0)
-    );
-
-    // Find best matching rule
-    for (const rule of sortedRules) {
-      if (this.ruleMatches(rule, context)) {
-        if (this.evaluateConditions(rule.conditions, context, rule.action, asking)) {
-          return this.createDecision(
-            rule.action,
-            rule.reason || `Matched rule for ${rule.group}`,
-            source,
-            rule
-          );
-        }
-      }
-    }
-
-    return null;
-  }
-
-  /**
-   * Check if a rule matches the context
-   */
-  private ruleMatches(rule: PolicyRule, context: PolicyContext): boolean {
-    // Check if any of the tool's groups match the rule's group
-    for (const group of context.groups) {
-      if (isChildGroup(group, rule.group)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   /**
    * Evaluate conditions for a rule
    */
-  private evaluateConditions(
+  protected evaluateConditions(
     conditions: PolicyCondition[] | undefined,
-    context: PolicyContext,
+    context: Resolution,
     action: PolicyRule['action'] = 'allow',
     asking = false
   ): boolean {
@@ -192,7 +60,7 @@ export class PolicyResolver {
       // never takes the place of a refusal.
       const restricts = action === 'allow' ? Boolean(condition.negate)
         : (action === 'deny' || asking) && !condition.negate;
-      const result = this.evaluateCondition(condition, context, restricts);
+      const result = this.evaluateCondition(condition, context, restricts, action === 'confirm' && !asking);
       if (condition.negate ? result : !result) {
         return false;
       }
@@ -206,8 +74,9 @@ export class PolicyResolver {
    */
   private evaluateCondition(
     condition: PolicyCondition,
-    context: PolicyContext,
-    restricts: boolean
+    context: Resolution,
+    restricts: boolean,
+    originalConfirm: boolean,
   ): boolean {
     const args = context.args || {};
 
@@ -216,9 +85,23 @@ export class PolicyResolver {
         // Check if path argument matches pattern
         const pathArg = args.path || args.file || args.target;
         if (typeof pathArg !== 'string') return false;
-        // Where it restricts, `**` also has its usual reading: any depth, none included.
-        return this.matchGlob(pathArg, condition.value)
-          || (restricts && this.matchAnyDepth(pathArg, condition.value));
+        // The first pass preserves the original precedence of a refusal.
+        if (originalConfirm) return this.originalGlob(pathArg, condition.value);
+        // Keep the historical match as a prerequisite, never as the only
+        // proof of a grant. Punctuation in cwd is not part of this test.
+        if (!restricts && !this.originalGlob(pathArg, condition.value)) return false;
+        if (restricts && condition.negate && !context.paths.canonical(pathArg)) return true;
+        // A wider reading may only restrict. Keep exact raw refusals too.
+        const normalize = (value: string) => restricts ? restrictionPath(patternPath(value)).key : patternPath(value);
+        const matches = (file: string, pattern: string) => {
+          const value = normalize(file), rule = normalize(pattern);
+          return this.matchGlob(value, rule) || (restricts && this.matchAnyDepth(value, rule));
+        };
+        const direct = matches(pathArg, condition.value);
+        if (restricts && (direct || this.originalGlob(pathArg, condition.value) ||
+          this.matchAnyDepth(pathArg, condition.value))) return true;
+        if (!restricts && !direct) return false;
+        return matchesPathPattern(pathArg, condition.value, process.cwd(), restricts, matches, context.paths);
       }
 
       case 'command': {
@@ -254,11 +137,19 @@ export class PolicyResolver {
     }
   }
 
-  /**
-   * Simple glob matching
-   */
-  private matchGlob(path: string, pattern: string): boolean {
-    // Convert glob to regex
+  // The legacy reader interpreted regex punctuation in the supplied rule.
+  // Preserve its refusals and precedence, but never feed it the project root.
+  private originalGlob(path: string, pattern: string): boolean {
+    try {
+      return this.matchGlob(path, pattern, true);
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      return false;
+    }
+  }
+
+  private matchGlob(path: string, pattern: string, original = false): boolean {
+    if (!original) pattern = pattern.replace(/[+^{}$()|[\]\\]/g, '\\$&');
     const regexPattern = pattern
       .replace(/\./g, '\\.')
       .replace(/\*\*/g, '.*')
@@ -306,38 +197,12 @@ export class PolicyResolver {
   private buildContext(
     toolName: string,
     partial?: Partial<PolicyContext>
-  ): PolicyContext {
-    let groups = getToolGroups(toolName);
-
-    // Add provider groups if applicable
-    if (toolName.startsWith('mcp__')) {
-      groups = [...groups, 'group:mcp'];
-    } else if (toolName.startsWith('plugin__')) {
-      groups = [...groups, 'group:plugin'];
-    }
-
+  ): Resolution {
     return {
       toolName,
-      groups,
+      groups: this.policyGroups(toolName),
       ...partial,
-    };
-  }
-
-  /**
-   * Create a policy decision
-   */
-  private createDecision(
-    action: PolicyAction,
-    reason: string,
-    source: PolicySource,
-    rule?: PolicyRule
-  ): PolicyDecision {
-    return {
-      action,
-      reason,
-      source,
-      rule,
-      timestamp: new Date(),
+      paths: createPathLookup(),
     };
   }
 

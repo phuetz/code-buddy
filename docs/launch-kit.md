@@ -45,7 +45,7 @@
 
 > **1/** I built an open-source AI coding agent that runs **free on your own machine** 🧵
 > Terminal + a desktop app, one engine. Local Ollama = $0. Watch it reason, then act 👇
-> [attach `docs/qa/code-buddy-studio/cowork-demo-moneyshot.gif` — or the newer desktop chat-stream `docs/qa/code-buddy-studio/showcase-2026-06-16/cowork-chat-stream.gif` (real gpt-5.5 streaming at $0)]
+> Use a reviewed Cowork screenshot or a short recording made with synthetic data.
 >
 > **2/** It's not just chat — it uses tools. *"create robot-haiku.md"* → the local model **thinks**, writes the file, confirms. ~$0.0001, no cloud.
 >
@@ -104,9 +104,9 @@ Entry template:
 
 - [x] `git clone … && npm install && npm run build && buddy --help` works (build verified ✅).
 - [x] README hero demo renders + autoplays on github.com.
-- [x] Cowork desktop showcase embedded (welcome, real-$0 chat-stream MP4/GIF, onboarding provider picker, fleet/autonomy) — `docs/qa/code-buddy-studio/showcase-2026-06-16/`.
+- [x] Cowork desktop showcase embedded.
 - [x] No falsifiable badges (Coverage badge removed; Build/Tests verified).
-- [ ] **Upload the social preview** — `docs/qa/code-buddy-studio/social-preview.png` (1280×640) in **repo Settings → Social preview**. This is the card shown whenever your link is shared on Reddit/X/Discord/Slack — it materially raises click-through. (GitHub only lets the owner set this; the agent built the image, you upload it.)
+- [ ] Prepare a reviewed 1280×640 image for **Settings → Social preview**.
 - [ ] Skim open issues; pin a friendly "good first issue" or two.
 - [ ] Have the repo description + topics set (done) so search/awesome-bots find it.
 

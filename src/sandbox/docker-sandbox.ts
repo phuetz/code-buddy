@@ -1,3 +1,4 @@
+import { restrictionPath } from '../security/path-comparison.js';
 import { credentialMounts } from '../security/secret-files.js';
 import { workspaceSandboxMasks } from '../security/skill-executable-gate.js';
 import type { ShellConfiguration } from '../utils/shell-configuration.js';
@@ -827,13 +828,13 @@ export class DockerSandbox extends EventEmitter implements SandboxBackendInterfa
     const destinations = new Set<string>();
     const hidden = credentialMounts(workspaceSandboxMasks(mounts.map(m => m.source)));
     for (const mount of mounts) {
-      if (hidden.some(({ file }) => relativeInsideRoot(file, mount.source) !== null)) {
+      if (hidden.some(({ file }) => restrictionPath(mount.source).relativeTo(file) !== null)) {
         if (mount.target === containerWorkspace) throw new Error('A private path cannot be the Docker workspace');
         continue;
       }
       if (mount.target !== containerWorkspace) args.push('--mount', `type=bind,source=${mount.source},target=${mount.target},readonly`);
       for (const { file, directory } of hidden) {
-        const relative = relativeInsideRoot(mount.source, file);
+        const relative = restrictionPath(file).relativeTo(mount.source);
         if (relative === null) continue;
         if (/[:,\\\r\n]/.test(relative)) throw new Error('Invalid Docker profile path or credential mount');
         const target = path.posix.join(mount.target, relative);

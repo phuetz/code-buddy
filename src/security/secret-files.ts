@@ -33,7 +33,7 @@ import defaults from '../config/data/secret-file-policy.json' with { type: 'json
 import * as os from 'os';
 import path from 'path';
 import dotenv from 'dotenv';
-import { isPathInside, isSamePath, pathForPlatform } from './path-comparison.js';
+import { exactPath, restrictionPath, pathForPlatform } from './path-comparison.js';
 import { canonicalViaExistingAncestor, realPathOf } from './protected-project-paths.js';
 import { operatorOnlyEnvValue } from './operator-env-snapshot.js';
 import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
@@ -193,12 +193,12 @@ export function workspaceCredentialPaths(roots: string[], home = os.homedir(), e
   const real = (file: string) => { try { return realPathOf(file); } catch { return path.resolve(file); } };
   const readable = [...new Set(roots.filter(Boolean).map(real))];
   const mounted = readable.filter(root => root !== path.parse(root).root);
-  const holdsRoot = (dir: string) => mounted.some(root => isPathInside(root, dir));
+  const holdsRoot = (dir: string) => mounted.some(root => exactPath(root).inside(dir));
   const configured = getConfiguredCodeBuddyHome(env);
   const profile = configured && real(configured);
   const hidden = new Set(sandboxCredentialPaths(home, env));
   // A full host bind must keep an unrelated private profile opaque too.
-  if (profile && exists(profile) && (mounted.some(root => isPathInside(profile, root)) ||
+  if (profile && exists(profile) && (mounted.some(root => restrictionPath(profile).inside(root)) ||
       (readable.length !== mounted.length && !holdsRoot(profile)))) hidden.add(profile);
   const seen = new Set<string>();
   function visit(root: string, kind: 'home' | 'store' | 'profile' | 'project') {
@@ -207,7 +207,7 @@ export function workspaceCredentialPaths(roots: string[], home = os.homedir(), e
     let outside = 0;
     while (pending.length) {
       const dir = pending.pop()!;
-      const inside = mounted.some(r => isPathInside(dir, r));
+      const inside = mounted.some(r => exactPath(dir).inside(r));
       // A project below the profile has its own inventory.
       if (hidden.has(dir) || seen.has(kind + dir) || (kind === 'profile' && inside)) continue;
       seen.add(kind + dir);
@@ -228,7 +228,7 @@ export function workspaceCredentialPaths(roots: string[], home = os.homedir(), e
         // A second name for the workspace or its parents adds nothing to hide or to visit.
         if (target !== file && (holdsRoot(target) || (!protect && SYSTEM_FOLDER.test(target)))) continue;
         if (protect || (target !== file && kind !== 'home' && isPrivateName(path.basename(target)))) {
-          hidden.add(target !== file && !protect || mounted.some(r => isPathInside(target, r)) ? target : file);
+          hidden.add(target !== file && !protect || mounted.some(r => exactPath(target).inside(r)) ? target : file);
         } else if (kind !== 'home' && (entry.isDirectory() || (target !== file && isFolder(target)))) pending.push(target);
       }
     }
@@ -386,28 +386,29 @@ function classify(
   const paths = pathForPlatform(platform);
   const base = paths.basename(absPath);
   if (platform !== 'win32' &&
-    PASSWORD_DATABASES.some(file => isSamePath(absPath, file, platform))) {
+    PASSWORD_DATABASES.some(file => restrictionPath(absPath, platform).same(file))) {
     return 'system password database';
   }
   if (platform === 'win32' && isWindowsCredentialPattern(absPath)) return 'credential file pattern';
   if (isUniversalSecretBasename(base)) return `secret file name (${base})`;
-  if (roots.sessions.some(root => isPathInside(absPath, root, platform))) {
+  if (roots.sessions.some(root => restrictionPath(absPath, platform).inside(root))) {
     return 'private Code Buddy session';
   }
-  if (roots.files.some(file => isSamePath(absPath, file, platform))) {
+  if (roots.files.some(file => restrictionPath(absPath, platform).same(file))) {
     return `private Code Buddy profile file (${base})`;
   }
   // A tracked-name classifier can outlive a command and its HOME.
   const privatePaths = roots.privatePaths ?? privateHomePaths(getHomeDirectories(platform), paths);
   for (const { name, rel, directory } of privatePaths) {
-    const matches = directory ? isPathInside : isSamePath;
+    const matches = (file: string, root: string, system: NodeJS.Platform) =>
+      directory ? restrictionPath(file, system).inside(root) : restrictionPath(file, system).same(root);
     if (matches(absPath, name, platform) ||
       matches(absPath, privateRoots?.get(name) ?? canonicalize(name, paths, platform) ?? name, platform)) {
       return `private home ${directory ? 'directory' : 'file'} (${rel})`;
     }
   }
   for (const root of roots.all) {
-    if (isPathInside(absPath, root, platform) && !isSamePath(absPath, root, platform)) {
+    if (restrictionPath(absPath, platform).inside(root) && !restrictionPath(absPath, platform).same(root)) {
       // Retain the historical case-insensitive directory names below .codebuddy.
       const relative = paths.normalize(absPath).slice(paths.normalize(root).length + 1);
       if (paths.basename(root).toLowerCase() === '.codebuddy' && /^(sessions|peer-sessions)[\\/]/i.test(relative)) {
@@ -432,7 +433,7 @@ function makeTrackedNameClassifier(workTree: string, privateRoots?: ReadonlyMap<
   // Private roots are resolved: judge the names under the real worktree too.
   const real = canonicalize(workTree, pathForPlatform(), process.platform);
   const spelled = classifierForTree(workTree, privateRoots);
-  if (!real || isSamePath(real, workTree, process.platform)) return spelled;
+  if (!real || exactPath(real, process.platform).same(workTree)) return spelled;
   const resolved = classifierForTree(real, privateRoots);
   return name => spelled(name) || resolved(name);
 }
@@ -451,7 +452,7 @@ function classifierForTree(workTree: string, privateRoots?: ReadonlyMap<string, 
     ...(platform === 'win32' ? [] : ['/etc']),
   ];
   // Ordinary worktrees need only the basename rule, even for a large index.
-  const contextual = special.some(root => isPathInside(workTree, root) || isPathInside(root, workTree));
+  const contextual = special.some(root => restrictionPath(workTree).inside(root) || restrictionPath(root).inside(workTree));
   if (!contextual) return name => isUniversalSecretBasename(paths.basename(name));
 
   // Even when HOME is nested in the worktree, only files beneath a
@@ -460,7 +461,7 @@ function classifierForTree(workTree: string, privateRoots?: ReadonlyMap<string, 
   const parents = privateRoots ? [...new Set(special.map(root => paths.dirname(root)))] : undefined;
   return name => {
     const absolute = paths.resolve(workTree, name);
-    if (parents && !parents.some(parent => isPathInside(absolute, parent, platform))) {
+    if (parents && !parents.some(parent => restrictionPath(absolute, platform).inside(parent))) {
       return isUniversalSecretBasename(paths.basename(absolute));
     }
     return classify(absolute, roots, platform, privateRoots) !== null;
@@ -587,7 +588,7 @@ export function checkSecretFileAccess(
   const matched = verdict.matchedPath ?? '';
   // The name alone may have settled the verdict: compare the real path as well.
   const forms = [matched, canonicalize(matched, pathForPlatform(platform), platform) ?? matched];
-  const inCredentialRoot = roots.some((root) => forms.some((form) => isPathInside(form, root, platform)));
+  const inCredentialRoot = roots.some((root) => forms.some((form) => restrictionPath(form, platform).inside(root)));
   return inCredentialRoot ? verdict : { secret: false };
 }
 

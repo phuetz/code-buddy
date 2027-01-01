@@ -89,7 +89,9 @@ describe.skipIf(process.platform === 'win32')('npm postinstall for node-pty on m
       fs.openSync = (name, flags, ...args) => {
         if (name !== ${JSON.stringify(file)}) return open(name, flags, ...args);
         attempts++;
-        if (!(flags & 0x20000000)) process.exitCode = 1;
+        // Darwin rejects combining O_NOFOLLOW_ANY and O_NOFOLLOW (EINVAL).
+        const any = fs.constants.O_NOFOLLOW_ANY ?? 0x20000000;
+        if (!(flags & any) || (flags & fs.constants.O_NOFOLLOW)) process.exitCode = 1;
         throw Object.assign(new Error(), { code: 'ELOOP' });
       };
       require('./${script}');

@@ -1,6 +1,7 @@
+import { exactPath, restrictionPath } from '../security/path-comparison.js';
 import { credentialMounts, outermostHides, workspaceCredentialPaths } from '../security/secret-files.js';
 import { getShellConfiguration } from '../utils/shell-configuration.js';
-import { realPathOf, relativeInsideRoot, rootForms as seatbeltPathForms, sandboxProfilePath } from '../security/protected-project-paths.js';
+import { realPathOf, rootForms as seatbeltPathForms, sandboxProfilePath } from '../security/protected-project-paths.js';
 import { getConfiguredCodeBuddyHome } from '../utils/codebuddy-home.js';
 import { spawnTimed, stopTimedOutChild } from '../utils/child-timeout.js';
 import { withGitSafety } from '../utils/git-safety.js';
@@ -86,6 +87,9 @@ export interface OSSandboxConfig {
 }
 
 export interface OSSandboxResult {
+  /** Passed Bubblewrap's mount barrier. Unknown never authorizes a retry. */
+  setupCompleted?: boolean;
+  brokered?: boolean;
   exitCode: number;
   stdout: string;
   stderr: string;
@@ -138,6 +142,27 @@ const DEFAULT_CONFIG: OSSandboxConfig = {
 // ============================================================================
 
 let cachedCapabilities: SandboxCapabilities | null = null;
+let cachedMountSupport: { pathEnv: string | undefined; promise: Promise<boolean> } | undefined;
+
+function probeMountSupport(pathEnv: string | undefined): Promise<boolean> {
+  if (cachedMountSupport && cachedMountSupport.pathEnv === pathEnv) return cachedMountSupport.promise;
+  const forget = () => {
+    // A reset or PATH change may have started a newer probe.
+    if (cachedMountSupport?.promise === promise) cachedMountSupport = undefined;
+  };
+  const promise = execSimple('bwrap', ['--help']).then(help => {
+    if (help.exitCode !== 0) {
+      forget();
+      return false;
+    }
+    return help.stdout.includes('--info-fd') && help.stdout.includes('--block-fd');
+  }, error => {
+    forget();
+    throw error;
+  });
+  cachedMountSupport = { pathEnv, promise };
+  return promise;
+}
 
 /**
  * Deadline for every capability probe (bwrap, docker version). A probe that
@@ -157,7 +182,7 @@ let capabilityProbe: SandboxCapabilityProbe | null = null;
 
 export function setSandboxCapabilityProbe(probe: SandboxCapabilityProbe | null): void {
   capabilityProbe = probe;
-  cachedCapabilities = null;
+  clearCapabilitiesCache();
 }
 
 export function sandboxCapabilityProbeInstalled(): boolean {
@@ -260,6 +285,7 @@ export async function detectCapabilities(): Promise<SandboxCapabilities> {
  */
 export function clearCapabilitiesCache(): void {
   cachedCapabilities = null;
+  cachedMountSupport = undefined;
 }
 
 // ============================================================================
@@ -383,7 +409,7 @@ function appendSandboxMounts(bwrapArgs: string[], config: OSSandboxConfig): void
     for (const { file, directory } of credentialMounts(credentialPaths(config))) {
       for (const root of mountedRoots) {
         const source = tryRealpathSync(root);
-        const relative = relativeInsideRoot(source, file) ?? (relativeInsideRoot(file, source) !== null ? '' : null);
+        const relative = restrictionPath(file).relativeTo(source) ?? (restrictionPath(source).relativeTo(file) !== null ? '' : null);
         if (relative !== null) masks.set(path.join(root, relative), directory);
       }
     }
@@ -463,7 +489,7 @@ export function buildBubblewrapArgs(
  * (before `execvp` ever runs the child command) with `bwrap: Can't ...: No such file or directory`.
  */
 function isTransientBwrapMountRace(result: OSSandboxResult, config: OSSandboxConfig): boolean {
-  if (result.exitCode === 0 || result.stdout !== '') return false;
+  if (result.setupCompleted !== false || result.exitCode === 0 || result.stdout !== '') return false;
   const stderr = result.stderr.trimStart();
   if (!stderr.startsWith("bwrap: Can't ") || !stderr.includes('No such file or directory')) {
     return false;
@@ -515,7 +541,7 @@ function protectedCreateBrokerNames(config: OSSandboxConfig): string[] | null {
   const roots = writableSandboxRoots(config);
   if (roots.length === 0) return null;
   const profile = sandboxProfilePath();
-  if (profile && !fs.existsSync(profile) && roots.some(root => relativeInsideRoot(root, profile) !== null)) {
+  if (profile && !fs.existsSync(profile) && roots.some(root => restrictionPath(profile).relativeTo(root) !== null)) {
     // The broker checks basenames, with a special allow rule for git init.
     const name = path.basename(profile);
     if (!protectedCreateBrokerSupported() || name.includes(',') || name === '.git') {
@@ -545,6 +571,7 @@ function brokerRefusal(message: string, backend: SandboxBackend): OSSandboxResul
     exitCode: 1,
     stdout: '',
     stderr: message,
+    setupCompleted: false,
     duration: 0,
     timedOut: false,
     backend,
@@ -557,7 +584,7 @@ function prepareBubblewrapInvocation(
   args: string[],
   config: OSSandboxConfig,
   options: { seccompFd?: string } = {},
-): { bwrapArgs: string[] } | { error: string } {
+): { bwrapArgs: string[]; brokered?: boolean } | { error: string } {
   const bwrapArgs = buildBubblewrapArgs(command, args, config, options);
   const names = protectedCreateBrokerNames(config);
   if (!names) return { bwrapArgs };
@@ -578,33 +605,88 @@ function prepareBubblewrapInvocation(
     names.join(','),
     command, ...args,
   );
-  return { bwrapArgs };
+  return { bwrapArgs, brokered: true };
+}
+
+function closeLaunchFd(fd: number): void {
+  // A close error must neither mask the result nor prevent other closes.
+  try { fs.closeSync(fd); } catch { /* never retry close on a possibly reused fd */ }
 }
 
 /**
- * Execute command in bubblewrap sandbox
+ * --info-fd identifies the namespace child, even on a failed bind (0.9.0).
+ * --block-fd consumes one byte AFTER mounting and BEFORE handing off to the
+ * payload. Use a fresh, immediately readable file description shared with
+ * bwrap. The offset survives exit and neither descriptor reaches exec.
+ * Require both observations. Missing, broken or unsupported means no retry.
  */
+function launchEvidence() {
+  let fd: number;
+  try { fd = fs.openSync('/bin/true', 'r'); }
+  catch { return undefined; }
+  try {
+    const file = fs.fstatSync(fd);
+    if (!file.isFile() || !file.size) { closeLaunchFd(fd); return undefined; }
+  } catch { closeLaunchFd(fd); return undefined; }
+  let info = '';
+  let complete = false;
+  let invalid = false;
+  return {
+    fd,
+    observe(pipe: import('node:stream').Readable) {
+      pipe.on('data', (data: Buffer) => {
+        if (info.length + data.length > 4096) invalid = true;
+        else info += data.toString();
+      });
+      pipe.on('error', () => { invalid = true; });
+      pipe.on('end', () => { complete = true; });
+    },
+    completed(): boolean | undefined {
+      if (!complete || invalid) return undefined;
+      try {
+        const pid = JSON.parse(info)['child-pid'];
+        if (!Number.isSafeInteger(pid) || pid <= 0) return undefined;
+        const position = /^pos:\s*(\d+)$/m.exec(fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8'))?.[1];
+        return position === '0' ? false : position === '1' ? true : undefined;
+      } catch { return undefined; }
+    },
+  };
+}
+
 async function execBubblewrap(
   command: string,
   args: string[],
-  config: OSSandboxConfig
+  config: OSSandboxConfig,
+  observe: boolean,
+  seccompPath?: string,
 ): Promise<OSSandboxResult> {
+  const backend = seccompPath ? 'landlock' : 'bubblewrap';
   let effectiveConfig = config;
   for (let attempt = 0; ; attempt++) {
-    const prepared = prepareBubblewrapInvocation(command, args, effectiveConfig);
-    if ('error' in prepared) return brokerRefusal(prepared.error, 'bubblewrap');
-    const result = await execWithTimeout(
-      'bwrap',
-      prepared.bwrapArgs,
-      effectiveConfig.timeout,
-      'bubblewrap',
-      effectiveConfig.abortSignal,
-    );
-    if (attempt < 2 && isTransientBwrapMountRace(result, effectiveConfig)) {
+    const prepared = prepareBubblewrapInvocation(command, args, effectiveConfig, seccompPath ? { seccompFd: '9' } : {});
+    if ('error' in prepared) return brokerRefusal(prepared.error, backend);
+    const evidence = observe ? launchEvidence() : undefined;
+    let seccomp: number | undefined;
+    try {
+      if (seccompPath) {
+        try { seccomp = fs.openSync(seccompPath, 'r'); }
+        catch {
+          return { ...brokerRefusal('Failed to read seccomp filter', backend), sandboxed: false };
+        }
+      }
+      if (evidence) prepared.bwrapArgs.unshift('--info-fd', '4', '--block-fd', '5');
+      const result = await execWithTimeout('bwrap', prepared.bwrapArgs, effectiveConfig.timeout,
+        backend, effectiveConfig.abortSignal, { seccomp, evidence });
+      if (prepared.brokered) result.brokered = true;
+      if (evidence && result.sandboxed && !result.timedOut && !effectiveConfig.abortSignal?.aborted) {
+        result.setupCompleted = evidence.completed();
+      }
+      if (attempt >= 2 || !isTransientBwrapMountRace(result, effectiveConfig)) return result;
       effectiveConfig = pruneVanishedReadOnlyPaths(effectiveConfig);
-      continue;
+    } finally {
+      if (evidence) closeLaunchFd(evidence.fd);
+      if (seccomp !== undefined) closeLaunchFd(seccomp);
     }
-    return result;
   }
 }
 
@@ -660,7 +742,8 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
   ];
 
   const profile = getConfiguredCodeBuddyHome();
-  const readOnly = [...new Set([...config.readOnlyPaths, ...(profile ? [profile] : [])].flatMap(seatbeltPathForms))];
+  const profileForms = profile ? seatbeltPathForms(profile) : [];
+  const readOnly = [...new Set([...config.readOnlyPaths.flatMap(seatbeltPathForms), ...profileForms])];
   const writable = new Set<string>();
   // Read-only mode grants neither: a working directory below the protected
   // workspace root would otherwise get its own write rule.
@@ -704,7 +787,13 @@ export function generateSeatbeltProfile(config: OSSandboxConfig): string {
     }
   }
 
-  for (const secret of new Set(credentialPaths(config, '/').flatMap(seatbeltPathForms))) {
+  const secrets = new Set(credentialPaths(config, '/').flatMap(seatbeltPathForms));
+  // The inventory can collapse a whole external profile to its real path.
+  // Restore its lexical name only when the entire profile is already hidden.
+  if (profileForms.some(form => secrets.has(form))) {
+    for (const form of profileForms) secrets.add(form);
+  }
+  for (const secret of secrets) {
     rules.push(`(deny file-read* file-write* (subpath ${seatbeltQuote(secret)}))`,
       `(deny file-read* file-write* (literal ${seatbeltQuote(secret)}))`);
   }
@@ -975,7 +1064,8 @@ let seatbeltFileSeq = 0;
 async function execLandlock(
   command: string,
   args: string[],
-  config: OSSandboxConfig
+  config: OSSandboxConfig,
+  observe: boolean,
 ): Promise<OSSandboxResult> {
   let seccompPath: string | null = null;
 
@@ -989,27 +1079,11 @@ async function execLandlock(
     fs.writeFileSync(seccompPath, filter);
   } catch {
     // If seccomp filter generation fails, fall back to standard bubblewrap
-    return execBubblewrap(command, args, config);
+    return execBubblewrap(command, args, config, observe);
   }
 
   try {
-    let effectiveConfig = config;
-    for (let attempt = 0; ; attempt++) {
-      const prepared = prepareBubblewrapInvocation(command, args, effectiveConfig, { seccompFd: '9' });
-      if ('error' in prepared) return brokerRefusal(prepared.error, 'landlock');
-      const result = await execWithSeccomp(
-        'bwrap',
-        prepared.bwrapArgs,
-        effectiveConfig.timeout,
-        seccompPath,
-        effectiveConfig.abortSignal,
-      );
-      if (attempt < 2 && isTransientBwrapMountRace(result, effectiveConfig)) {
-        effectiveConfig = pruneVanishedReadOnlyPaths(effectiveConfig);
-        continue;
-      }
-      return result;
-    }
+    return await execBubblewrap(command, args, config, observe, seccompPath);
   } finally {
     try { fs.unlinkSync(seccompPath); } catch { /* best effort */ }
   }
@@ -1050,27 +1124,6 @@ function commandOutput(half = CAPTURE_CEILING_BYTES / 2) {
   };
 }
 
-async function execWithSeccomp(
-  command: string,
-  args: string[],
-  timeout: number,
-  seccompPath: string,
-  signal?: AbortSignal,
-): Promise<OSSandboxResult> {
-  let fd: number;
-  try {
-    fd = fs.openSync(seccompPath, 'r');
-  } catch {
-    return {
-      exitCode: 1, stdout: '', stderr: 'Failed to read seccomp filter', duration: 0,
-      timedOut: false, backend: 'landlock', sandboxed: false,
-    };
-  }
-  try {
-    return await execWithTimeout(command, args, timeout, 'landlock', signal, { seccomp: fd });
-  } finally { fs.closeSync(fd); }
-}
-
 // ============================================================================
 // OS Sandbox Class
 // ============================================================================
@@ -1080,6 +1133,8 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
   private config: OSSandboxConfig;
   private backend: SandboxBackend = 'none';
   private initialized = false;
+  private observeMounts = false;
+  private mountPath?: string;
   private stats: OSSandboxStats = {
     commandsRun: 0,
     commandsSandboxed: 0,
@@ -1121,6 +1176,11 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
       this.backend = capabilities.recommended;
     }
 
+    if (this.backend === 'bubblewrap' || this.backend === 'landlock') {
+      const pathEnv = process.env.PATH;
+      this.observeMounts = await probeMountSupport(pathEnv);
+      this.mountPath = pathEnv;
+    }
     this.initialized = true;
     this.emit('initialized', { backend: this.backend });
   }
@@ -1159,16 +1219,17 @@ export class OSSandbox extends EventEmitter implements SandboxBackendInterface {
     if (config.abortSignal?.aborted) return beforeLaunch(this.backend);
     this.emit('exec:start', { command, args, backend: this.backend });
 
+    const observe = this.observeMounts && this.mountPath === process.env.PATH;
     let result: OSSandboxResult;
 
     try {
       switch (this.backend) {
         case 'landlock':
-          result = await execLandlock(command, args, config);
+          result = await execLandlock(command, args, config, observe);
           break;
 
         case 'bubblewrap':
-          result = await execBubblewrap(command, args, config);
+          result = await execBubblewrap(command, args, config, observe);
           break;
 
         case 'seatbelt':
@@ -1373,23 +1434,25 @@ const GROUP_GUARD = `
   case "$file" in -*) file=./$file ;; esac
   [ -f "$file" ] && [ -x "$file" ] || exit 127
   echo ready >&3
-  (IFS= read -r msg <&3 && [ "$msg" = done ] || kill -KILL 0) >/dev/null 2>&1 &
+  (IFS= read -r msg <&3 && [ "$msg" = done ] || kill -KILL 0) 4>&- 5>&- 9>&- >/dev/null 2>&1 &
   exec 3>&-
   exec "$file" "$@"
 `;
 
-function launchChild(command: string, args: string[], options: SpawnOptions, seccomp?: number) {
+function launchChild(command: string, args: string[], options: SpawnOptions, seccomp?: number, barrier?: number) {
   if (process.platform === 'win32') {
     const proc = spawnTimed(command, args, options, true);
     return { proc, stop: () => { void stopTimedOutChild(proc); } };
   }
+  if (barrier !== undefined || seccomp !== undefined) {
+    options.stdio = ['ignore', 'pipe', 'pipe', options.detached ? 'pipe' : 'ignore',
+      barrier === undefined ? 'ignore' : 'pipe', barrier ?? 'ignore', null, null, null, seccomp ?? 'ignore'];
+  } else if (options.detached) options.stdio = ['ignore', 'pipe', 'pipe', 'pipe'];
   if (!options.detached) {
     const proc = spawn(command, args, options);
     return { proc, stop: () => { if (proc.exitCode == null && proc.signalCode == null) proc.kill('SIGKILL'); } };
   }
-  const proc = spawn('/bin/sh', ['-c', GROUP_GUARD, 'group-guard', command, ...args], {
-    ...options, stdio: ['ignore', 'pipe', 'pipe', 'pipe', ...(seccomp === undefined ? [] : [null, null, null, null, null, seccomp])],
-  });
+  const proc = spawn('/bin/sh', ['-c', GROUP_GUARD, 'group-guard', command, ...args], options);
   const control = proc.stdio[3] as import('node:stream').Duplex;
   let ready = false;
   control.on('data', () => { ready = true; });
@@ -1422,7 +1485,16 @@ function execSimple(
   return new Promise((resolve) => {
     // Use a process group on POSIX and a supervised job on Windows.
     const detached = process.platform !== 'win32';
-    const { proc, stop } = launchChild(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached });
+    let child: ReturnType<typeof launchChild>;
+    try {
+      child = launchChild(command, args, { stdio: ['ignore', 'pipe', 'pipe'], detached });
+    } catch (error) {
+      // Windows reports a missing command here; POSIX reports it through the error event below.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      resolve({ exitCode: 1, stdout: '', stderr: 'Command not found' });
+      return;
+    }
+    const { proc, stop } = child;
 
     let stdout = '';
     let stderr = '';
@@ -1474,7 +1546,7 @@ function execWithTimeout(
   timeout: number,
   backend: SandboxBackend,
   signal?: AbortSignal,
-  spawnOptions: { cwd?: string; env?: Record<string, string>; seccomp?: number } = {},
+  spawnOptions: { cwd?: string; env?: Record<string, string>; seccomp?: number; evidence?: ReturnType<typeof launchEvidence> } = {},
 ): Promise<OSSandboxResult> {
   return new Promise((resolve) => {
     const startTime = Date.now();
@@ -1487,15 +1559,17 @@ function execWithTimeout(
     let timedOut = false, aborted = false, exited = false;
     let drain: NodeJS.Timeout | undefined;
     if (signal?.aborted) return resolve(beforeLaunch(backend));
-    const { seccomp, ...rest } = spawnOptions;
+    const { seccomp, evidence, ...rest } = spawnOptions;
     const options: SpawnOptions = { stdio: ['ignore', 'pipe', 'pipe'], detached, ...rest };
     let child: ReturnType<typeof launchChild>;
-    try { child = launchChild(command, args, options, seccomp); }
+    try { child = launchChild(command, args, options, seccomp, evidence?.fd); }
     catch (error) {
       return resolve({ ...beforeLaunch(backend), duration: Date.now() - startTime,
         stderr: error instanceof Error ? error.message : String(error) });
     }
     const { proc } = child;
+    const info = evidence && proc.stdio[4] as import('node:stream').Readable | undefined;
+    if (info) evidence?.observe(info);
     proc.stdout?.on('data', (data: Buffer) => stdout.append(data));
     proc.stderr?.on('data', (data: Buffer) => stderr.append(data));
 
@@ -1506,6 +1580,7 @@ function execWithTimeout(
       drain = setTimeout(() => {
         proc.stdout?.destroy();
         proc.stderr?.destroy();
+        info?.destroy();
       }, 100);
     };
     proc.once('exit', () => { exited = true; drainAfterExit(); });
@@ -1615,7 +1690,10 @@ export function projectMetadataReadOnlyPaths(workspaceRoot: string): string[] {
   // Never expose an external profile by adding it as a new bind mount.
   const profile = sandboxProfilePath();
   if (profile) {
-    const relative = relativeInsideRoot(realRoot, profile);
+    const relative = exactPath(profile).relativeTo(realRoot);
+    if (relative === null && restrictionPath(profile).inside(realRoot)) {
+      throw new Error('Cannot safely locate the sandbox profile within the workspace');
+    }
     if (relative === '') throw new Error('A profile cannot be a writable workspace root');
     if (relative !== null) paths.push(path.join(workspaceRoot, relative));
   }

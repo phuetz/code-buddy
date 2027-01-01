@@ -20,10 +20,9 @@ jobs:
     name: Test on Node.js ${{ matrix.node-version }} and ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
 
-    # All three operating systems are gating since 2026-09-08: the macOS and Windows
-    # legs went green end-to-end (6/6 shards on Node 20 and 22) after the portability
-    # campaign of that day, so they now block the merge like the Ubuntu legs.
-
+    # All scheduled test jobs gate CI on Node.js 22 and 24.
+    # PRs cover Ubuntu and Windows. A push to main or develop adds macOS, and so
+    # does a PR from a publication/* branch: a release is checked before its merge.
     env:
       # Inherited by CLI subprocesses too; Vitest execArgv only caps its forks.
       NODE_OPTIONS: --max-old-space-size=${{ matrix.os == 'ubuntu-24.04' && '8192' || '4096' }}
@@ -32,22 +31,13 @@ jobs:
       SEMANTIC_SEARCH_SHARD_FILTER: ${{ matrix.os == 'windows-latest' && '--exclude=tests/unit/hybrid-search-semantic.test.ts' || '' }}
 
     strategy:
-      # Never cancel the other legs when one fails — otherwise a non-Linux failure
-      # cancels the still-running (and authoritative) Ubuntu legs, hiding whether
-      # the blocking target actually passed.
+      # Keep results from every platform even if one job fails.
       fail-fast: false
       matrix:
         # Supported CI toolchain versions; the runtime engine requirement is in package.json.
         node-version: [22.x, 24.x]
-        # macOS runners sont facturés dix fois le tarif Linux, Windows deux fois.
-        # Sur une pull request, la matrice se limite donc à Ubuntu — la cible
-        # bloquante — et à Windows, où vivent de vraies différences de chemins et
-        # d'arrêt de processus. macOS, non bloquant par construction
-        # (continue-on-error ci-dessus), s'exécute à la fusion sur main et
-        # develop, là où sa couverture sert encore à quelque chose.
-        # Coût observé : environ 0,25 $ par pull request au lieu de 1 $.
         # Playwright Chromium system dependencies require a supported Ubuntu release.
-        os: ${{ (github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04","windows-latest"]')) || fromJSON('["ubuntu-24.04","windows-latest","macos-latest"]') }}
+        os: ${{ (!startsWith(github.head_ref, 'publication/') && github.event_name == 'pull_request' && fromJSON('["ubuntu-24.04","windows-latest"]')) || fromJSON('["ubuntu-24.04","windows-latest","macos-latest"]') }}
 
     steps:
     - name: Checkout code

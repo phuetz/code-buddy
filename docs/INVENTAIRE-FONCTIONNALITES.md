@@ -1,9 +1,9 @@
 # Code Buddy — inventaire des fonctionnalités
 
-> Document de travail interne, établi le 21/09/2026 à partir du code, pas de mémoire.
+> Inventaire historique établi à partir du code le 21/09/2026.
 > **La colonne « Preuve » est la seule qui compte** : elle dit ce qui a été vérifié
 > par exécution, ce qui n'est couvert que par des tests, et ce qui n'a jamais été
-> éprouvé en usage réel. Rien ne doit être communiqué avant d'être passé en ✅.
+> éprouvé en usage réel. Les résultats correspondent à la version étudiée.
 >
 > Légende — ✅ prouvé par exécution, avec la mesure · 🧪 couvert par des tests
 > automatisés · ❓ jamais éprouvé en usage réel · 💤 présent mais éteint par défaut
@@ -125,7 +125,7 @@ Quatre surfaces apprenables. **Jamais `src/`** : c'est un invariant scanné.
 
 ## Ce qu'il reste à prouver
 
-Par ordre de valeur pour la communication :
+État des vérifications à cette date :
 
 1. **Les quatre couches de mémoire activées le 21/09** — la sémantique est prouvée ;
    il reste l'épisodique, la procédurale et la compaction réversible.
@@ -143,13 +143,5 @@ Par ordre de valeur pour la communication :
 
 ### Découvert en chemin
 
-Les **23 échecs** de la suite complète ne sont pas des bugs : les tests passent
-isolément et n'échouent qu'ensemble. Ce sont des **interactions entre tests**,
-un tout autre chantier — et un bon candidat pour la prochaine lane.
-
-## Règle pour la suite
-
-**Rien ne passe en communication tant que la ligne n'est pas en ✅.** Une
-fonctionnalité annoncée qui ne tient pas est pire que pas d'annonce du tout : c'est
-la façade qu'on refuse dans le produit, et elle n'est pas plus acceptable dans le
-discours.
+Les **23 échecs** de la suite complète ne se reproduisaient pas en isolation.
+Une interaction entre tests reste possible.

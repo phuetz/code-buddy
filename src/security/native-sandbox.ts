@@ -7,8 +7,8 @@ import { sandboxCredentialPaths, outermostHides, HOME_SECRET_NAMES } from './sec
  * cannot be applied, the command is refused — never executed unsandboxed.
  */
 
-import { realPathOf, sandboxProfilePath } from './protected-project-paths.js';
-import { isPathInside } from './path-comparison.js';
+import { canonicalViaExistingAncestor, pathSpelling, realPathOf, sandboxProfilePath } from './protected-project-paths.js';
+import { exactPath, restrictionPath } from './path-comparison.js';
 import { bubblewrapMasks, importedSkillRoots, workspaceSandboxMasks } from './skill-executable-gate.js';
 import { spawnSync as realSpawnSync, type SpawnSyncOptions, type SpawnSyncReturns } from 'child_process';
 import { accessSync as realAccessSync, constants as fsConstants, existsSync as realExistsSync, lstatSync, statSync as realStatSync, mkdirSync as realMkdirSync, readFileSync as realReadFileSync } from 'fs';
@@ -25,7 +25,7 @@ export type RequestedNativeSandboxBackend = 'auto' | 'bwrap' | 'landlock' | 'sea
 const OFF_TOKENS = new Set(['', '0', 'false', 'off', 'no', 'none', 'disabled']);
 
 const DEFAULT_RO_ROOTS = ['/usr', '/bin', '/lib', '/lib64', '/sbin', '/proc', '/dev', '/opt', '/nix', '/snap'];
-const FORBIDDEN_WRITABLE_ROOTS = new Set([
+const FORBIDDEN_WRITABLE_ROOTS = [
   '/',
   '/etc',
   '/tmp',
@@ -44,7 +44,7 @@ const FORBIDDEN_WRITABLE_ROOTS = new Set([
   '/root',
   '/home',
   '/Users',
-]);
+];
 export { HOME_SECRET_NAMES };
 
 const LANDLOCK_ABI_PROBE = [
@@ -406,7 +406,7 @@ export function buildBwrapArgv(policy: NativeSandboxPolicy, command: string[]): 
 
 function needsMasks(policy: NativeSandboxPolicy) {
   const grants = [policy.projectRoot, ...(policy.writableRoots ?? []), ...policy.readOnlyRoots];
-  return policy.hidePaths.some(file => grants.some(root => isPathInside(file, root) || isPathInside(root, file)));
+  return policy.hidePaths.some(file => grants.some(root => restrictionPath(file).inside(root) || restrictionPath(root).inside(file)));
 }
 
 export function buildLandlockArgv(
@@ -484,12 +484,12 @@ export function defaultSandboxHidePaths(homeDir: string, env: NodeJS.ProcessEnv 
 }
 
 function isForbiddenWritableRoot(resolved: string, homeDir: string): boolean {
-  if (resolved === path.parse(resolved).root) return true;
-  if (FORBIDDEN_WRITABLE_ROOTS.has(resolved)) return true;
-  if (resolved === homeDir) return true;
+  if (restrictionPath(resolved).same(path.parse(resolved).root)) return true;
+  if (FORBIDDEN_WRITABLE_ROOTS.some(root => restrictionPath(resolved).same(root))) return true;
+  if (restrictionPath(resolved).same(homeDir)) return true;
   for (const name of HOME_SECRET_NAMES) {
     const secret = path.join(homeDir, name);
-    if (resolved === secret || resolved.startsWith(`${secret}${path.sep}`)) return true;
+    if (restrictionPath(resolved).inside(secret)) return true;
   }
   return false;
 }
@@ -500,7 +500,7 @@ export function isUnsafeSandboxRoot(root: string, homeDir: string, io: NativeSan
     try {
       return realpath(target);
     } catch {
-      return target;
+      return canonicalViaExistingAncestor(target, realpath) ?? target;
     }
   };
   const lexHome = path.resolve(homeDir);
@@ -516,21 +516,18 @@ export function isUnsafeSandboxRoot(root: string, homeDir: string, io: NativeSan
   const resolved = path.resolve(root);
   const target = canonical(resolved);
   const profile = (io.env ?? process.env).CODEBUDDY_HOME?.trim();
-  if (profile && target === canonical(path.resolve(profile))) return true;
+  if (profile && restrictionPath(target).same(canonical(path.resolve(profile)))) return true;
   for (const candidate of [resolved, target]) {
     if (isForbiddenWritableRoot(candidate, lexHome) || isForbiddenWritableRoot(candidate, realHome)) {
       return true;
     }
-    if (lexHome === candidate || lexHome.startsWith(`${candidate}${path.sep}`)) {
+    if (restrictionPath(lexHome).inside(candidate) || restrictionPath(realHome).inside(candidate)) {
       return true;
     }
-    if (realHome === candidate || realHome.startsWith(`${candidate}${path.sep}`)) {
+    if (['/etc', '/run', '/var/run'].some((sys) => restrictionPath(sys).inside(candidate))) {
       return true;
     }
-    if (['/etc', '/run', '/var/run'].some((sys) => sys === candidate || sys.startsWith(`${candidate}${path.sep}`))) {
-      return true;
-    }
-    if (hideForms.some((h) => candidate === h || candidate.startsWith(`${h}${path.sep}`))) {
+    if (hideForms.some((h) => restrictionPath(candidate).inside(h))) {
       return true;
     }
   }
@@ -650,7 +647,7 @@ export function resolveLinkedGitReadOnlyRoots(
   const gitPointer = path.join(projectRoot, '.git');
   if (existsSync(gitPointer) && !isDirectory(gitPointer)) {
     try {
-      if (canonical(gitPointer) !== gitPointer) return { error: 'Symlinked Git linkage refused; command was not executed.' };
+      if (!exactPath(canonical(gitPointer)).same(pathSpelling(gitPointer))) return { error: 'Symlinked Git linkage refused; command was not executed.' };
       const pointer = readFile(gitPointer, 'utf8').trim().match(/^gitdir: (.+)$/);
       if (!pointer?.[1]) return { error: 'Invalid worktree .git linkage; command was not executed.' };
       const gitDir = path.resolve(projectRoot, pointer[1]);
@@ -658,7 +655,7 @@ export function resolveLinkedGitReadOnlyRoots(
       gitRoots.push(canonical(gitDir));
       const commonFile = path.join(gitDir, 'commondir');
       if (existsSync(commonFile)) {
-        if (canonical(commonFile) !== commonFile) return { error: 'Symlinked Git commondir refused; command was not executed.' };
+        if (!exactPath(canonical(commonFile)).same(pathSpelling(commonFile))) return { error: 'Symlinked Git commondir refused; command was not executed.' };
         const common = readFile(commonFile, 'utf8').trim();
         if (!common) return { error: 'Empty Git commondir; command was not executed.' };
         const commonDir = path.resolve(gitDir, common);
@@ -922,8 +919,8 @@ function confineSpawnOnce(input: ConfineSpawnInput, io: NativeSandboxIo): Confin
   // Landlock grants a whole tree and cannot carve a profile out of it.
   try {
     const profile = sandboxProfilePath(flagEnv);
-    if (profile && [policy.projectRoot, ...(policy.writableRoots ?? [])].some(root => isPathInside(profile, root))) {
-      const hidden = policy.hidePaths.some(hide => isPathInside(profile, hide));
+    if (profile && [policy.projectRoot, ...(policy.writableRoots ?? [])].some(root => restrictionPath(profile).inside(root))) {
+      const hidden = policy.hidePaths.some(hide => exactPath(profile).inside(hide));
       if (selected === 'landlock' || (selected === 'bwrap' && !hidden)) {
         return refusal('cannot isolate the configured profile within the workspace.');
       }

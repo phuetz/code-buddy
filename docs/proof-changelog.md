@@ -15,7 +15,7 @@ relabelled as new evidence.
 | Autonomous fleet | One completed local tick | Reproduced: one completed local tick and real haiku artifact; 0:15.12 |
 | Providers | 15-provider claim | 65 catalog entries counted, but only 64 unique IDs/CLI rows because `deepseek` is duplicated; 24 imported free-tier/trial entries plus OmniRoute = 25 advertised free-tier paths |
 | Tests | “~27K tests” claim | 1,674 `*.test.ts` files counted; providers sample was 238/239 tests passing, exit `1`; full suite not run |
-| Onboarding | Older `npm install -g` flow | Current `npm i -g`, `buddy onboard`, `buddy try`, `buddy doctor --fix`, and `buddy login` commands |
+| Onboarding | Older `npm install -g` flow | Current `npm i -g`, `buddy onboard`, `buddy try`, `buddy doctor`, and `buddy login` commands |
 
 Potential bugs exposed by the refresh:
 

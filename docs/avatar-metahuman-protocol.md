@@ -31,12 +31,12 @@ Après `authenticated`, le renderer s'enregistre puis demande une synchronisatio
 {
   "type": "avatar.renderer.hello",
   "payload": {
-    "rendererId": "gpuNode-metahuman-lisa",
+    "rendererId": "example-renderer",
     "displayName": "Lisa MetaHuman on GPU node",
     "protocolVersion": 1,
     "runtime": "unreal",
     "runtimeVersion": "5.8",
-    "project": "D:\\DEV\\AvatarStudio",
+    "project": "C:\\Example\\AvatarStudio",
     "capabilities": {
       "audioDrivenAnimation": true,
       "wavStream": true,
@@ -114,7 +114,7 @@ Après 45 secondes sans heartbeat, Code Buddy considère le renderer déconnect�
 {
   "type": "avatar.renderer.status",
   "payload": {
-    "rendererId": "gpuNode-metahuman-lisa",
+    "rendererId": "example-renderer",
     "phase": "playing",
     "activeTurnId": "turn-uuid",
     "lastSequence": 42,

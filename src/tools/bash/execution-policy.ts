@@ -1,3 +1,4 @@
+import { approvalDirectory, realPathOf } from '../../security/protected-project-paths.js';
 import { importedHostRefusal } from '../../security/imported-skill-host.js';
 import { shellKind } from '../../security/bash-parser.js';
 import { analyzeShellCommand } from '../../security/command-analysis.js';
@@ -39,7 +40,7 @@ import * as path from 'node:path';
 import type { DockerReadOnlyMount } from '../../sandbox/docker-sandbox.js';
 import { resolveWorkspaceReadOnlyRoots } from '../../security/native-sandbox.js';
 
-import { protectedUserDataPaths, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
+import { hasProtectedUserData, USER_DATA_REFUSAL } from '../../security/user-data-scope.js';
 import { isPlainReader, plainSegments } from '../../security/plain-command.js';
 
 const LOCAL_WORKSPACE_SANDBOX_IMAGE = 'codebuddy-workspace-sandbox:1';
@@ -123,7 +124,7 @@ function resolveExecutableIdentity(
   }
   for (const candidate of executableCandidates(token, cwd, env)) {
     try {
-      const resolvedPath = fs.realpathSync(candidate);
+      const resolvedPath = realPathOf(candidate);
       const stat = fs.statSync(resolvedPath);
       if (!stat.isFile()) continue;
       return {
@@ -169,7 +170,7 @@ function buildRuntimeApprovalKey(
     .update(
       JSON.stringify({
         baseKey,
-        cwd,
+        cwd: approvalDirectory(cwd),
         sandboxProfile: 'workspace-write-v1',
         network: 'restricted',
         environment,
@@ -280,7 +281,7 @@ export async function evaluateShellExecution(
   // run without the read-only mounts. A package script runs in the sandbox instead,
   // like `npm test`; the data stays read-only there and nothing goes to the host.
   if (evaluation.action === 'ask' && !marked.sensitiveCommand && getTurnOrigin() !== 'voice'
-    && protectedUserDataPaths().length > 0 && asksOnlyForPackageScript(policy, command, evaluation)) {
+    && hasProtectedUserData() && asksOnlyForPackageScript(policy, command, evaluation)) {
     return {
       ...marked,
       action: 'sandbox',
@@ -344,7 +345,7 @@ async function sandboxIssueForBackend(
   const ssh = resolveExplicitSshSandboxRequest();
   const refusal = ssh && importedHostRefusal();
   if (refusal) return { available: false, reason: refusal.error };
-  if (protectedUserDataPaths().length && (ssh || recommended === 'docker' || recommended === 'none')) {
+  if (hasProtectedUserData() && (ssh || recommended === 'docker' || recommended === 'none')) {
     return { available: false, reason: USER_DATA_REFUSAL };
   }
   if (cwd && !ssh) {
@@ -404,7 +405,7 @@ export async function executeInWorkspaceSandbox(
   if (sshRequest) {
     const refusal = importedHostRefusal();
     if (refusal) return { available: false, reason: refusal.error };
-    if (protectedUserDataPaths().length > 0) return { available: false, reason: USER_DATA_REFUSAL };
+    if (hasProtectedUserData()) return { available: false, reason: USER_DATA_REFUSAL };
     const ssh = createSshSandbox({
       catalog: sshRequest.catalog,
       defaultHost: sshRequest.host || undefined,
@@ -451,7 +452,7 @@ export async function executeInWorkspaceSandbox(
   });
 
   if (!(await sandbox.isAvailable()) || sandbox.getBackend() === 'docker') {
-    if (protectedUserDataPaths().length > 0) {
+    if (hasProtectedUserData()) {
       return { available: false, reason: `${USER_DATA_REFUSAL} A native read-only mount backend is required for this coding turn.` };
     }
     const shell = dockerInterpreter(command);

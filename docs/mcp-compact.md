@@ -60,12 +60,12 @@ python3 scripts/verify-mcp-compact.py baseline
 python3 scripts/verify-mcp-compact.py compact
 python3 scripts/verify-mcp-compact.py after
 python3 scripts/verify-mcp-compact.py false
-cmp _qa/mcp-compact/artifacts/baseline-wire.json _qa/mcp-compact/artifacts/after-wire.json
-cmp _qa/mcp-compact/artifacts/baseline-wire.json _qa/mcp-compact/artifacts/false-wire.json
+# Compare les octets des réponses de baseline, after et false
+python3 scripts/verify-mcp-compact.py compare
 ```
 
 Le profil, l'espace de travail, les réponses exactes, les entrées/sorties et les
-mesures restent dans `_qa/mcp-compact/`. La recette lance le vrai `mcp serve`
+mesures restent dans le dossier local défini par `qa` dans le script. La recette lance le vrai `mcp serve`
 via le chargeur source `node --import tsx`, utilise le tokenizer
 `tiktoken/o200k_base`, puis vérifie une recherche, une lecture et le refus d'un
 outil d'écriture non autorisé. Ne pas régénérer la fixture de compatibilité

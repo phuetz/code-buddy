@@ -1,6 +1,8 @@
 import { getShellConfiguration } from '../utils/shell-configuration.js';
 import { joinCommandLines } from './normalized-command-paths.js';
 import { validateCommand as validateShell, type CommandValidation } from '../tools/bash/command-validator.js';
+import { restrictionPath } from './path-comparison.js';
+import { createPathLookup } from './protected-project-paths.js';
 import { analyzeShellCommand } from './command-analysis.js';
 import path from 'path';
 import os from 'os';
@@ -71,20 +73,35 @@ export class SandboxManager {
     const shell = getShellConfiguration().executable;
     command = joinCommandLines(command, shell);
     const parsed = analyzeShellCommand(command, cwd, shell);
-    const restrictions = this.checkRestrictions(command, cwd, parsed);
-    return restrictions.valid ? validateShell(command, shell, { cwd, parsed }) : restrictions;
+    return validateShell(command, shell, {
+      cwd, parsed,
+      checkRestrictions: forms => {
+        // Overrides may add restrictions, never waive the configured ones.
+        const base = SandboxManager.checkRestrictions(command, parsed, this.config.blockedPaths, forms);
+        if (!base.valid || this.checkRestrictions === SandboxManager.defaultRestrictions) return base;
+        return this.checkRestrictions(command, cwd, parsed);
+      },
+    });
   }
 
   checkRestrictions(command: string, cwd?: string, parsed = analyzeShellCommand(command, cwd, getShellConfiguration().executable)): CommandValidation {
+    return SandboxManager.checkRestrictions(command, parsed, this.config.blockedPaths, createPathLookup().blockedForms);
+  }
+
+  private static readonly defaultRestrictions = SandboxManager.prototype.checkRestrictions;
+
+  private static checkRestrictions(command: string, parsed: ReturnType<typeof analyzeShellCommand>,
+    blockedPaths: string[], blockedForms: ReturnType<typeof createPathLookup>['blockedForms']): CommandValidation {
     command = joinCommandLines(command, getShellConfiguration().executable);
     for (const pattern of DANGEROUS_COMMAND_BLOCK_PATTERNS) {
       if (pattern.test(command)) return { valid: false, reason: `Potentially dangerous command pattern detected: ${pattern}` };
     }
 
-    const normalizeForPathMatch = (value: string): string => value.replace(/\\/g, '/').toLowerCase();
+    const normalizeForPathMatch = (value: string): string => restrictionPath(value.replace(/\\/g, '/')).key.toLowerCase();
     const variants = parsed.variants.map(normalizeForPathMatch);
-    for (const blockedPath of this.config.blockedPaths) {
-      if (variants.some(text => text.includes(normalizeForPathMatch(blockedPath)))) {
+    for (const blockedPath of blockedPaths) {
+      const forms = blockedForms(blockedPath);
+      if (forms.some(form => variants.some(text => text.includes(normalizeForPathMatch(form))))) {
         return { valid: false, reason: `Access to blocked path: ${blockedPath}` };
       }
     }

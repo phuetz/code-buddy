@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { canonicalViaExistingAncestor, relativeInsideRoot } from './protected-project-paths.js';
+import { exactPath, restrictionPath } from './path-comparison.js';
+import { canonicalViaExistingAncestor, pathSpelling, relativeInsideRoot } from './protected-project-paths.js';
 import { checkSecretFileAccess, formatSecretRefusal, getHomeCredentialRoots, isSecretFileReadAllowedByOperator } from './secret-files.js';
 import { writeGuardRefusal } from './write-guard.js';
 
@@ -15,11 +16,14 @@ export function workspaceFileRefusal(file: string, access: 'read' | 'write', wor
   if (secret.secret) return formatSecretRefusal(resolved, secret);
   const canonical = canonicalViaExistingAncestor(resolved);
   const canonicalRoot = canonicalViaExistingAncestor(root);
-  if (!canonical || !canonicalRoot || relativeInsideRoot(root, resolved) === null || relativeInsideRoot(canonicalRoot, canonical) === null) {
+  const spelling = pathSpelling(resolved);
+  const rootSpelling = pathSpelling(root);
+  const relative = relativeInsideRoot(rootSpelling, spelling);
+  if (!canonical || !canonicalRoot || relative === null || relativeInsideRoot(canonicalRoot, canonical) === null) {
     return 'File access refused: path must be within the workspace';
   }
   // The operator's read permission never opens these folders to writing.
-  if (!(access === 'read' && isSecretFileReadAllowedByOperator()) && getHomeCredentialRoots().some(credentialRoot => relativeInsideRoot(credentialRoot, canonical) !== null)) {
+  if (!(access === 'read' && isSecretFileReadAllowedByOperator()) && getHomeCredentialRoots().some(credentialRoot => restrictionPath(canonical).relativeTo(credentialRoot) !== null)) {
     return 'File access refused: home credential directory';
   }
   if (access === 'read') {
@@ -35,15 +39,21 @@ export function workspaceFileRefusal(file: string, access: 'read' | 'write', wor
     const refusal = writeGuardRefusal({ resolvedPath: resolved, workspaceRoots: [root], access });
     if (refusal) return refusal.error;
     let current = resolved;
-    while (current !== root) {
+    // The checked relative name bounds the number of parents, even if a
+    // link changes during the walk or a volume spells the root differently.
+    const depth = relative ? relative.split('/').length : 0;
+    for (let level = 0; level < depth; level++) {
+      const parent = path.dirname(current);
+      if (parent === current) return 'File access refused: path must be within the workspace';
       try {
         const stat = fs.lstatSync(current);
         if (stat.isSymbolicLink() || (stat.isFile() && stat.nlink > 1)) return 'File write refused: symbolic or hard link';
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
-      current = path.dirname(current);
+      current = parent;
     }
+    if (!exactPath(pathSpelling(current)).same(rootSpelling)) return 'File access refused: path must be within the workspace';
   }
   return null;
 }

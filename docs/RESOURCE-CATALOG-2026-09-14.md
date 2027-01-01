@@ -44,6 +44,6 @@ Load is `null`: no inferred remote RAM, no fabricated free-capacity value. Selec
 
 ## Validation
 
-Focused tests cover real local endpoints, shutdown/failover, TTL, endpoint changes, permissions, redirects, timeout, concurrent writers, corruption and private storage. `scripts/qa/resource-catalog-live.py` runs the compiled CLI in a disposable HOME against two real loopback HTTP servers, stops the selected endpoint, probes it again and proves selection of the other. It sends health GETs only and performs zero business operations.
+Focused tests cover real local endpoints, shutdown/failover, TTL, endpoint changes, permissions, redirects, timeout, concurrent writers, corruption and private storage. A separate test harness (not distributed) runs the compiled CLI in a disposable HOME against two real loopback HTTP servers, stops the selected endpoint, probes it again and proves selection of the other. It sends health GETs only and performs zero business operations.
 
 Next integration: expose inventory/status/selection to Buddy tools while retaining declaration/probe/use distinctions and approval policy; add actual opt-in load collectors with independent freshness before promising load-aware balancing. Network discovery and automatic retries remain separate work.

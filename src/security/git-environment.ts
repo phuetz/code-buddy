@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { foldPathCase } from './path-comparison.js';
+import { restrictionPath } from './path-comparison.js';
 import { realPathOf } from './protected-project-paths.js';
 
 function canonicalDir(dir: string): string {
@@ -10,13 +10,13 @@ function canonicalDir(dir: string): string {
 
 /** Pin the actual root, including gitfiles in linked worktrees and submodules. */
 function discoveredWorkTree(start: string, ceilings: string[]): string | undefined {
-  const stop = new Set(ceilings.map(dir => foldPathCase(dir)));
+  const stop = new Set(ceilings.map(dir => restrictionPath(dir).key));
   let dir = canonicalDir(start);
   // Like Git, always check the starting directory, even at a ceiling.
   while (true) {
     if (existsSync(path.join(dir, '.git'))) return dir;
     const parent = path.dirname(dir);
-    if (parent === dir || stop.has(foldPathCase(parent))) return undefined;
+    if (parent === dir || stop.has(restrictionPath(parent).key)) return undefined;
     dir = parent;
   }
 }

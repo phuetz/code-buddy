@@ -1,4 +1,6 @@
 import fs from "fs-extra";
+import { isDeepStrictEqual } from 'node:util';
+import { scanDeniesInstall, scanFile, scanSkillFirewall } from '../security/skill-scanner.js';
 import * as path from "path";
 import { EventEmitter } from "events";
 import type { UnifiedSkill } from './types.js';
@@ -180,7 +182,10 @@ let _skillManagerDeprecationWarned = false;
  * See src/skills/MIGRATION.md for migration guide.
  */
 export class SkillManager extends EventEmitter {
-  private skills: Map<string, Skill> = new Map();
+  private readonly memorySkills = new Map(Object.entries(PREDEFINED_SKILLS));
+  private skills = new Map(this.memorySkills);
+  private loadGeneration = 0;
+  private initializers: Array<{ resolve: () => void; reject: (error: unknown) => void }> = [];
   private skillsDir: string;
   private activeSkill: Skill | null = null;
 
@@ -191,28 +196,54 @@ export class SkillManager extends EventEmitter {
       logger.debug('[DEPRECATED] SkillManager is deprecated. Use SKILL.md system (SkillRegistry) instead. See src/skills/MIGRATION.md');
     }
     this.skillsDir = path.join(projectRoot, ".codebuddy", "skills");
-
-    // Load predefined skills
-    for (const [name, skill] of Object.entries(PREDEFINED_SKILLS)) {
-      this.skills.set(name, skill);
-    }
   }
 
   /**
    * Initialize and load custom skills from filesystem
    */
-  async initialize(): Promise<void> {
-    await this.loadCustomSkills();
-    this.emit("skills:initialized", { count: this.skills.size });
+  initialize(): Promise<void> {
+    const completion = new Promise<void>((resolve, reject) => this.initializers.push({ resolve, reject }));
+    void this.initializeGeneration(++this.loadGeneration);
+    return completion;
+  }
+
+  private async initializeGeneration(generation: number): Promise<void> {
+    let custom: Map<string, Skill>;
+    try {
+      custom = await this.loadCustomSkills();
+    } catch (error) {
+      if (generation !== this.loadGeneration) return;
+      this.replaceSnapshot(new Map());
+      for (const caller of this.initializers.splice(0)) caller.reject(error);
+      return;
+    }
+    if (generation !== this.loadGeneration) return;
+    // A listener can start a new generation during publication. It owns its
+    // own callers. No caller depends on a superseded read ever finishing.
+    const callers = this.initializers.splice(0);
+    try {
+      this.replaceSnapshot(custom);
+      this.emit('skills:initialized', { count: this.skills.size });
+      for (const caller of callers) caller.resolve();
+    } catch (error) {
+      for (const caller of callers) caller.reject(error);
+    }
+  }
+
+  private replaceSnapshot(custom: Map<string, Skill>): void {
+    // Replace the disk snapshot, including when a package disappeared or failed.
+    this.skills = new Map([...this.memorySkills, ...custom]);
+    if (this.activeSkill) {
+      const current = this.skills.get(this.activeSkill.name);
+      this.activeSkill = current && isDeepStrictEqual(current, this.activeSkill) ? current : null;
+    }
   }
 
   /**
    * Load custom skills from .codebuddy/skills/ directory
    */
-  private async loadCustomSkills(): Promise<void> {
-    if (!(await fs.pathExists(this.skillsDir))) {
-      return;
-    }
+  private async loadCustomSkills(): Promise<Map<string, Skill>> {
+    const custom = new Map<string, Skill>();
 
     try {
       const entries = await fs.readdir(this.skillsDir, { withFileTypes: true });
@@ -223,14 +254,16 @@ export class SkillManager extends EventEmitter {
           if (await fs.pathExists(skillPath)) {
             const skill = await this.parseSkillFile(skillPath, entry.name);
             if (skill) {
-              this.skills.set(skill.name, skill);
+              custom.set(skill.name, skill);
             }
           }
         }
       }
-    } catch (_error) {
-      // Ignore errors loading custom skills
+    } catch (error) {
+      // The optional directory may not exist. Other failures must reach callers.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
+    return custom;
   }
 
   /**
@@ -238,7 +271,11 @@ export class SkillManager extends EventEmitter {
    */
   private async parseSkillFile(filePath: string, dirName: string): Promise<Skill | null> {
     try {
+      if (!(await fs.stat(filePath)).isFile()) return null;
       const content = await fs.readFile(filePath, "utf-8");
+      const report = scanSkillFirewall(path.dirname(filePath), { manifest: { file: filePath, content } });
+      if (report.verdict !== 'allow' || report.findings.some(f => f.pattern === 'special-file-not-read') ||
+          scanDeniesInstall(scanFile(filePath, false, content))) return null;
 
       // Parse YAML frontmatter
       const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
@@ -301,8 +338,14 @@ export class SkillManager extends EventEmitter {
    * Register a skill programmatically
    */
   registerSkill(skill: Skill): void {
+    this.memorySkills.set(skill.name, skill);
     this.skills.set(skill.name, skill);
     this.emit("skill:registered", { name: skill.name });
+  }
+
+  /** Only predefined and programmatic skills qualify for legacy:// registration. */
+  getInMemorySkill(name: string): Skill | undefined {
+    return this.memorySkills.get(name);
   }
 
   /**

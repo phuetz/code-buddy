@@ -155,10 +155,7 @@ export class RepairCoordinator extends EventEmitter {
    * Check if an error output is repairable based on configured patterns
    */
   isRepairableError(output: string): boolean {
-    if (!this.config.enabled) {
-      return false;
-    }
-    return this.config.patterns.some(pattern => pattern.test(output));
+    return this.getMatchedErrorType(output) !== null;
   }
 
   /**

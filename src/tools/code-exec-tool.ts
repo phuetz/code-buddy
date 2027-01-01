@@ -24,10 +24,7 @@ import { confirmImportedSkillCode } from './bash/imported-skill-guard.js';
 import {
   buildToolBindings,
   CODE_EXEC_LIMITS,
-  sanitizeToolName,
   type CodeExecRuntime,
-  type ToolBinding,
-  type ToolCatalogEntry,
   type ToolExecutor,
 } from './code-exec-catalog.js';
 
@@ -302,19 +299,50 @@ function send(message) {
   });
 }
 
+// A script is finished only once every call it started, awaited or not, has
+// been answered. Otherwise a queued refusal or failure would go unreported.
+const openCalls = new Set();
+function track(promise) {
+  openCalls.add(promise);
+  const forget = () => { openCalls.delete(promise); };
+  promise.then(forget, forget);
+  return promise;
+}
+// setImmediate runs after the microtasks, so chained calls are seen as well.
+async function settleOpenCalls() {
+  await new Promise((resolve) => setImmediate(resolve));
+  while (openCalls.size) {
+    await Promise.allSettled(openCalls);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+const unhandled = new Map();
+process.on('unhandledRejection', (reason, promise) => { unhandled.set(promise, reason); });
+process.on('rejectionHandled', (promise) => { unhandled.delete(promise); });
+
+// Keep rejected requests local. Only a bounded, payload-free notice crosses IPC.
+let denialNotices = 0;
+function reportDenial() {
+  if (denialNotices++ < ${CODE_EXEC_LIMITS.maxToolCalls}) {
+    void send({ type: 'tool_denied' }).catch(() => {});
+  }
+}
+Object.setPrototypeOf(reportDenial, null);
+
 function bridgeCall(toolName, argsJson) {
   if (toolCalls >= ${CODE_EXEC_LIMITS.maxToolCalls}) {
+    reportDenial();
     return Promise.reject(new Error('code_exec tool-call limit reached'));
   }
   toolCalls += 1;
   const id = nextCallId++;
-  return new Promise((resolve, reject) => {
+  return track(new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
     send({ type: 'tool_call', id, toolName, argsJson }).catch((error) => {
       pending.delete(id);
       reject(error);
     });
-  });
+  }));
 }
 Object.setPrototypeOf(bridgeCall, null);
 
@@ -349,15 +377,26 @@ async function execute(message) {
     'function load(key) { const value = __cbStore.get(key); return value === undefined ? undefined : JSON.parse(JSON.stringify(value)); }' +
     'let __cbEmittedLength = 0; async function yield_control() { __cbYielded = true; const output = __cbOutput.join(""); const delta = output.slice(__cbEmittedLength); __cbEmittedLength = output.length; await __cbYield(delta); }' +
     'const tools = Object.create(null);' +
-    'for (const binding of __cbBindings) { tools[binding.exposedName] = async function(args = {}) { const encoded = JSON.stringify(args); if (encoded === undefined || args === null || typeof args !== "object" || Array.isArray(args)) throw new Error("tool arguments must be a JSON object"); return JSON.parse(await __cbBridge(binding.toolName, encoded)); }; }' +
-    'tools.call = async function(name, args = {}) { if (typeof name !== "string") throw new Error("tool name must be a string"); const encoded = JSON.stringify(args); if (encoded === undefined || args === null || typeof args !== "object" || Array.isArray(args)) throw new Error("tool arguments must be a JSON object"); return JSON.parse(await __cbBridge(name, encoded)); };' +
+    'const __cbDenied = globalThis.__codeBuddyDenied; delete globalThis.__codeBuddyDenied;' +
+    'const __cbCall = async (name, args = {}) => {' +
+    '  let encoded;' +
+    '  try {' +
+    '    if (typeof name !== "string") throw new Error("tool name must be a string");' +
+    '    encoded = JSON.stringify(args);' +
+    '    if (encoded === undefined || args === null || typeof args !== "object" || Array.isArray(args)) throw new Error("tool arguments must be a JSON object");' +
+    '  } catch (error) { __cbDenied(); throw error; }' +
+    '  return JSON.parse(await __cbBridge(name, encoded));' +
+    '};' +
+    'for (const binding of __cbBindings) { tools[binding.exposedName] = args => __cbCall(binding.toolName, args); }' +
+    'tools.call = __cbCall;' +
     'Object.freeze(tools); Object.freeze(__cbBindings);' +
     'const ALL_TOOLS = Object.freeze(' + allTools + '.map(Object.freeze)); const ALL_TOOL_NAMES = Object.freeze(ALL_TOOLS.map(t => t.name));' +
     'const console = Object.freeze({ log: (...args) => __cbAppend(args), error: (...args) => __cbAppend(args, "[ERROR] "), warn: (...args) => __cbAppend(args, "[WARN] ") });';
 
   const sandbox = Object.create(null);
   sandbox.__codeBuddyBridge = bridgeCall;
-  const yieldOutput = (output) => send({ type: 'output', output });
+  sandbox.__codeBuddyDenied = reportDenial;
+  const yieldOutput = (output) => track(send({ type: 'output', output }));
   Object.setPrototypeOf(yieldOutput, null);
   sandbox.__codeBuddyYield = yieldOutput;
   const context = vm.createContext(sandbox, {
@@ -368,23 +407,29 @@ async function execute(message) {
   try {
     new vm.Script(bootstrap).runInContext(context, { timeout: Math.min(message.timeoutMs, 5_000) });
     const wrapped = '(async () => { "use strict";\n' + message.code + '\n})()';
-    const promise = new vm.Script(wrapped, { filename: 'code_exec.js' })
-      .runInContext(context, { timeout: message.timeoutMs });
-    await promise;
+    try {
+      // Only the parent enforces the user deadline. A thrown value cannot
+      // distinguish a VM timeout from an exception made to look like one.
+      await new vm.Script(wrapped, { filename: 'code_exec.js' }).runInContext(context);
+      await settleOpenCalls();
+      for (const reason of unhandled.values()) throw reason;
+    } catch (error) {
+      let detail = 'Unknown script error';
+      try { detail = String(error && error.message || error); } catch {}
+      let partialOutput = '';
+      try {
+        const output = new vm.Script('__cbOutput.join("")').runInContext(context, { timeout: 250 });
+        if (typeof output === 'string') partialOutput = output;
+      } catch { /* Preserve the original script error. */ }
+      await send({ type: 'failed', error: detail, partialOutput });
+      return;
+    }
     const snapshotJson = new vm.Script(
       'JSON.stringify({ output: __cbOutput.join(""), truncated: __cbTruncated, yielded: __cbYielded, storeEntries: Array.from(__cbStore.entries()) })',
     ).runInContext(context, { timeout: 1_000 });
     await send({ type: 'done', snapshotJson });
-  } catch (error) {
-    let partialOutput = '';
-    try {
-      partialOutput = new vm.Script('__cbOutput.join("")').runInContext(context, { timeout: 250 });
-    } catch {}
-    await send({
-      type: 'failed',
-      error: error && error.message ? String(error.message) : String(error),
-      partialOutput,
-    }).catch(() => {});
+  } catch {
+    await send({ type: 'harness_failed' }).catch(() => {});
   } finally {
     setImmediate(() => process.exit(0));
   }
@@ -399,9 +444,11 @@ interface RunnerSnapshot {
 }
 
 type RunnerMessage =
+  | { type: 'tool_denied' }
   | { type: 'tool_call'; id: number; toolName: string; argsJson: string }
   | { type: 'output'; output: string }
   | { type: 'done'; snapshotJson: string }
+  | { type: 'harness_failed' }
   | { type: 'failed'; error: string; partialOutput?: string };
 
 function childExecArgs(): string[] {
@@ -460,6 +507,7 @@ export function sandboxNotTerminatedResult(result: ChildRunResult, graceMs = CHI
   const notice = `Sandbox process did not terminate within ${graceMs}ms; its workspace may still be locked`;
   return {
     ...result,
+    scriptFailed: false,
     success: false,
     output: result.output ? `${result.output}\n${notice}` : notice,
   };
@@ -483,6 +531,7 @@ export interface ChildRunResult {
   yielded?: boolean;
   storeEntries?: Array<[string, unknown]>;
   timedOut?: boolean;
+  scriptFailed?: boolean;
 }
 
 async function runInChild(
@@ -501,6 +550,8 @@ async function runInChild(
     const scheduler = new ToolCallScheduler();
     const controller = new AbortController();
     let toolCallCount = 0;
+    let openCalls = 0;
+    let executorThrew = false;
     let emittedChars = 0;
     const child = spawn(process.execPath, childExecArgs(), {
       cwd: runtime.cwd || process.cwd(),
@@ -531,13 +582,15 @@ async function runInChild(
       });
     };
 
-    const timer = setTimeout(() => {
+    const deadline = performance.now() + timeoutMs;
+    const onTimeout = () => {
       finish({
         success: false,
         timedOut: true,
         output: `Script timed out after ${timeoutMs}ms`,
       });
-    }, timeoutMs);
+    };
+    const timer = setTimeout(onTimeout, timeoutMs);
 
     const onAbort = (): void => {
       finish({ success: false, output: 'Script cancelled' });
@@ -562,9 +615,15 @@ async function runInChild(
       finish({ success: false, output: `Sandbox process exited before completion: ${detail}` });
     });
 
+    const notifyDenied = () => {
+      try { runtime.onToolDenied?.(); }
+      catch { logger.warn('code_exec denial observer failed'); }
+    };
+
     child.on('message', (raw: unknown) => {
       const message = raw as RunnerMessage;
       if (!message || typeof message !== 'object' || settled) return;
+      if (performance.now() >= deadline) return onTimeout();
 
       if (message.type === 'output') {
         if (typeof message.output === 'string' && emittedChars + message.output.length <= CODE_EXEC_LIMITS.maxOutputChars) {
@@ -573,11 +632,14 @@ async function runInChild(
         }
         return;
       }
+      if (message.type === 'tool_denied') return notifyDenied();
       if (message.type === 'tool_call') {
         if (++toolCallCount > CODE_EXEC_LIMITS.maxToolCalls || typeof message.argsJson !== 'string' || message.argsJson.length > CODE_EXEC_LIMITS.maxCodeChars) {
-          finish({ success: false, output: 'code_exec tool-call or argument limit exceeded' });
+          notifyDenied();
+          finish({ success: false, scriptFailed: true, output: 'code_exec tool-call or argument limit exceeded' });
           return;
         }
+        openCalls++;
         void scheduler.schedule(runtime.parallelTools?.includes(message.toolName) === true, async () => {
           if (settled || !child.connected) return;
           if (
@@ -585,6 +647,7 @@ async function runInChild(
             message.toolName === 'code_exec' ||
             message.toolName === 'exec'
           ) {
+            notifyDenied();
             child.send({
               type: 'tool_result',
               id: message.id,
@@ -602,6 +665,7 @@ async function runInChild(
             }
             args = parsed as Record<string, unknown>;
           } catch (error) {
+            notifyDenied();
             child.send({
               type: 'tool_result',
               id: message.id,
@@ -622,6 +686,7 @@ async function runInChild(
               });
             }
           } catch (error) {
+            executorThrew = true;
             if (!settled && child.connected) {
               child.send({
                 type: 'tool_result',
@@ -638,11 +703,16 @@ async function runInChild(
           logger.debug('code_exec tool bridge queue failed', {
             error: error instanceof Error ? error.message : String(error),
           });
-        });
+        }).finally(() => { openCalls--; });
         return;
       }
 
       if (message.type === 'done') {
+        if (openCalls > 0) {
+          // The runner waits for every answer first. Never trust another order.
+          finish({ success: false, output: 'Sandbox reported completion with unanswered tool calls' });
+          return;
+        }
         try {
           const snapshot = JSON.parse(message.snapshotJson) as RunnerSnapshot;
           if (!Array.isArray(snapshot.storeEntries)) throw new Error('invalid store snapshot');
@@ -661,10 +731,16 @@ async function runInChild(
         return;
       }
 
+      if (message.type === 'harness_failed') {
+        finish({ success: false, output: 'Sandbox initialization or serialization failed' });
+        return;
+      }
+
       if (message.type === 'failed') {
         const partial = message.partialOutput ? `\n\n${message.partialOutput}` : '';
         finish({
           success: false,
+          scriptFailed: !executorThrew,
           output: truncate(
             `Script failed: ${message.error}${partial}`,
             CODE_EXEC_LIMITS.maxErrorChars,
@@ -760,7 +836,10 @@ export class CodeExecTool extends BaseTool {
     context?: IToolExecutionContext,
   ): Promise<ToolResult> {
     const validation = this.validate(input);
-    if (!validation.valid) return this.error(validation.errors?.join('; ') ?? 'Invalid input');
+    if (!validation.valid) return {
+      ...this.error(validation.errors?.join('; ') ?? 'Invalid input'),
+      metadata: { codeExecFailure: typeof input?.code === 'string' && !this.validate({ code: input.code }).valid ? 'script' : 'harness' },
+    };
 
     const code = input.code as string;
     const timeoutMs = normalizeTimeout(input.timeout_ms);
@@ -814,7 +893,10 @@ export class CodeExecTool extends BaseTool {
           timedOut: childResult.timedOut === true,
           elapsed,
         });
-        return this.error(truncate(childResult.output, CODE_EXEC_LIMITS.maxErrorChars));
+        // Only host-side events classify the failure. Script text and thrown
+        // values (including an apparent timeout code) are untrusted.
+        const codeExecFailure = childResult.timedOut ? 'timeout' : childResult.scriptFailed ? 'script' : 'harness';
+        return { ...this.error(truncate(childResult.output, CODE_EXEC_LIMITS.maxErrorChars)), metadata: { codeExecFailure } };
       }
 
       // Commit state transactionally only after a successful script.

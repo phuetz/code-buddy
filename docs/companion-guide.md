@@ -553,7 +553,7 @@ un disque plein ou une heure donnée deviennent des percepts qu'une règle peut 
 Plusieurs Code Buddy sur ton réseau peuvent échanger dans une session interactive avec `/fleet listen`
 puis `/fleet send`. Les connexions appartiennent au processus qui les ouvre : une commande
 `buddy council --fleet` lancée séparément ne voit pas les pairs de cette session. Le conseil peut utiliser
-des pairs enregistrés dans son propre processus. Auth par token : `buddy fleet token`.
+des pairs enregistrés dans son propre processus. Auth par token : `buddy fleet token --user <pair> --scopes fleet:listen,peer:invoke`.
 `fleet/…`, `commands/council.ts` · recette : `docs/fleet-guide.md`.
 
 ---
@@ -590,8 +590,10 @@ CODEBUDDY_TTS_VOICE=~/.codebuddy/voice/voices/fr_FR-siwis-medium.onnx \
 CODEBUDDY_SENSORY_GREET=true CODEBUDDY_COMPANION_PRESENCE=true CODEBUDDY_COMPANION_IDLE=true \
 CODEBUDDY_REMINDERS=true \
 buddy server
-BUDDY_SENSE_TOKEN=<secret> BUDDY_EAR_DEVICE=auto ~/vision_tests/venv/bin/python buddy-vision/ear.py
-BUDDY_SENSE_TOKEN=<secret> ~/vision_tests/venv/bin/python buddy-vision/watch.py
+
+# Dans un autre terminal avec le venv de buddy-vision activé et BUDDY_SENSE_TOKEN défini
+BUDDY_EAR_DEVICE=auto python buddy-vision/ear.py
+python buddy-vision/watch.py
 # Sortie son = haut-parleurs intégrés (groupe `audio`).
 ```
 Pour la conversation résidente minimale, le profil opt-in

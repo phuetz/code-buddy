@@ -18,9 +18,10 @@ import {
   type NativeSandboxPolicy,
 } from '../../src/security/native-sandbox.js';
 
-const PROJECT = '/home/me/work/my project';
-const TMP = '/home/me/work/my project/.codebuddy-native-sandbox-tmp';
-const HOME = '/home/me';
+// /home can resolve through the macOS automounter, unlike these simulated roots.
+const HOME = '/fixture/me';
+const PROJECT = `${HOME}/work/my project`;
+const TMP = `${PROJECT}/.codebuddy-native-sandbox-tmp`;
 
 function policy(overrides: Partial<NativeSandboxPolicy> = {}): NativeSandboxPolicy {
   return {

@@ -1,4 +1,3 @@
-import { liveView } from './model-fallback-data.js';
 import { getAnthropicFallbackModel as getAnthropicModel } from './model-fallbacks.js';
 import type { ModelRouterConfig, TaskType } from '../utils/model-router.js';
 import bundled from './data/model-prices.json' with { type: 'json' };
@@ -226,42 +225,26 @@ export const MODEL_PRICE_DATA: Record<string, ModelPriceRow> = data.prices;
 
 export const UNKNOWN_MODEL_PRICE = data.unknownPrice;
 
-function aliasTarget(name: string): string | undefined {
-  if (name === 'sonnet') return getAnthropicModel();
-  if (name === 'opus') return getAnthropicModel('architect');
-  if (name === 'haiku') return getAnthropicModel('light');
-  return data.aliases[name];
-}
-
-/** Role aliases follow the env at the moment of the read, not at import. */
-export const MODEL_ALIASES: Record<string, string> = liveView(() => {
-  const aliases: Record<string, string> = {};
-  for (const name of Object.keys(data.aliases)) {
-    const target = aliasTarget(name);
-    if (target !== undefined) aliases[name] = target;
-  }
-  return aliases;
-});
+// Object.keys must not resolve roles. Only reading a dynamic property
+// consults the current environment and user overlays.
+export const MODEL_ALIASES: Record<string, string> = {
+  ...data.aliases,
+  get sonnet() { return getAnthropicModel(); },
+  get opus() { return getAnthropicModel('architect'); },
+  get haiku() { return getAnthropicModel('light'); },
+};
 
 export const TOML_DEFAULT_ACTIVE_MODEL = data.tomlDefaultActiveModel;
 
-function tomlRow(name: string): TomlModelRow | undefined {
-  const row = data.tomlModels[name];
-  if (!row) return undefined;
-  if (!row.fallbackRole) return row;
+export const TOML_MODEL_DATA: Record<string, TomlModelRow> = {};
+for (const [name, row] of Object.entries(data.tomlModels)) {
   const { fallbackRole, ...rest } = row;
-  return { ...rest, model_id: getAnthropicModel(fallbackRole) };
+  Object.defineProperty(TOML_MODEL_DATA, name, {
+    enumerable: true,
+    configurable: true,
+    ...(fallbackRole ? { get: () => ({ ...rest, model_id: getAnthropicModel(fallbackRole) }) } : { value: row }),
+  });
 }
-
-/** Rows with a fallback role recompute `model_id` from the env on each read. */
-export const TOML_MODEL_DATA: Record<string, TomlModelRow> = liveView(() => {
-  const rows: Record<string, TomlModelRow> = {};
-  for (const name of Object.keys(data.tomlModels)) {
-    const row = tomlRow(name);
-    if (row) rows[name] = row;
-  }
-  return rows;
-});
 
 export const ROUTER_MODEL_DATA: Record<string, RouterModelRow> = data.routerModels;
 

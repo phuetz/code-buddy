@@ -33,7 +33,9 @@ import {
   scanSkillFirewall,
   type ScanFinding,
 } from '../security/skill-scanner.js';
-import { foldPathCase, isPathInside, isSamePath } from '../security/path-comparison.js';
+import { exactPath, restrictionPath } from '../security/path-comparison.js';
+import { pathSpelling } from '../security/protected-project-paths.js';
+import { compareEntry, sameNativeFile, type EntryMatch } from './skill-path.js';
 import { getSkillsHub } from './hub.js';
 import {
   awaitSkillRegistryWatchersClosed,
@@ -59,6 +61,7 @@ const WATCH_RESOURCE_ERROR_CODES = new Set(['ENOSPC', 'EMFILE', 'ENFILE']);
 
 /** Bound on-demand rescans so a hot get() loop cannot hammer the disk. */
 const ON_DEMAND_RESCAN_MIN_MS = 200;
+const COMPARISON_RETRY = 'comparison';
 
 export interface SkillWatchHealth {
   watcherCount: number;
@@ -100,7 +103,24 @@ function temporaryReadError(error: unknown): boolean {
 }
 
 function sourceKey(file: string): string {
-  return file.startsWith('legacy://') ? file : foldPathCase(path.resolve(file));
+  return file.startsWith('legacy://') ? file : pathSpelling(file);
+}
+
+function sameEntry(a: string, b: string): boolean {
+  return compareEntry(a, b) === true;
+}
+
+// Both arguments are spelling keys. A folded prefix only selects the
+// directory to inspect, even when folding changes a component's length.
+function compareSource(file: string, root: string): EntryMatch {
+  if (file.startsWith('legacy://')) return false;
+  if (exactPath(file).inside(root)) return true;
+  const suffix = restrictionPath(file).relativeTo(root);
+  if (suffix === null) return false;
+  let prefix = file;
+  const depth = suffix ? suffix.split('/').length : 0;
+  for (let i = 0; i < depth; i++) prefix = path.dirname(prefix);
+  return compareEntry(prefix, root);
 }
 
 function asError(error: unknown): Error {
@@ -162,7 +182,7 @@ function loadCompletion() {
     resolve = done;
     reject = fail;
   });
-  return { promise, resolve, reject, restarted: false };
+  return { promise, resolve, reject, restarted: false, refresh: false };
 }
 
 export class SkillRegistry extends EventEmitter {
@@ -183,7 +203,8 @@ export class SkillRegistry extends EventEmitter {
   private watchErrors = new Map<string, { source: string; reason: string; quota: boolean }>();
   private retryErrors?: Set<string>;
   // An optional directory absent since startup is not a lost root to poll.
-  private knownWatchRoots = new Set<string>();
+  // Keep the last spelling only for retirement, never to grant an origin.
+  private knownWatchRoots = new Map<string, { tier: SkillTier; current: string; former: Set<string> }>();
   private missingWatchRoots = new Set<string>();
   private lastOnDemandRescanAt = 0;
 
@@ -318,15 +339,30 @@ export class SkillRegistry extends EventEmitter {
           ? 'managed-codebuddy'
           : 'workspace-codebuddy';
     }
-    const resolvedFile = path.resolve(filePath);
+    const resolvedFile = sourceKey(filePath);
+    let fallback = this.defaultOrigin(resolvedFile, tier);
     // Overlapping configured roots resolve to the winner of the initial load.
     for (const source of this.getOrderedSources().reverse()) {
       if (!source.dirPath) continue;
-      const resolvedRoot = this.resolvePath(source.dirPath);
-      if (isPathInside(resolvedFile, resolvedRoot)) {
+      const root = this.resolvePath(source.dirPath);
+      const resolvedRoot = sourceKey(root);
+      const match = this.trackComparison(resolvedFile, compareSource(resolvedFile, resolvedRoot));
+      if (match === true) {
+        // A late expansion may already belong to a neighbor. Check its
+        // registrations by existence, never retarget an existing watcher.
+        const watched = this.knownWatchRoots.get(this.watcherKey(source.tier, root));
+        if (watched?.current === root && resolvedRoot !== root) watched.former.add(resolvedRoot);
         return source.origin;
       }
+      // An uncertain custom root may cap the fallback, never raise it.
+      if (match !== false && source.priority < SKILL_SOURCE_PRIORITIES[fallback]) {
+        fallback = source.origin;
+      }
     }
+    return fallback;
+  }
+
+  private defaultOrigin(resolvedFile: string, tier: SkillTier): SkillSourceOrigin {
     const normalized = resolvedFile.split(path.sep).join('/');
     if (tier === 'managed') {
       return normalized.includes('/.agents/skills/') ? 'managed-agents' : 'managed-codebuddy';
@@ -345,9 +381,10 @@ export class SkillRegistry extends EventEmitter {
       return sourcePath;
     }
     const parentDir = path.resolve(path.dirname(sourcePath));
+    const parentKey = sourceKey(parentDir);
     for (const source of this.getOrderedSources()) {
       if (!source.dirPath) continue;
-      if (this.resolvePath(source.dirPath) === parentDir) {
+      if (sameEntry(sourceKey(this.resolvePath(source.dirPath)), parentKey)) {
         return sourcePath;
       }
     }
@@ -369,7 +406,10 @@ export class SkillRegistry extends EventEmitter {
 
     // Allow one replacement to supersede an in-flight read. Further ordinary
     // loads must let that pass finish, even when the cache is disabled.
-    if (this.pendingLoad?.restarted) return this.pendingLoad.promise;
+    if (this.pendingLoad?.restarted) {
+      if (!this.config.cacheEnabled) this.pendingLoad.refresh = true;
+      return this.pendingLoad.promise;
+    }
     return this.startLoad();
   }
 
@@ -378,12 +418,45 @@ export class SkillRegistry extends EventEmitter {
     // Publish the completion before watch errors or other synchronous listeners
     // can start another pass. No pass waits for an earlier pass to unwind.
     const pending = this.pendingLoad ??= loadCompletion();
-    const generation = ++this.loadGeneration;
+    pending.refresh = false;
+    let generation = ++this.loadGeneration;
+    // At most two synchronous reconciliations, including listener requests.
+    // Invalidate earlier file reads and watchers just as for a new load.
+    const reconcile = () => {
+      if (!pending.refresh) return;
+      pending.refresh = false;
+      generation = ++this.loadGeneration;
+      this.resetSources();
+      if (generation === this.loadGeneration) this.rescanWatchedTiersSync(true);
+    };
     void this.loadSources(generation).then(() => {
       if (generation !== this.loadGeneration) return;
+      const publish = () => {
+        if (pending.refresh) return;
+        this.loaded = true;
+        this.emit('registry:reloaded', this.skills.size);
+      };
+      reconcile();
+      if (generation !== this.loadGeneration) return;
+      publish();
+      if (generation !== this.loadGeneration) return;
+      // Either scan or publication listeners may request the final read.
+      // Notify caches again if the initial publication triggered a change.
+      if (pending.refresh) {
+        reconcile();
+        if (generation !== this.loadGeneration) return;
+        publish();
+        if (generation !== this.loadGeneration) return;
+      }
+      // A listener requesting another pass from the final synchronous scan
+      // could keep every caller pending forever. Never publish stale success.
+      if (pending.refresh) {
+        this.resetSources(false);
+        throw new Error('Cannot complete recursive uncached skill load');
+      }
       this.pendingLoad = undefined;
       pending.resolve();
-    }, error => {
+    }).catch(error => {
       if (generation !== this.loadGeneration) return;
       this.pendingLoad = undefined;
       this.loaded = false;
@@ -395,7 +468,7 @@ export class SkillRegistry extends EventEmitter {
 
   /** Join an existing load without starting a new pass or reviving a stopped registry. */
   async waitForCurrentLoad(): Promise<void> {
-    if (this.pendingLoad) await this.pendingLoad.promise;
+    while (this.pendingLoad) await this.pendingLoad.promise;
     this.assertLoaded();
   }
 
@@ -404,7 +477,7 @@ export class SkillRegistry extends EventEmitter {
     if (!this.loaded) throw new DOMException('Skill registry is no longer loaded', 'AbortError');
   }
 
-  private async loadSources(generation: number): Promise<void> {
+  private resetSources(observe = true): void {
     this.skills.clear();
     this.candidatesByName.clear();
     this.knownWatchRoots.clear();
@@ -419,10 +492,14 @@ export class SkillRegistry extends EventEmitter {
     this.watchErrors.clear();
     // Observe before reading. Coalesce events during the asynchronous load
     // into a single reconciliation before publishing the registry.
-    if (this.config.watchEnabled) {
+    if (observe && this.config.watchEnabled) {
       this.stopWatching();
       this.startWatching(false);
     }
+  }
+
+  private async loadSources(generation: number): Promise<void> {
+    this.resetSources();
     const skippedRoots: string[] = [];
     for (const source of this.getOrderedSources()) {
       if (generation !== this.loadGeneration) return;
@@ -436,8 +513,62 @@ export class SkillRegistry extends EventEmitter {
       this.rescanWatchedTiersSync();
       if (generation !== this.loadGeneration) return;
     }
-    this.loaded = true;
-    this.emit('registry:reloaded', this.skills.size);
+  }
+
+  private rememberWatchRoot(tier: SkillTier, root: string): void {
+    const watch = this.watcherKey(tier, root);
+    const previous = this.knownWatchRoots.get(watch);
+    const current = sourceKey(root);
+    const former = previous?.former ?? new Set<string>();
+    this.knownWatchRoots.set(watch, { tier, current, former });
+    // A rescan may see a reassignment before the old directory disappears.
+    // Keep checking roots with live registrations, including after EACCES.
+    if (previous && previous.current !== current) former.add(previous.current);
+    former.delete(current);
+    this.recheckFormerRoots(tier, former);
+  }
+
+  private recheckFormerRoots(tier: SkillTier, former: Set<string>): void {
+    const generation = this.loadGeneration;
+    for (const old of former) {
+      const missing = this.sourceMissing(old);
+      if (generation !== this.loadGeneration) return;
+      // A synchronous error listener may replace a candidate or shut down the registry.
+      const errors = new Map<string, unknown>();
+      let retained = false;
+      this.revokeCandidates((key, skill) => {
+        if (skill.tier !== tier) return false;
+        const match = this.trackComparison(key, compareSource(key, old));
+        if (match === false) return false;
+        // A locked, differently spelled neighbor may still be independent.
+        // The directory can outlive its last manifest. Probe the registered
+        // key, never the short spelling which now belongs to another root.
+        if (!(match instanceof Error) && (missing || this.sourceMissing(key, errors))) return true;
+        retained = true;
+        return false;
+      });
+      if (generation !== this.loadGeneration) return;
+      if (!retained) former.delete(old);
+      for (const [file, error] of errors) {
+        this.reportWatchError(file, error);
+        if (generation !== this.loadGeneration) return;
+      }
+    }
+  }
+
+  private observeLoadedRoot(tier: SkillTier, resolvedPath: string): void {
+    const generation = this.loadGeneration;
+    if (tier !== 'bundled') this.rememberWatchRoot(tier, resolvedPath);
+    if (generation !== this.loadGeneration) return;
+
+    // A later tier may have appeared while an earlier one was being read.
+    // Leave refused handles to the normal on-demand retry cycle.
+    if (this.config.watchEnabled && tier !== 'bundled' && !this.watchingPauses &&
+        !this.watchers.has(this.watcherKey(tier, resolvedPath)) &&
+        ![...this.watchErrors.values()].some(error => error.source === sourceKey(resolvedPath)) &&
+        this.isDirectory(resolvedPath)) {
+      this.watchRoot(tier, resolvedPath, false);
+    }
   }
 
   /**
@@ -461,16 +592,7 @@ export class SkillRegistry extends EventEmitter {
       return;
     }
 
-    if (tier !== 'bundled') this.knownWatchRoots.add(resolvedPath);
-
-    // A later tier may have appeared while an earlier one was being read.
-    // Leave refused handles to the normal on-demand retry cycle.
-    if (this.config.watchEnabled && tier !== 'bundled' && !this.watchingPauses &&
-        !this.watchers.has(this.watcherKey(tier, resolvedPath)) &&
-        ![...this.watchErrors.values()].some(error => error.source === sourceKey(resolvedPath)) &&
-        this.isDirectory(resolvedPath)) {
-      this.watchRoot(tier, resolvedPath, false);
-    }
+    this.observeLoadedRoot(tier, resolvedPath);
     if (generation !== this.loadGeneration) return;
 
     let files: string[];
@@ -511,7 +633,7 @@ export class SkillRegistry extends EventEmitter {
       if (entry.isDirectory()) {
         const manifests = this.childManifests(file);
         if (manifests) files.push(...manifests);
-        else unread?.add(foldPathCase(file));
+        else unread?.add(sourceKey(file));
       } else if (this.isSkillFilename(entry.name)) {
         files.push(file);
       }
@@ -546,28 +668,79 @@ export class SkillRegistry extends EventEmitter {
     return { skill, content };
   }
 
+  // One rescan covers all uncertain neighbors. Do not notify listeners in
+  // the middle of a revocation or let a single file read cancel this retry.
+  private trackComparison(file: string, match: EntryMatch): EntryMatch {
+    if (match instanceof Error && this.config.watchEnabled) {
+      this.watchErrors.set(COMPARISON_RETRY, { source: file, reason: match.message, quota: false });
+      this.retryErrors?.add(COMPARISON_RETRY);
+    }
+    return match;
+  }
+
+  private retireEntry(candidate: string, source: string): boolean {
+    return this.trackComparison(candidate, compareEntry(candidate, source)) !== false;
+  }
+
+  private retireUnder(file: string, root: string): boolean {
+    return this.trackComparison(file, compareSource(file, root)) !== false;
+  }
+
+  // The listed spelling will be checked again. A zero inode alone is no
+  // reason to unload it first. A missing active file remains distinct.
+  private stillListed(listed: string, active: string): boolean {
+    const match = this.trackComparison(active, compareEntry(listed, active));
+    return match === true || match === undefined;
+  }
+
+  // A fresh lookup can now refer to a replacement or fail to expand a
+  // vanished short name. Retrieve the key and identity of the checked read.
+  private candidateEntry(skill: Skill) {
+    for (const entry of this.candidatesByName.get(skill.metadata.name) ?? []) {
+      if (entry[1].skill === skill) return entry;
+    }
+    return undefined;
+  }
+
+  private registeredSource(skill: Skill): string {
+    return this.candidateEntry(skill)?.[0] ?? sourceKey(skill.sourcePath);
+  }
+
   // The parsed name can change, and the previous version can be a hidden
   // fallback. Revoke by source before notifying listeners or selecting a winner.
   private revokeSkillFile(file: string, keepName?: string, sharedManifest = false): void {
-    const generation = this.loadGeneration;
     const source = sourceKey(file);
     const identity = keepName === undefined ? fileIdentity(file) : undefined;
+    this.revokeCandidates((candidate, skill, previousIdentity) => {
+      if (skill.metadata.name === keepName) return false;
+      if (skill.sourcePath === file || this.retireEntry(candidate, source)) return true;
+      if (!identity || previousIdentity !== identity) return false;
+      // A reassigned alias can still expose the same inode in a different
+      // package. Check both live spellings, keeping support scripts local.
+      return [candidate, skill.sourcePath].some(entry => fileIdentity(entry) === identity &&
+        (sharedManifest || this.retireEntry(sourceKey(this.getFirewallScanTarget(entry)),
+          sourceKey(this.getFirewallScanTarget(file)))));
+    });
+  }
+
+  private revokeCandidates(matches: (key: string, skill: Skill, identity?: string) => boolean): void {
+    const generation = this.loadGeneration;
+    const revoked = new Map<Skill, string>();
     for (const [name, candidates] of this.candidatesByName) {
       if (generation !== this.loadGeneration) return;
-      if (name === keepName) continue;
-      let active = false;
       for (const [candidate, record] of candidates) {
-        if (candidate !== source) {
-          if (!identity || record.identity !== identity || fileIdentity(record.skill.sourcePath) !== identity) continue;
-          // A support script belongs to its package, not to every hard link.
-          if (!sharedManifest && sourceKey(this.getFirewallScanTarget(record.skill.sourcePath)) !==
-              sourceKey(this.getFirewallScanTarget(file))) continue;
-        }
+        const revoke = matches(candidate, record.skill, record.identity);
+        if (generation !== this.loadGeneration) return;
+        if (!revoke) continue;
         candidates.delete(candidate);
-        if (this.skills.get(name) === record.skill) active = true;
+        if (this.skills.get(name) === record.skill) revoked.set(record.skill, candidate);
       }
-      if (active) this.unload(name);
-      else if (!candidates.size) this.candidatesByName.delete(name);
+      if (!candidates.size) this.candidatesByName.delete(name);
+    }
+    // Unload listeners may synchronously install checked replacements.
+    for (const [skill, key] of revoked) {
+      if (generation !== this.loadGeneration) return;
+      if (this.skills.get(skill.metadata.name) === skill) this.unloadRegistered(skill, key);
     }
   }
 
@@ -614,7 +787,7 @@ export class SkillRegistry extends EventEmitter {
             return undefined;
           }
           const shared = refusedFile || deniesWithoutLocks(skill.sourcePath,
-            findings.filter(f => sourceKey(f.file) === sourceKey(skill.sourcePath)));
+            findings.filter(f => sameEntry(sourceKey(f.file), sourceKey(skill.sourcePath))));
           this.clearFileIncidents(skill.sourcePath);
           this.revokeSkillFile(skill.sourcePath, undefined, shared);
           if (generation !== this.loadGeneration) return undefined;
@@ -659,22 +832,38 @@ export class SkillRegistry extends EventEmitter {
       this.candidatesByName.set(skill.metadata.name, nameCandidates);
     }
     const existing = this.skills.get(skill.metadata.name);
-    const previous = nameCandidates.get(key);
+    // Discard ambiguous older spellings before installing the checked read.
+    // No such record may remain available as a fallback.
+    let previous = nameCandidates.get(key);
+    let retireWinner: string | undefined;
+    for (const [candidate, record] of nameCandidates) {
+      if (candidate === key) continue;
+      const match = this.trackComparison(candidate, compareEntry(candidate, key));
+      if (match === false && record.skill.sourcePath !== skill.sourcePath) continue;
+      if (record.skill === existing) {
+        // Only a proven alias bypasses priority. Keep the winner and its
+        // recorded priority until the new read actually wins.
+        if (match === true) previous = record;
+        retireWinner = candidate;
+      } else {
+        nameCandidates.delete(candidate);
+      }
+    }
     const sameSource = existing && previous?.skill === existing;
     // Compare the entire checked source, including YAML the parser omits.
-    const unchanged = sameSource && content !== undefined && previous.content === content && existing.tier === skill.tier;
+    const unchanged = sameSource && content !== undefined && previous?.content === content && existing.tier === skill.tier;
     if (unchanged) {
       skill.enabled = existing.enabled;
       if (existing.sourcePath === skill.sourcePath) skill = existing;
     }
     nameCandidates.set(key, { skill, origin, priority, identity, content });
 
-    if (existing && !sameSource && !existing.sourcePath.startsWith('legacy://') &&
-        this.sourceMissing(existing.sourcePath)) {
-      nameCandidates.delete(sourceKey(existing.sourcePath));
+    const active = existing && !sameSource ? this.candidateEntry(existing) : undefined;
+    if (active && !active[0].startsWith('legacy://') && this.sourceMissing(active[0])) {
+      nameCandidates.delete(active[0]);
     } else if (existing && !sameSource) {
       // The active candidate is the single source of truth for its priority.
-      const existingMeta = nameCandidates.get(sourceKey(existing.sourcePath));
+      const existingMeta = active?.[1];
       const existingOrigin =
         existingMeta?.origin ?? this.inferSourceOrigin(existing.sourcePath, existing.tier);
       const existingPriority =
@@ -706,6 +895,7 @@ export class SkillRegistry extends EventEmitter {
       );
     }
     if (generation !== this.loadGeneration) return undefined;
+    if (retireWinner !== undefined) nameCandidates.delete(retireWinner);
     if (existing && existing.tier !== skill.tier) {
       this.skillsByTier.get(existing.tier)?.delete(skill.metadata.name);
     }
@@ -736,13 +926,30 @@ export class SkillRegistry extends EventEmitter {
    * the subsequent directory rename fail with EPERM.
    */
   registerSkillFileSync(filePath: string, tier: SkillTier = 'workspace'): Skill {
-    const content = fs.readFileSync(filePath, 'utf-8');
+    return this.registerFileSync(filePath, tier);
+  }
+
+  // The uncached reconciliation must not block the event loop on a FIFO,
+  // even when a regular manifest was replaced between listing and opening.
+  private readManifestSync(file: string): string {
+    if (!fs.statSync(file).isFile()) throw new Error('Expected a regular skill file');
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error('Expected a regular skill file');
+      return fs.readFileSync(fd, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  private registerFileSync(filePath: string, tier: SkillTier, origin?: SkillSourceOrigin): Skill {
+    const content = origin === undefined ? fs.readFileSync(filePath, 'utf-8') : this.readManifestSync(filePath);
     const skill = parseSkillFile(content, filePath, tier);
     const validation = validateSkill(skill);
     if (!validation.valid) {
       throw new Error(`Invalid skill: ${validation.errors.join(', ')}`);
     }
-    return this.registerSkill(skill, content) ?? skill;
+    return this.registerSkill(skill, content, origin) ?? skill;
   }
 
   // ==========================================================================
@@ -1122,17 +1329,18 @@ export class SkillRegistry extends EventEmitter {
     }
 
     const generation = this.loadGeneration;
+    const file = this.registeredSource(skill);
     try {
-      const { skill: reloaded, content } = await this.loadSkillFile(skill.sourcePath, skill.tier);
+      const { skill: reloaded, content } = await this.loadSkillFile(file, skill.tier);
       if (generation !== this.loadGeneration) return false;
       return this.registerSkill(reloaded, content) !== undefined;
     } catch (error) {
       if (generation !== this.loadGeneration) return false;
-      if (temporaryReadError(error)) this.reportWatchError(skill.sourcePath, error, name);
+      if (temporaryReadError(error)) this.reportWatchError(file, error, name);
       else {
-        this.clearFileIncidents(skill.sourcePath);
+        this.clearFileIncidents(file);
         if (!this.isEnoent(error)) this.emit('skill:error', name, asError(error));
-        else if (this.sourceMissing(skill.sourcePath)) this.revokeSkillFile(skill.sourcePath);
+        else if (this.sourceMissing(file)) this.revokeSkillFile(file);
       }
       return false;
     }
@@ -1155,19 +1363,27 @@ export class SkillRegistry extends EventEmitter {
       return false;
     }
 
+    return this.unloadRegistered(skill, this.registeredSource(skill));
+  }
+
+  // Batch revocation has already removed the active entry from the candidate map.
+  private unloadRegistered(skill: Skill, source: string): boolean {
+    const name = skill.metadata.name;
     this.skills.delete(name);
     this.skillsByTier.get(skill.tier)?.delete(name);
 
     const nameCandidates = this.candidatesByName.get(name);
     if (nameCandidates) {
-      nameCandidates.delete(sourceKey(skill.sourcePath));
       let bestFallback: { skill: Skill; origin: SkillSourceOrigin; priority: number } | undefined;
       for (const [candidatePath, candidate] of [...nameCandidates.entries()]) {
+        // A fallback must still be reachable under its checked key, and
+        // its public source path must not have moved to another package.
         const exists =
           !candidatePath ||
           candidatePath.startsWith('legacy://') ||
-          fs.existsSync(candidate.skill.sourcePath);
-        if (!exists) {
+          (fs.existsSync(candidatePath) && (candidatePath === candidate.skill.sourcePath ||
+            (fs.existsSync(candidate.skill.sourcePath) && sameEntry(candidatePath, sourceKey(candidate.skill.sourcePath)))));
+        if (candidate.skill === skill || !exists || this.retireEntry(candidatePath, source)) {
           nameCandidates.delete(candidatePath);
           continue;
         }
@@ -1209,7 +1425,9 @@ export class SkillRegistry extends EventEmitter {
   }
 
   private watchRoot(tier: SkillTier, root: string, refreshFiles: boolean): void {
-    this.knownWatchRoots.add(root);
+    const generation = this.loadGeneration;
+    this.rememberWatchRoot(tier, root);
+    if (generation !== this.loadGeneration) return;
     if (this.watchDirectory(tier, root, root, true)) {
       this.missingWatchRoots.delete(root);
       this.refreshChildWatchers(tier, root, refreshFiles);
@@ -1283,7 +1501,7 @@ export class SkillRegistry extends EventEmitter {
     this.closeWatcher(this.watcherKey(tier, directory));
     if (isRoot) this.removeChildWatchers(tier, directory);
     if (this.directoryDisappeared(directory, error)) {
-      if (isRoot && this.knownWatchRoots.has(directory)) this.missingWatchRoots.add(directory);
+      if (isRoot && this.knownWatchRoots.has(this.watcherKey(tier, directory))) this.missingWatchRoots.add(directory);
       this.unloadSkillsUnder(directory, tier);
       return;
     }
@@ -1402,12 +1620,12 @@ export class SkillRegistry extends EventEmitter {
     const generation = this.loadGeneration;
     const files = this.childManifests(directory);
     if (!files) return;
-    for (const skill of Array.from(this.skillsByTier.get(tier)?.values() ?? [])) {
-      if (generation !== this.loadGeneration) return;
-      const file = path.resolve(skill.sourcePath);
-      if (path.basename(file).toLowerCase() === 'skill.md' && isSamePath(path.dirname(file), directory) &&
-          !files.some(listed => isSamePath(listed, file))) this.revokeSkillFile(file);
-    }
+    const parent = this.watchedDirectoryKey(tier, directory);
+    const listed = files.map(sourceKey);
+    if (generation !== this.loadGeneration) return;
+    this.revokeCandidates((file, skill) => skill.tier === tier &&
+      path.basename(file).toLowerCase() === 'skill.md' && this.retireEntry(path.dirname(file), parent) &&
+      !listed.some(entry => this.stillListed(entry, file)));
     if (generation !== this.loadGeneration) return;
     for (const file of distinctFiles(files)) this.queueFileChange(tier, file, 'rename');
   }
@@ -1425,13 +1643,14 @@ export class SkillRegistry extends EventEmitter {
   }
 
   // An inaccessible winner must not be displaced by a lower tier during a rescan.
-  private sourceMissing(file: string): boolean {
+  private sourceMissing(file: string, deferred?: Map<string, unknown>): boolean {
     try {
       fs.statSync(file);
       return false;
     } catch (error) {
       if (this.isEnoent(error)) return true;
-      this.reportWatchError(file, error);
+      if (deferred) deferred.set(file, error);
+      else this.reportWatchError(file, error);
       return false;
     }
   }
@@ -1446,16 +1665,25 @@ export class SkillRegistry extends EventEmitter {
     }
   }
 
-  private unloadSkillsUnder(directory: string, tier: SkillTier): void {
-    const names = Array.from(this.skillsByTier.get(tier)?.values() ?? [])
-      .filter(skill => isPathInside(path.resolve(skill.sourcePath), directory))
-      .map(skill => skill.metadata.name);
+  // Watchers cover roots and their immediate children. A lost short root
+  // may already expand to a neighbor by the time the event is delivered.
+  private watchedDirectoryKey(tier: SkillTier, directory: string): string {
+    const root = this.knownWatchRoots.get(this.watcherKey(tier, directory))?.current;
+    if (root !== undefined) return root;
+    const parent = this.knownWatchRoots.get(this.watcherKey(tier, path.dirname(directory)))?.current;
+    return parent === undefined ? sourceKey(directory) : path.join(parent, path.basename(directory));
+  }
 
+  private unloadSkillsUnder(directory: string, tier: SkillTier): void {
     const generation = this.loadGeneration;
-    for (const name of names) {
-      if (generation !== this.loadGeneration) return;
-      this.unload(name);
-    }
+    const root = this.watchedDirectoryKey(tier, directory);
+    this.revokeCandidates((key, skill) => skill.tier === tier && !key.startsWith('legacy://') && (
+      exactPath(path.resolve(skill.sourcePath)).inside(directory) || this.retireUnder(key, root)
+    ));
+    if (generation !== this.loadGeneration) return;
+    // A lost child can be the only event for a late expansion.
+    const parent = this.knownWatchRoots.get(this.watcherKey(tier, path.dirname(directory)));
+    if (parent?.former.size) this.recheckFormerRoots(tier, parent.former);
   }
 
   private removeChildWatchers(tier: SkillTier, rootPath: string): void {
@@ -1496,7 +1724,8 @@ export class SkillRegistry extends EventEmitter {
 
   private maybeOnDemandRescan(): void {
     if (!this.loaded || !this.config.watchEnabled || this.retryErrors ||
-        (!this.watchErrors.size && !this.missingWatchRoots.size)) {
+        (!this.watchErrors.size && !this.missingWatchRoots.size &&
+         ![...this.knownWatchRoots.values()].some(root => root.former.size))) {
       return;
     }
 
@@ -1509,7 +1738,16 @@ export class SkillRegistry extends EventEmitter {
     this.retryErrors = new Set();
     try {
       if (!this.watchErrors.size &&
-          ![...this.missingWatchRoots].some(root => this.isDirectory(root))) return;
+          ![...this.missingWatchRoots].some(root => this.isDirectory(root))) {
+        // Former roots no longer have a watcher. Poll only their candidates,
+        // without rescanning healthy tiers on every retry interval.
+        const generation = this.loadGeneration;
+        for (const { tier, former } of this.knownWatchRoots.values()) {
+          if (generation !== this.loadGeneration) return;
+          if (former.size) this.recheckFormerRoots(tier, former);
+        }
+        return;
+      }
       // A recovered observer only sees future events. Reconcile missed changes.
       if (this.watchingPauses === 0) this.startWatching(false);
       this.rescanWatchedTiersSync();
@@ -1524,18 +1762,37 @@ export class SkillRegistry extends EventEmitter {
     }
   }
 
-  private rescanWatchedTiersSync(): void {
+  private rescanWatchedTiersSync(fullLoad = false): void {
     const generation = this.loadGeneration;
-    for (const { tier, dirPath } of this.getWatchedSources()) {
+    const sources = fullLoad ? this.getOrderedSources() : this.getWatchedSources();
+    const initialCount = sources.length;
+    for (const [index, source] of sources.entries()) {
+      const { tier, dirPath, origin } = source;
+      if (!dirPath) continue;
       if (generation !== this.loadGeneration) return;
       const resolved = this.resolvePath(dirPath);
       const unread = new Set<string>();
       let files: string[];
       try {
+        if (fullLoad && fs.existsSync(resolved)) this.observeLoadedRoot(tier, resolved);
+        if (generation !== this.loadGeneration) return;
         const entries = fs.readdirSync(resolved, { withFileTypes: true });
-        this.knownWatchRoots.add(resolved);
+        if (!fullLoad) this.rememberWatchRoot(tier, resolved);
+        if (generation !== this.loadGeneration) return;
         files = this.collectSkillFiles(resolved, entries, unread);
       } catch (error) {
+        if (fullLoad) {
+          if (!this.isEnoent(error)) throw error;
+          // A listener in a later tier may create this root. Revisit only
+          // skipped roots, once, without restarting the whole load.
+          if (tier !== 'bundled' && index < initialCount) sources.push(source);
+          continue;
+        }
+        // No rememberWatchRoot on a failed listing. Former registrations
+        // still need their own checks even when the current root is offline.
+        const watched = this.knownWatchRoots.get(this.watcherKey(tier, resolved));
+        if (watched?.former.size) this.recheckFormerRoots(tier, watched.former);
+        if (generation !== this.loadGeneration) return;
         // Failure to list a directory does not invalidate its watch handle.
         if (this.directoryDisappeared(resolved, error)) this.handleDirectoryWatchError(tier, resolved, true, error);
         else this.reportWatchError(resolved, error);
@@ -1544,26 +1801,38 @@ export class SkillRegistry extends EventEmitter {
 
       // Reconcile each readable root independently. A name from another
       // tier is not evidence that this file still exists.
-      const seen = new Set<string>();
+      const seen = new Map<string, string>();
       for (const file of files) {
         if (generation !== this.loadGeneration) return;
         try {
-          this.registerSkillFileSync(file, tier);
-          seen.add(foldPathCase(file));
+          this.registerFileSync(file, tier, fullLoad ? origin : undefined);
+          seen.set(sourceKey(file), file);
         } catch (error) {
+          if (generation !== this.loadGeneration) return;
           if (temporaryReadError(error)) {
-            seen.add(foldPathCase(file));
+            seen.set(sourceKey(file), file);
             this.reportWatchError(file, error);
           } else if (!this.isEnoent(error)) {
             this.emit('skill:error', file, asError(error));
           }
         }
       }
+      if (fullLoad) continue;
+      const root = sourceKey(resolved);
       for (const skill of Array.from(this.skillsByTier.get(tier)?.values() ?? [])) {
         if (generation !== this.loadGeneration) return;
-        const file = path.resolve(skill.sourcePath);
-        if (isPathInside(file, resolved) && !seen.has(foldPathCase(file)) &&
-            !unread.has(foldPathCase(path.dirname(file)))) this.unload(skill.metadata.name);
+        const entry = this.candidateEntry(skill);
+        const file = entry?.[0] ?? sourceKey(skill.sourcePath);
+        if (!this.retireUnder(file, root) || seen.has(file) ||
+            [...unread].some(dir => sameEntry(dir, path.dirname(file)))) continue;
+        // A scanner lock is reported inside registerSkill without throwing.
+        // A locked rename needs a stable identity within the same package.
+        const identity = entry?.[1].identity;
+        const spellings = [file, sourceKey(skill.sourcePath)];
+        if (identity && [...seen].some(([other, listed]) =>
+            spellings.some(current => restrictionPath(other).same(current)) &&
+            fileIdentity(listed) === identity && sameEntry(path.dirname(other), path.dirname(file)))) continue;
+        this.unload(skill.metadata.name);
       }
     }
   }
@@ -1572,7 +1841,10 @@ export class SkillRegistry extends EventEmitter {
   private clearFileIncidents(file: string): void {
     const source = sourceKey(file);
     for (const [id, incident] of this.watchErrors) {
-      if (incident.source === source) this.watchErrors.delete(id);
+      if (id === COMPARISON_RETRY) continue;
+      const match = compareEntry(incident.source, source);
+      if (match === true || match === 'missing' ||
+          (match === undefined && sameNativeFile(incident.source, source))) this.watchErrors.delete(id);
     }
   }
 
@@ -1583,7 +1855,14 @@ export class SkillRegistry extends EventEmitter {
     if (this.config.watchEnabled) {
       const code = errorCode(error);
       const source = sourceKey(targetPath);
-      const key = `${source}:${code ?? failure.message}`;
+      const suffix = code ?? failure.message;
+      let key = `${source}:${suffix}`;
+      for (const [id, incident] of this.watchErrors) {
+        if (id === `${incident.source}:${suffix}` && sameEntry(incident.source, source)) {
+          key = id;
+          break;
+        }
+      }
       this.retryErrors?.add(key);
       const previous = this.watchErrors.get(key);
       if (previous) {
@@ -1644,7 +1923,7 @@ export class SkillRegistry extends EventEmitter {
       if (this.watchingPauses === 0 && this.resumeWatchingAfterPause && this.loaded) {
         // Removal events were deliberately missed while handles were closed.
         for (const skill of [...this.skills.values()]) {
-          if (this.sourceMissing(skill.sourcePath)) this.unload(skill.metadata.name);
+          if (this.sourceMissing(this.registeredSource(skill))) this.unload(skill.metadata.name);
         }
         this.startWatching();
       }
@@ -1669,7 +1948,7 @@ export class SkillRegistry extends EventEmitter {
    */
   private resolvePath(p: string): string {
     if (p.startsWith('~')) {
-      return path.join(os.homedir(), p.slice(1));
+      return path.resolve(path.join(os.homedir(), p.slice(1)));
     }
     return path.resolve(p);
   }

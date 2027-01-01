@@ -8,7 +8,8 @@ import { canCreateSymlink } from '../setup/platform-fixtures.js';
 import { repoScratchRoot } from '../helpers/tmp.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import * as paths from '../../src/security/path-comparison.js';
+import * as comparison from '../../src/security/path-comparison.js';
+import * as paths from '../../src/security/protected-project-paths.js';
 import * as scanner from '../../src/security/skill-scanner.js';
 import { getSkillRegistry, resetSkillRegistry, SkillRegistry } from '../../src/skills/registry.js';
 import { logger } from '../../src/utils/logger.js';
@@ -70,7 +71,7 @@ afterEach(async () => {
 });
 
 function fixture(withManaged: boolean | 'optional' = false, onWatch?: (directory: string) => void, parent = osTmpdirForTests()) {
-  const base = mkdtempSync(path.join(parent, 'skills-update-'));
+  const base = fs.realpathSync.native(mkdtempSync(path.join(parent, 'skills-update-')));
   tempRoots.push(base);
   const root = path.join(base, 'workspace');
   const managed = path.join(base, 'managed');
@@ -83,7 +84,7 @@ function fixture(withManaged: boolean | 'optional' = false, onWatch?: (directory
     agentsManagedPath: withManaged === 'optional' ? path.join(base, 'optional') : '',
     watchFn: ((directory: string, _options: unknown, listener: fs.WatchListener<string>) => {
       onWatch?.(directory);
-      const watcher = Object.assign(new EventEmitter(), { close() { this.emit('close'); } });
+      const watcher = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close'); } });
       watcher.on('event', listener);
       watchers.set(directory, watcher);
       return watcher;
@@ -147,6 +148,22 @@ describe('SkillRegistry file updates', () => {
     expect(await registry.reload(name)).toBe(true);
     registry.registerSkillFileSync(lower);
     expect(registry.get(name)?.sourcePath).toBe(file);
+  });
+
+  it('preserves a checked replacement installed synchronously by an unload listener', async () => {
+    const { registry, file } = fixture();
+    await registry.load();
+    const repaired = SKILL_CONTENT.replace(name, 'repaired');
+    const listener = vi.fn(() => {
+      writeFileSync(file, repaired);
+      registry.registerSkillFileSync(file);
+    });
+    registry.once('skill:unloaded', listener);
+    writeFileSync(file, blocked);
+    expect(await registry.reload(name)).toBe(false);
+    expect(listener).toHaveBeenCalledOnce();
+    expect(registry.get(name)).toBeUndefined();
+    expect(registry.get('repaired')?.sourcePath).toBe(file);
   });
 
   it('keeps the priority and fallback of linked packages without spurious events', async () => {
@@ -316,7 +333,10 @@ describe('SkillRegistry file updates', () => {
     vi.spyOn(fs, 'existsSync').mockImplementation(p => p === alias || exists(p));
     vi.spyOn(fs, 'lstatSync').mockImplementation((p, options) => {
       const info = lstat(p === alias ? actual : p, options);
-      if (p === actual || p === alias) Object.assign(info, { ino: options?.bigint ? 0n : 0 });
+      if (p === actual || p === alias) {
+        if (!info) throw new Error('Missing fixture stat');
+        Object.assign(info, { ino: options?.bigint ? 0n : 0 });
+      }
       return info;
     });
     const reads = vi.spyOn(fsPromises, 'readFile').mockImplementation((p, opts) => read(p === alias ? actual : p, opts));
@@ -607,6 +627,19 @@ describe('SkillRegistry watch recovery', () => {
     expect(registry.getWatchHealth()).toEqual({ watcherCount: 1, degraded: false, reason: null });
   });
 
+  it('joins a load started by an earlier continuation of the previous load', async () => {
+    const { registry, file } = fixture();
+    const first = registry.load();
+    const next = first.then(() => {
+      writeFileSync(file, SKILL_CONTENT + 'second pass');
+      return registry.reloadAll();
+    });
+    const joined = registry.waitForCurrentLoad().then(() => registry.get(name)?.content.rawMarkdown);
+    const [result] = await Promise.allSettled([joined, next]);
+    await next;
+    expect(result).toEqual({ status: 'fulfilled', value: expect.stringContaining('second pass') });
+  });
+
   it.each([true, false])('finishes the replacement despite a burst of loads (cache: %s)', async cacheEnabled => {
     const { root, file } = fixture();
     const registry = new SkillRegistry({
@@ -637,6 +670,63 @@ describe('SkillRegistry watch recovery', () => {
     await registry.reloadAll();
     expect(registry.get(name)?.content.rawMarkdown).toContain('fresh');
   });
+
+  it.each(['skill:loaded', 'registry:reloaded'] as const)(
+    'reads an uncached change requested from %s after a replacement', async event => {
+      const { root, file } = fixture();
+      const registry = new SkillRegistry({
+        workspacePath: root, managedPath: '', bundledPath: '', watchEnabled: false, cacheEnabled: false,
+      });
+      registries.push(registry);
+      const old = holdRead();
+      const first = registry.load();
+      await old.started;
+      const nested: Promise<void>[] = [];
+      registry.once(event, () => {
+        writeFileSync(file, SKILL_CONTENT + 'fresh after overlap');
+        for (let i = 0; i < 32; i++) nested.push(registry.load());
+      });
+      const replacement = registry.load();
+      old.resolve(SKILL_CONTENT);
+      await Promise.all([first, replacement]);
+      expect(nested).toHaveLength(32);
+      await Promise.all(nested);
+      expect(registry.get(name)?.content.rawMarkdown).toContain('fresh after overlap');
+    },
+  );
+
+  it.each(['missing', 'refused', 'shutdown', 'recursive'])(
+    'does not serve the old uncached file after %s in the final refresh', async outcome => {
+      const { root, file, base } = fixture();
+      const registry = new SkillRegistry({
+        workspacePath: root, managedPath: '', bundledPath: '', watchEnabled: false, cacheEnabled: false,
+      });
+      registries.push(registry);
+      const nested: Promise<void>[] = [];
+      registry.once('registry:reloaded', () => {
+        if (outcome === 'missing') renameSync(file, path.join(base, 'moved'));
+        if (outcome === 'refused') writeFileSync(file, blocked);
+        if (outcome === 'shutdown') registry.once('skill:loaded', () => registry.shutdown());
+        if (outcome === 'recursive') registry.once('skill:loaded', () => {
+          writeFileSync(file, blocked);
+          nested.push(registry.load());
+        });
+        nested.push(registry.load());
+      });
+      const calls = [registry.load(), registry.load()];
+      await Promise.allSettled(calls);
+      expect(nested).toHaveLength(outcome === 'recursive' ? 2 : 1);
+      const results = await Promise.allSettled([...calls, ...nested]);
+      for (const result of results) {
+        if (outcome === 'shutdown') expect(result).toMatchObject({ status: 'rejected', reason: { name: 'AbortError' } });
+        else if (outcome === 'recursive') expect(result).toMatchObject({
+          status: 'rejected', reason: { message: expect.stringContaining('recursive') },
+        });
+        else expect(result.status).toBe('fulfilled');
+      }
+      expect(registry.get(name)).toBeUndefined();
+    },
+  );
 
   it('shares the final directory failure across three overlapping loads', async () => {
     const { registry } = fixture();
@@ -759,6 +849,44 @@ describe('SkillRegistry watch recovery', () => {
       { status: 'fulfilled', value: { success: true } },
     ]);
   });
+
+  it.each(['manifest', 'package', 'missing', 'outside'])(
+    'does not import a disk skill as unchecked legacy data (%s)', async kind => {
+      const { initializeAllSkills } = await import('../../src/skills/index.js');
+      const { getSkillManager, resetSkillManager } = await import('../../src/skills/skill-manager.js');
+      const { base } = fixture();
+      const workspace = path.join(base, '.codebuddy', 'skills');
+      const child = path.join(workspace, 'demo');
+      const file = path.join(child, 'SKILL.md');
+      mkdirSync(child, { recursive: true });
+      const text = SKILL_CONTENT.replace('description:', 'triggers: [demo]\ndescription:');
+      writeFileSync(file, text);
+      const registry = getSkillRegistry({
+        workspacePath: kind === 'outside' ? '' : workspace, managedPath: '', bundledPath: '', watchEnabled: false,
+      });
+      const manager = getSkillManager(base);
+      try {
+        manager.registerSkill({ name: 'memory', description: 'Local', triggers: [], systemPrompt: 'OK' });
+        await manager.initialize();
+        expect(manager.activateSkill(name)?.name).toBe(name);
+        if (kind === 'manifest') writeFileSync(file, text + '\neval("test")');
+        if (kind === 'package') writeFileSync(path.join(child, 'extra.js'), 'eval("test")');
+        if (kind === 'missing') renameSync(file, path.join(base, 'moved'));
+        await initializeAllSkills(base);
+        expect.soft(registry.get(name)).toBeUndefined();
+        expect(registry.get('memory')?.sourcePath).toBe('legacy://memory');
+        if (kind !== 'outside') {
+          expect(manager.getSkill(name)).toBeNull();
+          expect(manager.getActiveSkill()).toBeNull();
+        } else {
+          expect(manager.getSkill(name)?.triggers).toEqual(['demo']);
+          expect(manager.getActiveSkill()).toBe(manager.getSkill(name));
+        }
+      } finally {
+        resetSkillManager();
+      }
+    },
+  );
 
   it.each(['registry', 'manager', 'legacy'])('does not inject legacy skills after shutdown during %s initialization', async phase => {
     const { initializeAllSkills } = await import('../../src/skills/index.js');
@@ -939,6 +1067,15 @@ describe('SkillRegistry watch recovery', () => {
     clock.mockReturnValue(now + 750);
     registry.list();
     expect(stat.mock.calls.some(([dir]) => dir === optional)).toBe(false);
+
+    mkdirSync(optional);
+    const late = path.join(optional, 'optional.skill.md');
+    writeFileSync(late, SKILL_CONTENT.replace(name, 'optional'));
+    expect(watchers.has(optional)).toBe(false);
+    expect(registry.get('optional')).toBeUndefined();
+    await registry.reloadAll();
+    expect(watchers.has(optional)).toBe(true);
+    expect(registry.get('optional')?.sourcePath).toBe(late);
   });
 
   it('does not start readdir after a newly appeared root triggers shutdown', async () => {
@@ -1274,6 +1411,1006 @@ describe('SkillRegistry watch recovery', () => {
     expect(registry.get(name)).toBeUndefined();
   });
 
+  function foldVolume(platform: NodeJS.Platform = process.platform === 'win32' ? 'win32' : 'darwin') {
+    const { restrictionPath } = comparison;
+    vi.spyOn(comparison, 'restrictionPath').mockImplementation(value => restrictionPath(value, platform));
+  }
+
+  describe('case-aware reconciliation', () => {
+    function caseVolume(base: string, aliases: Map<string, string>, zero = true) {
+      const platform = process.platform === 'win32' ? 'win32' : 'darwin';
+      foldVolume(platform);
+      const stat = fs.lstatSync;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) => {
+        const info = stat(aliases.get(String(p)) ?? p, options);
+        if (zero && info && String(p).startsWith(base + path.sep)) info.ino = typeof info.ino === 'bigint' ? 0n : 0;
+        return info;
+      }) as typeof stat);
+      syncBuiltinESMExports();
+    }
+
+    // The native lookup expands the 8.3 component. The remaining case
+    // difference still needs the directory/entry checks of caseVolume.
+    // The `~7` suffix avoids the `~1` names NTFS already gives these directories.
+    function shortRoot(short: string, expanded: string) {
+      mkdirSync(short);
+      const native = fs.realpathSync.native;
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: fs.PathLike) => {
+        const real = native(p);
+        return real === short || real.startsWith(short + path.sep)
+          ? expanded + real.slice(short.length) : real;
+      }) as typeof native);
+      return (target: string) => { expanded = target; };
+    }
+
+    it.each(['manifest', 'support'])('revokes a reassigned hard link on %s refusal', async kind => {
+      const { registry, root, file, base } = fixture();
+      const child = path.join(root, 'my-long-skill');
+      const other = path.join(root, 'my-long-other');
+      const short = path.join(root, 'MY-LON~1');
+      const reassign = shortRoot(short, child);
+      const alias = path.join(short, 'SKILL.md');
+      const linked = path.join(other, 'SKILL.md');
+      mkdirSync(child);
+      mkdirSync(other);
+      renameSync(file, path.join(child, 'SKILL.md'));
+      fs.linkSync(path.join(child, 'SKILL.md'), alias);
+      fs.linkSync(alias, linked);
+      registry.registerSkillFileSync(alias);
+      expect(registry.get(name)?.sourcePath).toBe(alias);
+      reassign(other);
+      if (kind === 'manifest') {
+        renameSync(child, path.join(base, 'gone'));
+        writeFileSync(linked, blocked);
+      } else {
+        writeFileSync(path.join(other, 'extra.js'), 'eval("bad")');
+      }
+      await registry.registerSkillFile(linked);
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('keeps a locked case sibling when a former root is missing', async () => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      foldVolume();
+      const upper = path.join(base, 'WORKSPACE');
+      renameSync(root, path.join(base, 'moved'));
+      renameSync(path.join(base, 'moved'), upper);
+      const sibling = registry.registerSkillFileSync(path.join(upper, path.basename(file)));
+      expect(sibling).toBeDefined();
+      reassign(short);
+      // Model a case-sensitive volume even if the host folds these two names.
+      const stat = fs.statSync;
+      const lstat = fs.lstatSync;
+      vi.spyOn(fs, 'statSync').mockImplementation(((p, options) => {
+        if (p === root) throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+        return stat(p, options);
+      }) as typeof stat);
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) => {
+        if (p === upper) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        return lstat(p, options);
+      }) as typeof lstat);
+      syncBuiltinESMExports();
+      registry['rescanWatchedTiersSync']();
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      expect(registry.get(name)).toBe(sibling);
+    });
+
+    it('stops checking candidates of the same name when the load generation changes', () => {
+      const { registry, root, file } = fixture();
+      const second = path.join(root, 'second.skill.md');
+      writeFileSync(second, SKILL_CONTENT);
+      registry.registerSkillFileSync(file);
+      registry.registerSkillFileSync(second);
+      expect(registry['candidatesByName'].get(name)?.size).toBe(2);
+      const matches = vi.fn(() => {
+        registry.shutdown();
+        return false;
+      });
+      registry['revokeCandidates'](matches);
+      expect(matches).toHaveBeenCalledOnce();
+    });
+
+    it.each(['replace', 'shutdown'])('defers former manifest errors until after revocation (%s)', async action => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      const second = path.join(root, 'second.skill.md');
+      const replacement = path.join(base, 'replacement.skill.md');
+      writeFileSync(second, SKILL_CONTENT);
+      writeFileSync(replacement, SKILL_CONTENT);
+      registry.registerSkillFileSync(file);
+      registry.registerSkillFileSync(second);
+      const resume = registry.pauseWatching();
+      reassign(short);
+      resume();
+      expect(registry['candidatesByName'].get(name)?.size).toBe(2);
+      if (action === 'replace') renameSync(second, path.join(base, 'gone'));
+      const stat = fs.statSync;
+      vi.spyOn(fs, 'statSync').mockImplementation(((p, options) => {
+        if (p === file || (action === 'shutdown' && p === second)) {
+          throw Object.assign(new Error('locked'), { code: 'EACCES' });
+        }
+        return stat(p, options);
+      }) as typeof stat);
+      syncBuiltinESMExports();
+      const errors: string[] = [];
+      registry.on('skill:error', source => {
+        errors.push(source);
+        if (action === 'shutdown') registry.shutdown();
+        else {
+          registry.unload(name);
+          registry.registerSkillFileSync(replacement);
+        }
+      });
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+      const active = registry.get(name);
+      expect(errors).toEqual([file]);
+      if (action === 'shutdown') {
+        expect(registry.getWatchHealth().degraded).toBe(false);
+      } else {
+        expect(active?.sourcePath).toBe(replacement);
+        registry['revokeSkillFile'](replacement);
+        expect(registry.get(name)).toBeUndefined();
+      }
+    });
+
+    it('keeps a neighbor registered after reassignment of an unresolved short root', async () => {
+      const { registry, base, root, watchers } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, short);
+      const watched = path.join(short, 'child');
+      mkdirSync(watched);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      renameSync(root, path.join(base, 'old-long'));
+      renameSync(short, path.join(base, 'old-short'));
+      const sibling = path.join(base, 'workspace-neighbor');
+      const other = path.join(sibling, 'child', 'SKILL.md');
+      mkdirSync(path.dirname(other), { recursive: true });
+      writeFileSync(other, SKILL_CONTENT.replace(name, 'neighbor'));
+      mkdirSync(watched, { recursive: true });
+      fs.linkSync(other, path.join(watched, 'SKILL.md'));
+      reassign(sibling);
+      const neighbor = registry.registerSkillFileSync(other);
+      expect(neighbor).toBeDefined();
+      renameSync(short, path.join(base, 'new-short'));
+      watchers.get(watched)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      expect(registry.get('neighbor')).toBe(neighbor);
+    });
+
+    it.each(['ENOENT', 'EACCES'])('retires a missing former manifest during a degraded rescan (%s)', async code => {
+      const { registry, root, base, file, watchers } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      const skill = registry.registerSkillFileSync(file);
+      expect(skill).toBeDefined();
+      const resume = registry.pauseWatching();
+      reassign(short);
+      resume();
+      expect(registry.get(name)).toBe(skill);
+      watchers.get(short)!.emit('error', Object.assign(new Error('quota'), { code: 'ENOSPC' }));
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      renameSync(file, path.join(base, 'gone'));
+      if (code === 'ENOENT') renameSync(short, path.join(base, 'lost-short'));
+      else {
+        const stat = fs.statSync;
+        vi.spyOn(fs, 'statSync').mockImplementation(((dir, options) => {
+          if (dir === short) throw Object.assign(new Error('locked'), { code });
+          return stat(dir, options);
+        }) as typeof stat);
+        const list = fs.readdirSync;
+        vi.spyOn(fs, 'readdirSync').mockImplementation((dir, options) => {
+          if (dir === short) throw Object.assign(new Error('locked'), { code });
+          return list(dir, options);
+        });
+        syncBuiltinESMExports();
+      }
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+      expect(registry.get(name)).toBeUndefined();
+      expect(registry['knownWatchRoots'].get('workspace:' + short)?.former.size).toBe(0);
+    });
+
+    it.each(['file', 'directory'])('retires a former root on public lookup after losing its %s', async loss => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      const skill = registry.registerSkillFileSync(file);
+      expect(skill).toBeDefined();
+      const resume = registry.pauseWatching();
+      reassign(short);
+      resume();
+      expect(registry.get(name)).toBe(skill);
+      expect(registry.getWatchHealth().degraded).toBe(false);
+      renameSync(loss === 'file' ? file : root, path.join(base, 'gone'));
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1000);
+      expect(registry.get(name)).toBeUndefined();
+      expect(registry['knownWatchRoots'].get('workspace:' + short)?.former.size).toBe(0);
+    });
+
+    it.each(['present', 'locked', 'shared', 'case'])('rechecks a former short root (%s)', async route => {
+      const { registry, root, base, file } = fixture();
+      // NTFS can already have assigned this spelling to workspace.
+      const occupied = path.join(base, 'WORKSP~1');
+      if (!fs.existsSync(occupied)) mkdirSync(occupied);
+      let short = occupied;
+      for (let suffix = 2; fs.existsSync(short); suffix++) short = path.join(base, 'WORKSP~' + suffix);
+      const reassign = shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      if (route === 'shared') registry['config'].managedPath = short;
+      await registry.load();
+      const upper = path.join(base, 'WORKSPACE');
+      if (route === 'case') {
+        foldVolume();
+        if (!fs.existsSync(upper)) {
+          mkdirSync(upper);
+          fs.linkSync(file, path.join(upper, path.basename(file)));
+        }
+      }
+      const source = route === 'case' ? path.join(upper, path.basename(file)) : file;
+      registry.registerSkillFileSync(source);
+      expect(registry.get(name)?.tier).toBe('workspace');
+      reassign(short);
+      if (route === 'locked' || route === 'present') {
+        const stat = fs.statSync;
+        const spy = vi.spyOn(fs, 'statSync').mockImplementation(((p, options) => {
+          if (route === 'locked' && p === root) throw Object.assign(new Error('busy'), { code: 'EACCES' });
+          return stat(p, options);
+        }) as typeof stat);
+        syncBuiltinESMExports();
+        registry['rescanWatchedTiersSync']();
+        expect(registry['skills'].has(name)).toBe(true);
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+      renameSync(root, path.join(base, 'gone'));
+      if (route === 'case' && fs.existsSync(upper)) renameSync(upper, path.join(base, 'gone-upper'));
+      registry['rescanWatchedTiersSync']();
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it.each(['gone', 'reassigned', 'unload', 'reload', 'resume', 'revoked'] as const)(
+      'uses the registered child key after a short name is lost (%s)', async route => {
+        const { registry, root, file, base, watchers } = fixture();
+        const child = path.join(root, 'my-long-skill');
+        const sibling = path.join(root, 'my-long-other');
+        const manifest = path.join(child, 'SKILL.md');
+        const other = path.join(sibling, 'SKILL.md');
+        mkdirSync(child);
+        renameSync(file, manifest);
+        await registry.load();
+        const resume = route === 'resume' ? registry.pauseWatching() : undefined;
+        const fallback = route === 'unload' || route === 'revoked';
+        mkdirSync(sibling);
+        writeFileSync(other, fallback ? SKILL_CONTENT + 'Fallback' : SKILL_CONTENT.replace(name, 'neighbor'));
+        const neighbor = registry.registerSkillFileSync(other);
+        const short = path.join(root, 'MY-LON~7');
+        const alias = path.join(short, 'SKILL.md');
+        const reassign = shortRoot(short, child);
+        fs.linkSync(manifest, alias);
+        registry.registerSkillFileSync(alias);
+        expect(registry.get(name)?.sourcePath).toBe(alias);
+        expect(registry['candidatesByName'].get(name)?.get(manifest)?.skill).toBe(registry.get(name));
+
+        const disappear = () => {
+          renameSync(child, path.join(base, 'gone'));
+          renameSync(short, path.join(base, 'old-short'));
+          if (route === 'gone') return;
+          mkdirSync(short);
+          fs.linkSync(other, alias);
+          reassign(sibling);
+        };
+        if (route === 'gone' || route === 'reassigned') {
+          const list = fs.readdirSync;
+          vi.spyOn(fs, 'readdirSync').mockImplementationOnce((dir, options) => {
+            expect(dir).toBe(child);
+            disappear();
+            return list(dir, options);
+          });
+          syncBuiltinESMExports();
+          watchers.get(child)!.emit('event', 'rename', null);
+        } else {
+          disappear();
+          if (route === 'unload') registry.unload(name);
+          if (route === 'revoked') watchers.get(child)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+          if (route === 'reload') expect(await registry.reload(name)).toBe(false);
+          resume?.();
+        }
+        expect(registry.get(name)).toBe(fallback ? neighbor : undefined);
+        if (!fallback) expect(registry.get('neighbor')).toBe(neighbor);
+      },
+    );
+
+    it.each(['error', 'listing', 'reassigned', 'rescan', 'home', 'retry', 'retry-reassigned'])('retires a long path on a short root child event alone (%s)', async route => {
+      const { registry, root, base, file, watchers } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const reassign = shortRoot(short, root);
+      if (route === 'home') {
+        vi.stubEnv('HOME', base);
+        vi.stubEnv('USERPROFILE', base);
+      }
+      registry['config'].workspacePath = route === 'home' ? '~/WORKSP~7/' : short;
+      if (route.startsWith('retry')) reassign(short);
+      const watched = path.join(short, 'child');
+      mkdirSync(watched);
+      try { await registry.load(); } finally {
+        if (route === 'home') vi.unstubAllEnvs();
+      }
+      if (route.startsWith('retry')) reassign(root);
+      const child = path.join(root, 'child');
+      mkdirSync(child);
+      const manifest = path.join(child, 'SKILL.md');
+      renameSync(file, manifest);
+      registry.registerSkillFileSync(manifest);
+      expect(registry.get(name)?.sourcePath).toBe(manifest);
+      const disappear = () => {
+        renameSync(short, path.join(base, 'lost-short'));
+        renameSync(root, path.join(base, 'lost-long'));
+      };
+      if (route === 'reassigned' || route === 'retry-reassigned' || route === 'rescan' || route === 'home') {
+        disappear();
+        const sibling = path.join(base, 'workspace-neighbor');
+        const other = path.join(sibling, 'child', 'SKILL.md');
+        mkdirSync(path.dirname(other), { recursive: true });
+        writeFileSync(other, SKILL_CONTENT.replace(name, 'neighbor'));
+        registry.registerSkillFileSync(other);
+        reassign(sibling);
+        mkdirSync(watched, { recursive: true });
+        fs.linkSync(other, path.join(watched, 'SKILL.md'));
+        if (route === 'rescan') registry['rescanWatchedTiersSync']();
+        else watchers.get(watched)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+        expect.soft(registry.get('neighbor')).toBeDefined();
+      } else if (route === 'retry') {
+        renameSync(child, path.join(base, 'lost-child'));
+        renameSync(watched, path.join(base, 'lost-alias'));
+        watchers.get(watched)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      } else if (route === 'error') {
+        disappear();
+        watchers.get(watched)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      } else {
+        const list = fs.readdirSync;
+        vi.spyOn(fs, 'readdirSync').mockImplementationOnce((dir, options) => {
+          expect(dir).toBe(watched);
+          disappear();
+          return list(dir, options);
+        });
+        syncBuiltinESMExports();
+        watchers.get(watched)!.emit('event', 'rename', null);
+      }
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it.each(['gone', 'present'])('does not promote a hidden short path after reassignment (long name %s)', async state => {
+      const { registry, base, managed } = fixture(true);
+      const short = path.join(base, 'MANAGE~7');
+      const reassign = shortRoot(short, managed);
+      mkdirSync(managed);
+      const original = path.join(managed, 'demo.skill.md');
+      writeFileSync(original, SKILL_CONTENT);
+      const alias = path.join(short, 'demo.skill.md');
+      fs.linkSync(original, alias);
+      await registry.load();
+      registry.registerSkillFileSync(alias, 'managed');
+      if (state === 'gone') renameSync(managed, path.join(base, 'gone'));
+      renameSync(short, path.join(base, 'old-short'));
+      const sibling = path.join(base, 'new-package');
+      mkdirSync(sibling);
+      mkdirSync(short);
+      writeFileSync(alias, blocked);
+      fs.linkSync(alias, path.join(sibling, 'demo.skill.md'));
+      reassign(sibling);
+      registry.unload(name);
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('does not inherit a workspace origin through a differently cased ancestor link', context => {
+      const { registry, root, base } = fixture();
+      const alias = path.join(base, 'WORKSPACE');
+      if (fs.existsSync(alias) || !canCreateSymlink('dir')) context.skip('Requires distinct names and directory links');
+      const skills = path.join(root, 'skills');
+      mkdirSync(skills);
+      fs.symlinkSync(root, alias, 'dir');
+      registry['config'].workspacePath = skills;
+      foldVolume();
+      const other = path.join(alias, 'skills', 'demo.skill.md');
+      expect(registry['inferSourceOrigin'](other, 'managed')).toBe('managed-codebuddy');
+    });
+
+    it('keeps a locked case rename by the registered key when the short spelling stops expanding', () => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      shortRoot(short, root);
+      const alias = path.join(short, path.basename(file));
+      fs.linkSync(file, alias);
+      const before = registry.registerSkillFileSync(alias);
+      renameSync(short, path.join(base, 'lost-short'));
+      const listed = path.join(root, 'Demo.skill.md');
+      renameSync(file, path.join(base, 'pending'));
+      renameSync(path.join(base, 'pending'), listed);
+      foldVolume();
+      vi.spyOn(scanner, 'scanFile').mockImplementationOnce(() => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      });
+      registry['rescanWatchedTiersSync']();
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      expect(registry.get(name)).toBe(before);
+    });
+
+    it.for([false, true])('keeps the inaccessible winner when watchEnabled is %s', async (watch, context) => {
+      const { registry, root, base, file } = fixture();
+      const managed = path.join(base, 'WORKSPACE');
+      if (fs.existsSync(managed)) context.skip('Requires two distinct case-sensitive entries');
+      mkdirSync(managed);
+      const lower = path.join(managed, path.basename(file));
+      writeFileSync(lower, SKILL_CONTENT + 'Managed copy');
+      registry['config'].managedPath = managed;
+      registry['config'].watchEnabled = watch;
+      foldVolume();
+      await registry.load();
+      const winner = registry.get(name);
+      expect(winner?.sourcePath).toBe(path.join(root, 'demo.skill.md'));
+      const loaded = vi.fn();
+      registry.on('skill:loaded', loaded);
+      const stat = fs.lstatSync;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) => {
+        if (p === file) throw Object.assign(new Error('locked winner'), { code: 'EACCES' });
+        return stat(p, options);
+      }) as typeof stat);
+      syncBuiltinESMExports();
+      await registry.registerSkillFile(lower, 'managed');
+      // Observe before get() can repair the error through an on-demand scan.
+      expect(registry['skills'].get(name)).toBe(winner);
+      expect(registry['candidatesByName'].get(name)?.get(file)?.skill).toBe(winner);
+      expect(loaded).not.toHaveBeenCalled();
+      expect(registry.getWatchHealth().degraded).toBe(watch);
+      expect(registry.get(name)).toBe(winner);
+    });
+
+    it('keeps the winning priority across an inconclusive zero-inode alias and an agents read', async () => {
+      const { registry, root, base, file } = fixture();
+      const alternate = path.join(base, 'WORKSPACE');
+      const agents = path.join(base, 'agents');
+      const alias = path.join(base, 'WORKSP~7');
+      registry['config'].agentsWorkspacePath = agents;
+      registry['config'].claudeWorkspacePath = alias;
+      registry['config'].watchEnabled = false;
+      await registry.load();
+      const winner = registry.get(name);
+      expect(winner?.sourcePath).toBe(file);
+      // Supply the second spelling without listing two distinct workspace directories.
+      shortRoot(alias, alternate);
+      const second = path.join(alias, path.basename(file));
+      fs.linkSync(file, second);
+      caseVolume(base, new Map([[alternate, root], [path.join(alternate, path.basename(file)), file]]));
+      await registry.registerSkillFile(second);
+      expect.soft(registry['candidatesByName'].get(name)?.get(file)?.origin).toBe('workspace-codebuddy');
+      mkdirSync(agents);
+      const middle = path.join(agents, 'demo.skill.md');
+      writeFileSync(middle, SKILL_CONTENT + 'Agents copy');
+      await registry.registerSkillFile(middle);
+      expect(registry.get(name)).toBe(winner);
+    });
+
+    it.each(['managed', 'bundled'] as const)('caps an uncertain %s root even for the default tier', async tier => {
+      const { registry, base, file } = fixture();
+      const configured = path.join(base, 'VENDOR');
+      const actual = path.join(base, 'vendor');
+      registry['config'][tier === 'managed' ? 'managedPath' : 'bundledPath'] = configured;
+      await registry.load();
+      mkdirSync(actual);
+      const lower = path.join(actual, 'demo.skill.md');
+      writeFileSync(lower, SKILL_CONTENT + 'Vendor copy');
+      caseVolume(base, new Map([[configured, actual]]));
+      // Force the uncertain comparison even if native realpath folds VENDOR.
+      const native = fs.realpathSync.native;
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p: fs.PathLike) =>
+        String(p) === configured ? configured : native(p)) as typeof native);
+      expect(paths.pathSpelling(configured)).toBe(configured);
+      await registry.registerSkillFile(lower);
+      expect(registry.get(name)?.sourcePath).toBe(file);
+      expect(registry['candidatesByName'].get(name)?.get(lower)?.origin)
+        .toBe(tier === 'managed' ? 'managed-codebuddy' : 'bundled');
+    });
+
+    it('caps an uncertain custom short root after expansion and case folding', async () => {
+      const { registry, base, file } = fixture();
+      const short = path.join(base, 'VENDOR~7');
+      const expanded = path.join(base, 'VENDOR-PACKS');
+      const actual = path.join(base, 'vendor-packs');
+      registry['config'].claudeWorkspacePath = short;
+      await registry.load();
+      mkdirSync(actual);
+      const lower = path.join(actual, 'demo.skill.md');
+      writeFileSync(lower, SKILL_CONTENT);
+      shortRoot(short, expanded);
+      caseVolume(base, new Map([[expanded, actual]]));
+      await registry.registerSkillFile(lower);
+      expect(registry.get(name)?.sourcePath).toBe(file);
+      expect(registry['candidatesByName'].get(name)?.get(lower)?.origin).toBe('workspace-claude');
+    });
+
+    it.each(['removal', 'refusal', 'incident'])('reconciles a short root and a case variant on %s', async action => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      const alternate = path.join(short, 'Demo.skill.md');
+      const expanded = path.join(root, 'Demo.skill.md');
+      shortRoot(short, root);
+      caseVolume(base, new Map([[expanded, file]]), false);
+      await registry.load();
+      if (action === 'incident') {
+        registry['reportWatchError'](alternate, Object.assign(new Error('busy'), { code: 'EBUSY' }));
+        expect(registry.getWatchHealth().degraded).toBe(true);
+        registry.registerSkillFileSync(file);
+        expect(registry.getWatchHealth().degraded).toBe(false);
+        return;
+      }
+      if (action === 'removal') {
+        renameSync(file, path.join(base, 'gone'));
+        await registry['handleFileChange']('workspace', alternate, 'rename');
+      } else {
+        writeFileSync(alternate, blocked);
+        registry.registerSkillFileSync(alternate);
+      }
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('does not keep a locked replacement when a short root now expands to a different case', () => {
+      const { registry, root, base, file } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      shortRoot(short, root);
+      const alias = path.join(short, path.basename(file));
+      fs.linkSync(file, alias);
+      registry.registerSkillFileSync(alias);
+      expect(registry.get(name)?.sourcePath).toBe(alias);
+
+      // Both names now resolve to a new file, not the previously checked inode.
+      renameSync(file, path.join(base, 'old'));
+      renameSync(alias, path.join(base, 'old-alias'));
+      const listed = path.join(root, 'Demo.skill.md');
+      writeFileSync(listed, SKILL_CONTENT);
+      const spelling = paths.pathSpelling;
+      vi.spyOn(paths, 'pathSpelling').mockImplementation(p => p === alias ? listed : spelling(p));
+      const read = fs.readFileSync;
+      vi.spyOn(fs, 'readFileSync').mockImplementation((p, options) => {
+        if (p === listed) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        return read(p, options);
+      });
+      syncBuiltinESMExports();
+      registry['rescanWatchedTiersSync']();
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('retires a long registration when its watched short root disappears', async () => {
+      const { registry, root, base, file, watchers } = fixture();
+      const short = path.join(base, 'WORKSP~7');
+      shortRoot(short, root);
+      registry['config'].workspacePath = short;
+      await registry.load();
+      registry.registerSkillFileSync(file);
+      expect(registry.get(name)?.sourcePath).toBe(file);
+      renameSync(short, path.join(base, 'lost-short'));
+      renameSync(root, path.join(base, 'lost-long'));
+      watchers.get(short)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('retires a hidden short root before its missing directory is recreated', async () => {
+      const { registry, base, managed, file } = fixture(true);
+      const short = path.join(base, 'MANAGE~7');
+      shortRoot(short, managed);
+      const hidden = path.join(short, 'demo.skill.md');
+      writeFileSync(hidden, SKILL_CONTENT);
+      await registry.load();
+      registry.registerSkillFileSync(hidden, 'managed');
+      expect(registry.get(name)?.sourcePath).toBe(file);
+      renameSync(short, path.join(base, 'lost'));
+      registry['unloadSkillsUnder'](managed, 'managed');
+      mkdirSync(short);
+      writeFileSync(hidden, blocked);
+      registry.unload(name);
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    async function watchedVariant(part: 'root' | 'child' | 'file', zero = true) {
+      const setup = fixture();
+      const { registry, root, base, file } = setup;
+      const child = path.join(root, 'child');
+      const manifest = path.join(child, 'SKILL.md');
+      mkdirSync(child);
+      renameSync(file, manifest);
+      const aliases = new Map<string, string>();
+      caseVolume(base, aliases, zero);
+      await registry.load();
+      const actual = part === 'root' ? root : part === 'child' ? child : manifest;
+      const variant = path.join(path.dirname(actual), part === 'file' ? 'skill.md' : path.basename(actual).toUpperCase());
+      const alternate = path.join(variant, path.relative(actual, manifest));
+      // Register a real file, then restore the spelling returned by the watcher.
+      const move = (from: string, to: string) => {
+        renameSync(from, path.join(base, 'pending'));
+        renameSync(path.join(base, 'pending'), to);
+      };
+      move(actual, variant);
+      aliases.set(actual, variant).set(manifest, alternate);
+      await registry.registerSkillFile(alternate);
+      move(variant, actual);
+      aliases.clear();
+      aliases.set(variant, actual).set(alternate, manifest);
+      expect(registry.get(name)?.sourcePath).toBe(alternate);
+      expect(registry.getWatchHealth().degraded).toBe(false);
+      return { ...setup, child, manifest };
+    }
+
+    it.each(['direct', 'on demand', 'invalid', 'child'])('retires a lost zero-inode manifest (%s)', async route => {
+      const parent = route === 'child' ? 'child' : 'root';
+      const { registry, base, root, child, manifest, watchers } = await watchedVariant(parent);
+      const refresh = () => {
+        if (route === 'child') watchers.get(child)!.emit('event', 'rename', null);
+        else if (route === 'direct') registry['rescanWatchedTiersSync']();
+        else {
+          watchers.get(root)!.emit('error', Object.assign(new Error('quota'), { code: 'EMFILE' }));
+          // Setup lookups may already have used the on-demand rescan budget (Windows keeps a former root).
+          vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 250);
+        }
+      };
+      if (route === 'invalid') writeFileSync(manifest, '---\nname: [');
+      else renameSync(manifest, path.join(base, 'gone'));
+      refresh();
+      expect.soft(registry.get(name)).toBeUndefined();
+      expect(registry.getWatchHealth().degraded).toBe(false);
+
+      // Now exercise two real, distinct directories with the same folded name.
+      const sibling = route === 'child' ? path.join(root, 'Child') : path.join(base, 'Workspace');
+      if (!fs.existsSync(sibling)) {
+        mkdirSync(sibling);
+        const other = path.join(sibling, 'SKILL.md');
+        writeFileSync(other, SKILL_CONTENT.replace(name, 'neighbor'));
+        registry.registerSkillFileSync(other);
+        vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 250);
+        refresh();
+        expect(registry.get('neighbor')?.sourcePath).toBe(other);
+      }
+    });
+
+    it('retires the variant when the child disappears between stat and listing', async () => {
+      const { registry, child, base, watchers } = await watchedVariant('child', false);
+      const list = fs.readdirSync;
+      vi.spyOn(fs, 'readdirSync').mockImplementationOnce((dir, options) => {
+        expect(dir).toBe(child);
+        renameSync(child, path.join(base, 'gone'));
+        return list(dir, options);
+      });
+      syncBuiltinESMExports();
+      watchers.get(child)!.emit('event', 'rename', null);
+      expect(registry.get(name)).toBeUndefined();
+    });
+
+    it('keeps a listed zero-inode spelling until rechecked and honors a later refusal', async () => {
+      const { registry, child, manifest, watchers } = await watchedVariant('file');
+      const unloaded = vi.fn();
+      registry.on('skill:unloaded', unloaded);
+      const read = vi.spyOn(registry, 'registerSkillFile');
+      watchers.get(child)!.emit('event', 'rename', null);
+      expect.soft(unloaded).not.toHaveBeenCalled();
+      await read.mock.results[0]!.value;
+      expect(registry.get(name)?.sourcePath).toBe(manifest);
+      writeFileSync(manifest, blocked);
+      watchers.get(child)!.emit('event', 'rename', null);
+      await read.mock.results[1]!.value;
+      expect(registry.get(name)).toBeUndefined();
+      expect(unloaded).toHaveBeenCalledOnce();
+    });
+
+    it.for(['lstat', 'listing'])('recovers a distinct neighbor after a transient %s error', async (stage, context) => {
+      const { registry, root, base, file } = fixture();
+      const other = path.join(root, 'Demo.skill.md');
+      if (fs.existsSync(other)) context.skip('Requires two distinct case-sensitive entries');
+      writeFileSync(other, SKILL_CONTENT.replace(name, 'neighbor'));
+      await registry.load();
+      const stat = fs.lstatSync;
+      caseVolume(base, new Map(), stage === 'listing');
+      const denied = Object.assign(new Error('locked neighbor'), { code: 'EACCES' });
+      const list = fs.readdirSync;
+      let locked = true;
+      if (stage === 'lstat') vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) => {
+        if (locked && p === file) throw denied;
+        return stat(p, options);
+      }) as typeof stat);
+      vi.spyOn(fs, 'readdirSync').mockImplementation((p, options) => {
+        if (locked && stage === 'listing' && p === root) throw denied;
+        return list(p, options);
+      });
+      syncBuiltinESMExports();
+      writeFileSync(other, blocked);
+      registry.registerSkillFileSync(other);
+      expect(registry['skills'].has('neighbor')).toBe(false);
+      expect(registry['skills'].has(name)).toBe(false);
+      expect.soft(registry.getWatchHealth().degraded).toBe(true);
+      locked = false;
+      expect(registry.get(name)?.sourcePath).toBe(file);
+      expect(registry.get('neighbor')).toBeUndefined();
+      expect(registry.getWatchHealth().degraded).toBe(false);
+    });
+
+    it.each(['workspace-agents', 'workspace-claude', 'managed-agents'] as const)(
+      'caps the priority of a custom zero-inode %s root', async origin => {
+        const { base, root, file } = fixture();
+        const tier = origin === 'managed-agents' ? 'managed' : 'workspace';
+        const actual = path.join(base, 'vendor');
+        const configured = path.join(base, 'VENDOR');
+        const registry = new SkillRegistry({
+          workspacePath: tier === 'workspace' ? root : '', managedPath: tier === 'managed' ? root : '',
+          agentsWorkspacePath: origin === 'workspace-agents' ? configured : '',
+          claudeWorkspacePath: origin === 'workspace-claude' ? configured : '',
+          agentsManagedPath: tier === 'managed' ? configured : '', bundledPath: '', watchEnabled: false,
+        });
+        registries.push(registry);
+        await registry.load();
+        mkdirSync(actual);
+        const lower = path.join(actual, 'demo.skill.md');
+        writeFileSync(lower, SKILL_CONTENT);
+        caseVolume(base, new Map([[configured, actual]]));
+        await registry.registerSkillFile(lower, tier);
+        expect.soft(registry.get(name)?.sourcePath).toBe(file);
+        expect(registry['candidatesByName'].get(name)?.get(lower)?.origin).toBe(origin);
+      },
+    );
+
+    it('clears a zero-inode read incident only for a proven native alias', () => {
+      const { registry, base, file, root } = fixture();
+      const other = path.join(root, 'Demo.skill.md');
+      caseVolume(base, new Map([[other, file]]));
+      const native = fs.realpathSync.native;
+      let proven = false;
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((p) =>
+        p === other && !proven ? other : native(p === other ? file : p)) as typeof native);
+      registry['reportWatchError'](other, Object.assign(new Error('busy'), { code: 'EBUSY' }));
+      registry.registerSkillFileSync(file);
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      proven = true;
+      registry.registerSkillFileSync(file);
+      expect(registry.getWatchHealth().degraded).toBe(false);
+    });
+
+    it('does not retain a removed package through a locked hard link in another package', async context => {
+      const { registry, root, base, file, watchers } = fixture();
+      const dir = path.join(root, 'pkg');
+      const sibling = path.join(root, 'Pkg');
+      mkdirSync(dir);
+      if (fs.existsSync(sibling)) context.skip('Requires two distinct case-sensitive directories');
+      const manifest = path.join(dir, 'SKILL.md');
+      const other = path.join(sibling, 'SKILL.md');
+      renameSync(file, manifest);
+      await registry.load();
+      mkdirSync(sibling);
+      fs.linkSync(manifest, other);
+      renameSync(manifest, path.join(base, 'gone'));
+      caseVolume(base, new Map(), false);
+      vi.spyOn(scanner, 'scanFile').mockImplementationOnce(() => {
+        throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+      });
+      watchers.get(root)!.emit('error', Object.assign(new Error('quota'), { code: 'EMFILE' }));
+      expect.soft(registry.get(name)).toBeUndefined();
+      expect(registry.getWatchHealth().degraded).toBe(true);
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 250);
+      expect(registry.get(name)?.sourcePath).toBe(other);
+    });
+  });
+
+  it.each(['root', 'child'])('retires a missing case variant of a %s directory', async kind => {
+    const { registry, root, base, file, watchers } = fixture();
+    const directory = kind === 'root' ? root : path.join(root, 'child');
+    if (kind === 'child') mkdirSync(directory);
+    const variant = path.join(path.dirname(directory), path.basename(directory).toUpperCase());
+    const manifest = path.join(directory, 'SKILL.md');
+    renameSync(file, manifest);
+    await registry.load();
+    foldVolume();
+    // Move via a third spelling so the same test works on either kind of volume.
+    const moved = path.join(base, 'moved');
+    renameSync(directory, moved);
+    renameSync(moved, variant);
+    const alternate = path.join(variant, 'SKILL.md');
+    registry.registerSkillFileSync(alternate);
+    expect(registry.get(name)?.sourcePath).toBe(alternate);
+    renameSync(variant, moved);
+    watchers.get(directory)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    expect(registry.get(name)).toBeUndefined();
+  });
+
+  it('uses whole directory components across length-changing case folds', () => {
+    const { registry, base } = fixture();
+    const directory = path.join(base, 'İ');
+    const variant = path.join(base, 'i\u0307');
+    const file = path.join(variant, 'demo.skill.md');
+    mkdirSync(variant);
+    writeFileSync(file, SKILL_CONTENT);
+    registry.registerSkillFileSync(file);
+    foldVolume();
+    const stat = fs.lstatSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) =>
+      stat(p === directory ? variant : p, options)) as typeof stat);
+    syncBuiltinESMExports();
+    registry['unloadSkillsUnder'](directory, 'workspace');
+    expect(registry.get(name)).toBeUndefined();
+  });
+
+  it.each(['refused', 'reload', 'rename', 'unload', 'distinct'])(
+    'handles zero-inode case variants (%s)', async action => {
+      const { registry, root, file, base } = fixture();
+      const other = path.join(root, 'Demo.skill.md');
+      foldVolume();
+      const stat = fs.lstatSync;
+      // The old spelling continues to resolve after a case-only rename.
+      let alias = false;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) => {
+        const info = stat(alias && p === file ? other : p, options);
+        if (info && (p === file || p === other)) info.ino = typeof info.ino === 'bigint' ? 0n : 0;
+        return info;
+      }) as typeof stat);
+      syncBuiltinESMExports();
+      const original = registry.registerSkillFileSync(file);
+      if (action === 'distinct' && !fs.existsSync(other)) {
+        writeFileSync(other, SKILL_CONTENT);
+        registry.registerSkillFileSync(other);
+        writeFileSync(other, blocked);
+        registry.registerSkillFileSync(other);
+        expect(registry.get(name)).toBe(original);
+        // Once only one entry remains, a second spelling is ambiguous again.
+        renameSync(other, path.join(base, 'second'));
+      }
+      renameSync(file, path.join(base, 'pending'));
+      renameSync(path.join(base, 'pending'), other);
+      alias = true;
+      const exists = fs.existsSync;
+      vi.spyOn(fs, 'existsSync').mockImplementation(p => exists(p === file ? other : p));
+      const current = fs.statSync;
+      vi.spyOn(fs, 'statSync').mockImplementation(((p, options) =>
+        current(p === file ? other : p, options)) as typeof current);
+      syncBuiltinESMExports();
+      if (action === 'rename') writeFileSync(other, SKILL_CONTENT.replace(name, 'fresh'));
+      if (action === 'refused' || action === 'distinct') writeFileSync(other, blocked);
+      registry.registerSkillFileSync(other);
+      if (action === 'rename') expect(registry.get('fresh')?.sourcePath).toBe(other);
+      if (action === 'reload' || action === 'unload') {
+        expect(registry.get(name)?.sourcePath).toBe(other);
+        if (action === 'reload') {
+          writeFileSync(other, blocked);
+          expect(await registry.reload(name)).toBe(false);
+        } else registry.unload(name);
+      }
+      expect(registry.get(name)).toBeUndefined();
+    },
+  );
+
+  it('keeps a verified case rename during a scanner lock', async () => {
+    const { registry, root, file, base } = fixture();
+    const before = registry.registerSkillFileSync(file);
+    const other = path.join(root, 'Demo.skill.md');
+    renameSync(file, path.join(base, 'pending'));
+    renameSync(path.join(base, 'pending'), other);
+    foldVolume();
+    vi.spyOn(scanner, 'scanFile').mockImplementationOnce(() => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    });
+    registry['rescanWatchedTiersSync']();
+    expect(registry.getWatchHealth().degraded).toBe(true);
+    expect(registry.get(name)).toBe(before);
+  });
+
+  it.each(['scan', 'publication'])('notifies the final uncached snapshot after %s', async phase => {
+    const { registry, file } = fixture();
+    registry['config'].cacheEnabled = false;
+    const snapshots: boolean[] = [];
+    const nested: Promise<void>[] = [];
+    const change = () => {
+      writeFileSync(file, blocked);
+      nested.push(registry.load());
+    };
+    if (phase === 'scan') registry.once('skill:loaded', () => registry.once('skill:loaded', change));
+    else registry.once('registry:reloaded', change);
+    registry.on('registry:reloaded', () => snapshots.push(!!registry.get(name)));
+    await Promise.all([registry.load(), registry.load(), registry.load()]);
+    await Promise.all(nested);
+    expect(nested).toHaveLength(1);
+    expect(registry.get(name)).toBeUndefined();
+    expect(snapshots).toEqual(phase === 'scan' ? [false] : [true, false]);
+  });
+
+  it.each(['earlier', 'later'])('watches a newly created %s tier in an uncached reconciliation', async order => {
+    const { registry, root, managed, watchers } = fixture(true);
+    registry['config'].cacheEnabled = false;
+    if (order === 'later') renameSync(root, managed);
+    const late = order === 'earlier' ? managed : root;
+    const child = path.join(late, 'late');
+    const manifest = path.join(child, 'SKILL.md');
+    registry.once('skill:loaded', () => registry.once('skill:loaded', () => {
+      mkdirSync(child, { recursive: true });
+      writeFileSync(manifest, SKILL_CONTENT.replace(name, 'late'));
+    }));
+    await Promise.all([registry.load(), registry.load(), registry.load()]);
+    expect(registry.get('late')?.sourcePath).toBe(manifest);
+    expect(watchers.has(late)).toBe(true);
+    expect(watchers.has(child)).toBe(true);
+    renameSync(manifest, path.join(late, 'moved'));
+    watchers.get(child)!.emit('event', 'rename', 'SKILL.md');
+    await waitForSkillRemoval(registry, 'late');
+    expect(registry.get('late')).toBeUndefined();
+  });
+
+  it.each(['duplicate', 'removed'])('tracks one case-variant watch incident (%s)', action => {
+    const { registry, root, file, base } = fixture();
+    const other = path.join(root, 'Demo.skill.md');
+    foldVolume();
+    const stat = fs.lstatSync;
+    vi.spyOn(fs, 'lstatSync').mockImplementation(((p, options) =>
+      stat(p === other ? file : p, options)) as typeof stat);
+    syncBuiltinESMExports();
+    const busy = Object.assign(new Error('busy'), { code: 'EBUSY' });
+    registry['reportWatchError'](file, busy);
+    if (action === 'duplicate') {
+      registry['reportWatchError'](other, busy);
+      expect(registry['watchErrors'].size).toBe(1);
+    }
+    renameSync(file, path.join(base, 'moved'));
+    registry['clearFileIncidents'](other);
+    expect(registry.getWatchHealth().degraded).toBe(false);
+  });
+
+  it.for(['refusal', 'fallback', 'removal'])(
+    'separates distinct files under platform case folding (%s)', async (action, context) => {
+      const { registry, root, file, base } = fixture();
+      const other = path.join(root, 'Demo.skill.md');
+      if (fs.existsSync(other)) context.skip('Requires two distinct case-sensitive entries');
+      foldVolume();
+      const original = registry.registerSkillFileSync(file);
+      writeFileSync(other, action === 'fallback' ? SKILL_CONTENT : SKILL_CONTENT.replace(name, 'other'));
+      registry.registerSkillFileSync(other);
+      if (action === 'fallback') {
+        expect(registry.get(name)?.sourcePath).toBe(other);
+        registry.unload(name);
+        expect(registry.get(name)).toBe(original);
+      } else if (action === 'refusal') {
+        writeFileSync(other, blocked);
+        registry.registerSkillFileSync(other);
+        expect(registry.get('other')).toBeUndefined();
+        expect(registry.get(name)).toBe(original);
+      } else {
+        expect(registry.get(name)).toBe(original);
+        renameSync(file, path.join(base, 'moved'));
+        registry['rescanWatchedTiersSync']();
+        expect(registry.get(name)).toBeUndefined();
+        expect(registry.get('other')?.sourcePath).toBe(other);
+      }
+    },
+  );
+
+  it('keeps a distinct case-sensitive root when its sibling disappears', async context => {
+    const { registry, root, file, base, watchers } = fixture();
+    const sibling = path.join(base, 'Workspace');
+    if (fs.existsSync(sibling)) context.skip('Requires two distinct case-sensitive directories');
+    foldVolume();
+    mkdirSync(sibling);
+    const other = path.join(sibling, 'other.skill.md');
+    writeFileSync(other, SKILL_CONTENT.replace(name, 'other'));
+    await registry.load();
+    registry.registerSkillFileSync(other);
+    expect(registry.get(name)?.sourcePath).toBe(file);
+    renameSync(root, path.join(base, 'moved'));
+    watchers.get(root)!.emit('error', Object.assign(new Error('gone'), { code: 'ENOENT' }));
+    expect(registry.get(name)).toBeUndefined();
+    expect(registry.get('other')?.sourcePath).toBe(other);
+  });
+
   it('keeps a locked file when the directory lists a different case on a case-insensitive platform', async () => {
     const { registry, root, file, watchers } = fixture();
     await registry.load();
@@ -1283,8 +2420,8 @@ describe('SkillRegistry watch recovery', () => {
     const listed = path.join(root, 'Demo.skill.md');
     renameSync(file, path.join(root, 'pending'));
     renameSync(path.join(root, 'pending'), listed);
-    const fold = paths.foldPathCase;
-    vi.spyOn(paths, 'foldPathCase').mockImplementation(value => fold(value, 'darwin'));
+    const spelling = paths.pathSpelling;
+    vi.spyOn(paths, 'pathSpelling').mockImplementation(value => value === file ? listed : spelling(value));
     const read = fs.readFileSync;
     const busy = Object.assign(new Error('busy'), { code: 'EBUSY' });
     vi.spyOn(fs, 'readFileSync').mockImplementation((p, opts) => {
@@ -1523,7 +2660,7 @@ describe('SkillRegistry watcher directory races', () => {
     const registry = new SkillRegistry({
       workspacePath: root, managedPath: '', bundledPath: '', watchEnabled: true,
       watchFn: (() => {
-        const watcher = Object.assign(new EventEmitter(), { close() { this.emit('close'); } });
+        const watcher = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close'); } });
         watchers.push(watcher);
         return watcher;
       }) as unknown as typeof import('node:fs').watch,

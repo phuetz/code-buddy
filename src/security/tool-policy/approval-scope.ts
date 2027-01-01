@@ -7,8 +7,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { approvalDirectory } from '../protected-project-paths.js';
 
 const APPROVAL_SCOPE_VERSION = 'tool-action-v1';
 const SECRET_KEY_PATTERN = /(?:api[_-]?key|secret|token|password|passwd|credential|authorization|cookie|private[_-]?key)/i;
@@ -29,15 +28,6 @@ function canonicalize(value: unknown): unknown {
   return value;
 }
 
-function canonicalWorkingDirectory(cwd: string): string {
-  const resolved = path.resolve(cwd);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
-
 /** Build a stable, non-reversible key for one exact tool action. */
 export function buildToolApprovalKey(
   toolName: string,
@@ -47,7 +37,7 @@ export function buildToolApprovalKey(
   const payload = JSON.stringify({
     version: APPROVAL_SCOPE_VERSION,
     toolName,
-    cwd: canonicalWorkingDirectory(cwd),
+    cwd: approvalDirectory(cwd),
     args: canonicalize(args),
   });
   return `tool-action:${createHash('sha256').update(payload).digest('hex')}`;

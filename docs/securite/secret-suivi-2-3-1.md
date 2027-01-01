@@ -59,7 +59,7 @@ L’inventaire porte sur l’index et HEAD des racines examinées au moment du c
 
 ## Vérification reproductible
 
-`npm test -- tests/security/tracked-secret-shell.test.ts` crée ses dépôts dans `_qa/`, y prépare un identifiant explicitement factice et les retire après essai. Les 18 commandes témoins manipulent des données publiques. Les assertions demandent le refus propre au dépôt, l’absence de sortie et, en streaming, une fin immédiate. Le même binaire de contrôle doit fonctionner dans le dépôt propre. Le rouge mesure l’absence de cette décision sur la base. Il ne compte pas des divulgations.
+`npm test -- tests/security/tracked-secret-shell.test.ts` crée des dépôts temporaires, y prépare un identifiant explicitement factice et les retire après essai. Les 18 commandes témoins manipulent des données publiques. Les assertions demandent le refus propre au dépôt, l’absence de sortie et, en streaming, une fin immédiate. Le même binaire de contrôle doit fonctionner dans le dépôt propre. Le rouge mesure l’absence de cette décision sur la base. Il ne compte pas des divulgations.
 
 `npm test -- tests/security/tracked-secret-admission.test.ts` vérifie en complément les états de l’index, les noms liés, le refus d’un Git illisible, les autres lanceurs et le passage par un client MCP avec transport en mémoire.
 

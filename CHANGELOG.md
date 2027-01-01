@@ -1,3 +1,46 @@
+## [2.4.1] — à publier
+
+Version de corrections. Aucune commande ni option n’est retirée. Les règles de refus tiennent mieux compte de Windows et de macOS : une règle peut donc refuser un chemin qu’elle laissait passer sous une autre orthographe.
+
+### Sécurité des chemins
+
+- Un refus s’applique aussi au nom court de Windows (`PROGRA~1`), aux variantes de casse sous Windows et macOS, même sur un volume sensible à la casse, à un lien et au chemin réel. Pour accorder l’accès, Code Buddy vérifie la destination réelle et, selon la règle, le nom saisi. Deux noms du même dossier peuvent donc partager un accord. La liste des décisions est dans [chemins-2-4-1.md](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/securite/chemins-2-4-1.md).
+- Les fichiers de données protégés le restent par leurs liens physiques et par leurs dossiers parents. Lors d’une écriture, le contrôle des dossiers parents s’arrête à la racine de l’espace de travail.
+- Sous Windows, un lecteur substitué ou réseau et sa cible gardent des accords distincts. Un environnement Python actif ne bénéficie de l’exception du projet que si son rattachement au projet ou au dépôt est établi.
+- Sous Linux, Code Buddy ne réessaie un montage Bubblewrap sans les chemins en lecture seule disparus que si la préparation a échoué avant le lancement de la commande et que le diagnostic signale un chemin manquant.
+
+### Démarrage et mémoire
+
+- L’application de bureau Cowork se construit de nouveau depuis les sources et retrouve le catalogue des fonctionnalités du moteur intégré après installation.
+- Le démarrage évite de charger les outils d’observabilité quand la télémétrie est désactivée et diffère certains autres chargements facultatifs. Le chargeur d’instructions évite les doublons par chemin réel. Si le projet possède un index documentaire, le premier échange peut réutiliser celui du démarrage.
+- Les alias `sonnet`, `opus`, `haiku` et les entrées TOML qui dépendent d’un rôle résolvent le modèle à la lecture de la valeur. Énumérer les noms ne charge plus tous les rôles.
+- L’analyse du style parcourt les dossiers de façon asynchrone et lit jusqu’à 200 fichiers répartis entre sources et tests. Elle évite le dossier personnel et la racine du disque. Si vous changez de projet pendant la lecture, le résultat reste associé au projet de départ.
+
+### Compétences
+
+- Le registre reconnaît les variantes du chemin d’une compétence, dont les noms courts de Windows. Il revérifie les anciens dossiers surveillés et retire les compétences disparues. Une compétence dont l’identité reste incertaine ne prend pas la place d’une compétence prioritaire.
+- L’amélioration automatique d’une compétence distingue une erreur du script, un refus et une panne du banc d’essai. Une mesure incomplète empêche l’installation automatique, et un appel refusé compte même si le script ne l’a pas attendu.
+
+### Windows et outils
+
+- Sous Windows, quand un programme dépasse son délai, Code Buddy tente d’arrêter toute son arborescence. Si la supervision et l’arrêt groupé échouent, seuls les processus directement contrôlés peuvent être arrêtés. Les écritures atomiques réessaient certains renommages et nettoyages après un verrouillage temporaire.
+- Sous Windows, si une commande de détection du bac à sable est introuvable, la vérification signale son indisponibilité.
+- Avant d’annoncer un succès, `code_exec` attend aussi les appels d’outils lancés sans `await`. Un rejet non traité fait échouer le script et son erreur est transmise. Une exception du script ou l’expiration du délai peut interrompre cette attente.
+- Pour composer une scène vidéo, Code Buddy essaie d’abord `magick` d’ImageMagick 7. Hors Windows, il peut aussi utiliser `identify` et `convert` d’ImageMagick. Sans ces outils, il utilise le rendu simplifié de FFmpeg. Il évite le `convert` système de Windows.
+- Le résultat d’une commande refusée porte une décision de refus et un motif nettoyé des séquences de contrôle. Ce refus ne déclenche plus la réparation automatique d’une commande en erreur.
+- Si le dossier de travail disparaît avant le lancement de Git, l’outil signale un échec.
+- Le catalogue distingue mieux le code des expressions régulières, des chaînes de gabarit et du texte JSX lorsqu’il vérifie le branchement d’une fonction.
+
+### macOS
+
+- Sous macOS, le script de postinstallation ouvre le composant local `spawn-helper` de `node-pty` avec `O_NOFOLLOW_ANY` sans y ajouter `O_NOFOLLOW`. Cette combinaison provoquait l’erreur `EINVAL` et pouvait empêcher la réparation des droits d’exécution du terminal intégré.
+- Quand le profil configuré par `CODEBUDDY_HOME` passe par un lien, Seatbelt protège en écriture le nom saisi et le chemin réel. Si le profil entier est masqué, ses deux noms le sont aussi.
+- Si un chemin absolu passant par un lien, comme `/tmp/…`, est refusé en écriture, utilisez un chemin relatif au projet ou le chemin réel donné par `pwd -P`. La marche à suivre est dans [chemins-2-4-1.md](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/securite/chemins-2-4-1.md).
+
+### Site du projet
+
+- La mise en ligne de la page GitHub ne cherche plus une image retirée du dépôt et transporte le schéma d’architecture affiché sur la page. Un essai compare désormais les fichiers copiés et ceux que la page utilise.
+
 ## [2.4.0] (2026-12-31)
 
 Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.0-rc.1 décrits plus bas n’ont jamais été publiés sur npm : leur contenu est compris dans 2.4.0. Cette section résume ce qui change pour une personne qui met à jour depuis 2.2.0. Le détail suit.
@@ -5,13 +48,13 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 ### À vérifier avant de mettre à jour
 
 - **Hooks, reprises autonomes et vérifications.** Plusieurs commandes changent de comportement. Lire les entrées marquées « Changement de compatibilité » dans [Corrections et changements de compatibilité](#corrections-et-changements-de-compatibilité), plus bas dans cette version.
-- **Configuration des projets.** Si un serveur utilise les canaux définis dans un projet, approuvez ce dossier avec `buddy trust` après vérification, ou placez la configuration dans `~/.codebuddy/`. Vous pouvez aussi indiquer le fichier avec `--config` ou `CODEBUDDY_CHANNEL_CONFIG`.
-- **Clés et adresses.** Une clé n’est envoyée qu’à l’adresse pour laquelle elle a été résolue. Avec `--base-url`, `--profile` ou un alias qui ne donne que `base_url`, un serveur local reçoit une clé factice ; pour un proxy distant, ajouter `--api-key` ou la variable du fournisseur. Sinon la commande s’arrête avec un message. Une clé enregistrée reste liée à l’adresse enregistrée avec elle : si `GROK_BASE_URL` désigne une autre adresse, donner aussi la clé. `--save-settings` enregistre les deux ou aucune ; une clé donnée seule n’est pas enregistrée quand un profil ou l’environnement l’envoie ailleurs qu’à l’adresse enregistrée (ajouter `--base-url`) ; si rien n’est encore enregistré, l’adresse retenue est affichée. Deux services d’une même passerelle (`/equipe-a/v1` et `/equipe-b/v1`) ont chacun leur clé. `buddy onboard` et `buddy provider` suivent la même règle : changer de fournisseur n’emporte plus l’ancienne clé, et une clé encore en clair passe dans le magasin chiffré.
-- **Mode tout en local.** Avec `CODEBUDDY_LOCAL_ONLY=true`, les connexions TCP, UDP et DNS contrôlées par Code Buddy restent sur cette machine, y compris pour le modèle principal, les hooks HTTP et les transports réseau MCP. Les commandes de la personne ou de l’agent et les serveurs MCP externes lancés en ligne de commande gardent leur accès réseau. Voir les [limites du mode](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/providers.md#local-only-mode). Pour ne limiter que les replis, utiliser `CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY=true`.
+- **Configuration des projets.** Si un serveur utilise les canaux définis dans un projet, approuvez ce dossier avec `buddy trust` après vérification, ou placez la configuration dans `~/.codebuddy/`. Pour indiquer le fichier au serveur, utilisez `CODEBUDDY_CHANNEL_CONFIG`. La commande `buddy channels` accepte aussi `--config <chemin>`.
+- **Clés et adresses.** Une clé n’est envoyée qu’à l’adresse pour laquelle elle a été résolue. Avec `--base-url`, `--profile` ou un alias qui ne donne que `base_url`, un serveur local peut recevoir une clé factice si aucune clé ne correspond et qu’un modèle est précisé ; pour un proxy distant, ajouter `--api-key` ou la variable du fournisseur. Sinon la commande s’arrête avec un message. Une clé enregistrée reste liée à l’adresse enregistrée avec elle : si `GROK_BASE_URL` désigne une autre adresse, donner aussi la clé. `--save-settings` enregistre les deux ou aucune ; une clé donnée seule n’est pas enregistrée quand un profil ou l’environnement l’envoie ailleurs qu’à l’adresse enregistrée (ajouter `--base-url`) ; si rien n’est encore enregistré, l’adresse retenue est affichée. Deux services d’une même passerelle (`/equipe-a/v1` et `/equipe-b/v1`) ont chacun leur clé. `buddy onboard` et `buddy provider` suivent la même règle : changer de fournisseur n’emporte plus l’ancienne clé, et une clé encore en clair passe dans le magasin chiffré.
+- **Mode tout en local.** Avec `CODEBUDDY_LOCAL_ONLY=true`, les connexions TCP, UDP et DNS contrôlées par Code Buddy restent sur cette machine, y compris pour le modèle principal, les hooks HTTP et les transports réseau MCP. Les commandes de la personne ou de l’agent et les serveurs MCP externes lancés en ligne de commande gardent leur accès réseau. Voir les [limites du mode](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/providers.md#local-only-mode). Pour ne limiter que les replis, utiliser `CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY=true`.
 - Cowork associe les clés de vision à leur service. Les hooks HTTP refusent les redirections. Les préférences visuelles d’un projet non approuvé ne peuvent plus demander de secret.
 - Ollama, LM Studio et vLLM conservent la fenêtre mesurée au rafraîchissement de la liste. Une nouvelle mesure la remplace. Les capacités annoncées des nouveaux modèles Messages sont prises en compte.
 - `buddy cron`, le serveur et le démon partagent désormais le registre sur la même machine. Le serveur l’actualise à chaque demande cron et le démon à chaque passage. Sur disque local, un verrou SQLite protège chaque échéance et se libère à l’arrêt du processus. Arrêter les anciens démons avant la mise à jour. Une tâche longue laisse le démon détecter les ajouts. Les trois types de tâches partagent le délai de reprise après erreur. Un renommage ou un échec manuel ne réveille pas une échéance manquée. Une lecture impossible bloque l’écriture. Une expression cron invalide reste signalée à la reprise.
-- Cron indique immédiatement un dossier inaccessible et nomme le verrou abîmé à récupérer [hors fonctionnement](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/cron-fiable.md#si-un-verrou-est-abîmé). Une erreur de verrou propre à une tâche laisse passer les autres. Le démon espace les diagnostics et prévient si un ancien démon semble actif. Sous Node 22, le premier chargement du verrou ne laisse plus l’avertissement expérimental de SQLite à l’écran.
+- Cron indique immédiatement un dossier inaccessible et nomme le verrou abîmé à récupérer [hors fonctionnement](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/cron-fiable.md#si-un-verrou-est-abîmé). Une erreur de verrou propre à une tâche laisse passer les autres. Le démon espace les diagnostics et prévient si un ancien démon semble actif. Sous Node 22, le premier chargement du verrou ne laisse plus l’avertissement expérimental de SQLite à l’écran.
 - `buddy cron remove`, `pause` et `resume` signalent une suppression concurrente. Une exécution planifiée réussie compte pour la limite `maxRuns` abaissée pendant son traitement. L’outil `cronjob` de l’agent signale aussi cette suppression. Le résultat d’un nouvel essai est pris en compte même si la tâche est modifiée, suspendue ou reprise pendant son exécution.
 - Une tâche à échéance unique garde son échéance pendant une écriture lente. Une désactivation refusée ne relance ni une tâche en cours ni une ancienne tâche expirée. Les modifications et suppressions de tâches répétées restent acquises après l’arrêt. Une écriture refusée du registre lors d’un ajout ou d’une modification est signalée. L’arrêt empêche le réarmement des minuteurs.
 - Le serveur vérifie le modèle demandé avant toute réponse, y compris en flux. Sur WebSocket, un outil attend le retour au modèle de la connexion.
@@ -21,34 +64,34 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 - En mode local, un audit de dépendances refusé signale le refus. Les installations Lima, les tâches de recherche distantes et l’installation des dépendances des modèles de projet vérifient aussi le mode local au lancement.
 - En mode local, les captures du navigateur intégré, l’installation automatique d’Ollama, les audits de dépendances, les téléchargements de médias et la préparation d’images Lima sont refusés avant le lancement. Le bac SSH accepte uniquement la boucle locale.
 - En mode local, une connexion sans hôte explicite peut joindre la boucle locale IPv6. Pour envoyer une tranche de tampon UDP, attendre l’événement `connect`. Les commandes `buddy login xai` et `buddy install-gui` expliquent le refus avant toute ouverture du navigateur ou installation. Les outils intégrés refusent aussi les transferts Git courants et la publication d’images Docker. Les mises à jour et les demandes OAuth MCP indiquent le refus sans attendre. Browser Use accepte une adresse Ollama locale sans préfixe HTTP.
-- **Accès au serveur.** Quand `CODEBUDDY_OWNER_USER_ID` est défini, l’agent et ses outils sont réservés au propriétaire et aux administrateurs, y compris sur WebSocket. Les autres utilisateurs conservent leurs sessions, mémoires et leçons, ainsi que le compagnon sans les outils ni les données du propriétaire. Enregistrer ou retirer un agent A2A demande `admin`. Modifier un workflow, une session ACP ou le canvas demande `tools:execute`. L’album, l’historique et la page d’état mobiles demandent `chat`. Un jeton sans sujet est refusé.
+- **Accès au serveur.** Quand `CODEBUDDY_OWNER_USER_ID` est défini, l’agent et ses outils sont réservés au propriétaire et aux administrateurs, y compris sur WebSocket. Les autres utilisateurs conservent leurs sessions, mémoires et leçons, ainsi que le compagnon sans les outils ni les données du propriétaire. Enregistrer ou retirer un agent A2A demande `admin`. Modifier un workflow, une session ACP ou le canvas demande `tools:execute`. L’album, l’historique et la page d’état mobiles demandent `chat`. Un jeton JWT doit fournir un sujet non vide dans `sub` ou, à défaut, `userId`.
 - **Sessions partagées.** Une personne autorisée sur une session en lit les échanges, secrets masqués, et peut en faire une copie à elle ; le dossier, les coûts, les résultats d’outils et la liste des invités restent à son propriétaire ; la modifier, y ajouter un message par `/api/sessions` ou la supprimer est réservé à son propriétaire. Une copie n’est plus partagée d’office.
 - **État du serveur à distance.** Un appel de `/api/health` venu d’une autre machine ou d’un proxy reçoit la version, la révision et le dernier modèle servi. Les chemins d’installation, les services et les options actives ne sont montrés qu’à un appel direct depuis la machine.
 - Si le dossier des extensions du profil ne peut pas être créé (disque en lecture seule, chemin occupé par un fichier), Code Buddy l’indique et continue sans les extensions de la place de marché. La session s’arrêtait auparavant.
-- **Accès local sans jeton.** Avec l’authentification, l’album, l’historique et l’état mobiles demandent un jeton même depuis la machine. Sans authentification, une page web d’un autre port local doit être nommée avec son port dans `CORS_ORIGINS`. Ligne de commande, Cowork et extensions d’éditeur : rien à changer. Ne pas placer de tunnel TCP devant un serveur sans authentification ([guide](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/deployment.md)).
+- **Accès local sans jeton.** Avec l’authentification, l’album, l’historique et l’état mobiles demandent un jeton même depuis la machine. Sans authentification, une page web d’un autre port local doit être nommée avec son port dans `CORS_ORIGINS`. Ligne de commande, Cowork et extensions d’éditeur : rien à changer. Ne pas placer de tunnel TCP devant un serveur sans authentification ([guide](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/deployment.md)).
 - **Missions partagées avec la flotte.** `peer.mission-exchange.describe` et `.rank` ne répondent plus rien sans `CODEBUDDY_PEER_EXCHANGE_ALLOW_BIDS=1`, comme `.offer`.
 - **Boutons et commandes Telegram, Discord et Slack** : mêmes règles d’expéditeur que les messages. `/yolo` demande la portée la plus haute.
-- **Node.js 22.23.4 au minimum** (2.2.0 acceptait Node 20). Le démarrage refuse une version plus ancienne.
-- **Profil de travail.** Si vous utilisez `CODEBUDDY_HOME`, relancez `buddy login chatgpt` dans le profil choisi. Les anciennes sessions et les anciens identifiants restent accessibles avec le profil par défaut. Les outils de l’agent refusent les magasins privés du profil (sessions, sessions de pairs, base `codebuddy.db`, clés de flotte, identifiants), sans bloquer les fichiers d’un projet placé dans le profil. [Guide des profils](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/getting-started.md#choose-a-working-profile).
+- **Node.js 22.23.4 au minimum** (2.2.0 acceptait Node 20). Le script de préinstallation vérifie la version complète. Au démarrage, le lanceur refuse les versions majeures antérieures à 22.
+- **Profil de travail.** Si vous utilisez `CODEBUDDY_HOME`, relancez `buddy login chatgpt` dans le profil choisi. Les anciennes sessions et les anciens identifiants restent accessibles avec le profil par défaut. Les outils de l’agent refusent les magasins privés du profil (sessions, sessions de pairs, base `codebuddy.db`, clés de flotte, identifiants), sans bloquer les fichiers d’un projet placé dans le profil. [Guide des profils](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/getting-started.md#choose-a-working-profile).
 - **La configuration d’un dépôt ne s’exécute plus sans accord.** Les hooks, serveurs MCP, règles `permissions.allow`, plugins de confiance et `autonomy.json` d’un projet ne sont chargés que d’un dossier approuvé : question posée une fois en terminal, ou `buddy trust [dossier]` à l’avance. Hors terminal (`-p`, `buddy server`, flotte), ils sont ignorés avec un avertissement ; `CODEBUDDY_TRUST_PROJECT=true` les active pour un processus, par exemple en CI. `permissions.deny` s’applique toujours.
-- **Un dépôt qui suit un fichier d’identifiants** (dans l’index ou HEAD) ferme le shell, Git et les lanceurs de build et de test ; les opérations natives de fichiers restent disponibles ([périmètre](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/securite/secret-suivi-2-3-1.md)).
-- **Serveur** : `buddy server` et `buddy daemon` écoutent `127.0.0.1` par défaut ; `--no-auth` refuse une autre adresse (`CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` pour forcer) et refuse les requêtes d’une page web étrangère.
-- **Groupes Telegram, Discord et Slack** : seul un expéditeur appairé ou présent dans `allowedUsers` atteint l’agent.
+- **Un dépôt qui suit un fichier d’identifiants** (dans l’index ou HEAD) ferme le shell, Git et les lanceurs de build et de test ; les opérations natives de fichiers restent disponibles ([périmètre](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/securite/secret-suivi-2-3-1.md)).
+- **Serveur** : `buddy server` et `buddy daemon start` écoutent `127.0.0.1` par défaut ; `buddy server --no-auth` refuse une autre adresse (`CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` pour forcer) et refuse les requêtes d’une page web étrangère.
+- **Groupes Telegram, Discord et Slack** : avec l’appairage par défaut ou une liste de personnes autorisées, seul un expéditeur appairé ou présent dans `allowedUsers` atteint l’agent.
 - **Télémétrie désactivée par défaut** (`/telemetry on` pour l’activer, `DO_NOT_TRACK=1` la coupe toujours).
 - `--api-key` et `--base-url` ne modifient plus la configuration enregistrée ; ajouter `--save-settings` pour les garder.
-- `@browserbasehq/stagehand` et `pptxgenjs` deviennent des dépendances facultatives : les installer à part pour l’automatisation de navigateur Stagehand ou l’export PowerPoint.
-- Sans `better-sqlite3`, le repli SQL ne traite que des `SELECT` simples (pas d’agrégats ni de jointures).
+- `@browserbasehq/stagehand`, `pptxgenjs` et `node-llama-cpp` sont facultatifs : les installer à part pour l’automatisation de navigateur Stagehand, l’export PowerPoint ou les modèles GGUF locaux, respectivement.
+- L’agent SQL a besoin de `better-sqlite3` pour ouvrir un fichier SQLite. Pour les données importées ou en mémoire, il essaie ensuite `sql.js`. Sans ces deux moteurs, il ne traite que des `SELECT` simples.
 
 ### Nouveautés
 
-- `buddy provider use` choisit un [modèle local installé](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/providers.md#choosing-a-local-model). Un nom explicite reste enregistré avec un avertissement si nécessaire.
-- `buddy models list` et `roles` affichent le choix du démarrage et sa [provenance](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/catalogue-modeles.md#lecture-du-choix-actif).
-- Chaque fournisseur garde son adresse et son modèle. Le rôle rapide suit le [fournisseur actif](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/catalogue-modeles.md#lecture-du-choix-actif).
+- Pour un serveur local accessible, `buddy provider use` peut recommander un [modèle installé](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/providers.md#choosing-a-local-model). Un nom explicite reste enregistré avec un avertissement si nécessaire.
+- `buddy models list` et `roles` affichent le choix du démarrage et sa [provenance](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/catalogue-modeles.md#lecture-du-choix-actif).
+- Chaque fournisseur garde son adresse et son modèle. Le rôle rapide suit le [fournisseur actif](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/catalogue-modeles.md#lecture-du-choix-actif).
 - Le catalogue est en anglais par défaut. `CODEBUDDY_LOCALE=fr` active le français.
 - `buddy doctor --fix` conserve la liste personnelle de modèles et le fournisseur enregistré. Pour passer à Ollama, utiliser `buddy provider use ollama`.
 - Dans un projet approuvé qui fixe déjà un modèle pour le même fournisseur, `buddy provider use` et `buddy provider model` mettent aussi à jour `.codebuddy/settings.json`. Le modèle fixé pour un autre fournisseur est conservé.
-- Un modèle que vous nommez est toujours accepté, avec un avertissement si son nom est d’une autre famille ou inconnu : `-m`, `/model`, `/new`, `/switch`, menu, `buddy provider model`, `buddy provider use -m`. Un modèle sorti après cette version fonctionne sans fichier à modifier, aussi avec un abonnement ChatGPT ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/catalogue-modeles.md#lecture-du-choix-actif)).
-- Un serveur donné par `--base-url` que Code Buddy ne connaît pas garde le modèle choisi avec `/model`, d’une session à l’autre, sans toucher à celui d’un autre fournisseur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/catalogue-modeles.md#lecture-du-choix-actif)).
+- Vous pouvez saisir un nom de modèle absent du catalogue, avec un avertissement si son nom est d’une autre famille ou inconnu : `-m`, `/model`, `/new`, `/switch`, menu, `buddy provider model`, `buddy provider use -m`. Le fournisseur doit reconnaître le modèle et votre compte doit y avoir accès, y compris avec un abonnement ChatGPT ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/catalogue-modeles.md#lecture-du-choix-actif)).
+- Un serveur donné par `--base-url` que Code Buddy ne connaît pas garde le modèle choisi avec `/model`, d’une session à l’autre, sans toucher à celui d’un autre fournisseur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/catalogue-modeles.md#lecture-du-choix-actif)).
 - Après le choix d’un fournisseur sans adresse (`claude-cli`, `agy-cli`), `buddy --setup` le garde si l’adresse reste vide. Entrée garde aussi le modèle déjà choisi à la même adresse.
 - Le suivi des coûts compte les envois au fournisseur de secours.
 - Si l’entrée se ferme, `buddy --setup` échoue sans enregistrer.
@@ -63,11 +106,12 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 
 ### Corrections notables
 
+- Sous Windows, l’analyse des commandes PowerShell limite la recherche de modules à ceux de PowerShell. Le parcours des autres modules installés pouvait dépasser le délai de quatre secondes et déclencher une demande d’accord.
 - Sous Windows, les fichiers protégés du projet et les fichiers d’identifiants le restent quand on les désigne par leur nom abrégé. Un dossier temporaire ou de travail désigné ainsi reste accessible.
-- Sur une machine Windows chargée, le contrôle Git qui précède chaque commande dispose de 20 secondes au lieu de 5.
+- Pour vérifier les fichiers d’identifiants suivis, chaque appel d’inventaire Git dispose de 20 secondes au lieu de 5, y compris sous Windows.
 - Le bac à sable Docker surveille les créations tardives et réessaie les retraits en cas de panne passagère. À la fermeture, il limite le temps consacré à chaque appel pour pouvoir traiter les autres conteneurs. Il signale les retraits abandonnés et conserve le résultat de la commande.
 
-- Dossier de session : une session ouverte sur un projet reste dans ce projet pour tous les outils, même quand l’application a été lancée ailleurs ou dans un dossier parent (`--add-dir` pour en ouvrir un autre). Après `cd`, les outils suivent le dossier courant. Dans une telle session, l’agent ne gère plus les tâches planifiées, communes à toute la machine : utiliser `buddy cron` dans un terminal. Il en va de même après un `cd` approuvé vers un autre projet, jusqu’au retour.
+- Dossier de session : les outils qui utilisent le dossier de session prennent pour base le projet ouvert, même quand l’application a été lancée ailleurs ou dans un dossier parent (`--add-dir` pour en ouvrir un autre). Après `cd`, les outils suivent le dossier courant. Dans une telle session, l’agent ne gère plus les tâches planifiées, communes à toute la machine : utiliser `buddy cron` dans un terminal. Il en va de même après un `cd` approuvé vers un autre projet, jusqu’au retour.
 - `understand_video` décide une seule fois si sa source est un fichier, une adresse ou une vidéo YouTube. Un fichier local dont le chemin ressemble à un lien reste local, aussi avec `visual` et `cloud`. Les liens collés depuis un texte Markdown sont reconnus. La source d’un fichier est rendue en chemin absolu. Les liens symboliques et les chemins protégés suivent la règle des autres outils de lecture.
 - `computer_control` applique partout la règle de lecture de `view_file` aux documents qu’il ouvre, y compris pour les modifier, macros comprises. « Enregistrer sous » accepte un modèle en lecture seule.
 - Contrôle qualité : quand aucun fichier n’a changé, la réponse de l’agent n’est plus remplacée par celle d’une relance. Seules comptent les modifications réussies depuis la dernière demande.
@@ -75,8 +119,8 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 - Garde de boucle : relancer la même commande après une modification réussie ne compte plus comme une répétition. La limite reste la même sans modification, et une même erreur qui revient malgré les modifications donne un avertissement, puis arrête le tour. Les heures et les durées affichées ne comptent pas comme une différence.
 - Shell : la garde des fichiers d’identifiants juge un nom relatif dans le dossier de la session, et non dans celui où l’application a été lancée.
 - Une lecture simple (`cat`, `head`, `tail`, `wc`) d’un fichier que `view_file` montre déjà n’est plus refusée à cause d’un mot dans son nom, comme `config/production.json`.
-- `--base-url` vers un serveur local ou du réseau privé suffit avec `-m`, sans clé.
-- Clés et adresses : une clé ne part qu’à l’adresse de son propre service, pour toutes les fonctions annexes (texte, image, vidéo, serveur, A2A, JSON-RPC, LSP). Une adresse réglée sans sa clé est refusée avec un message qui nomme la variable. **À vérifier** : `CODEBUDDY_VIDEO_ANALYSIS_API_KEY` demande maintenant `CODEBUDDY_VIDEO_ANALYSIS_BASE_URL`.
+- Pour une adresse locale ou privée reconnue, `--base-url` avec `-m` permet de démarrer sans clé réelle si le serveur le permet. Le mode tout en local exclut les autres machines du réseau privé.
+- Clés et adresses : une clé ne part qu’à l’adresse de son propre service, pour toutes les fonctions annexes (texte, image, vidéo, serveur, A2A, JSON-RPC, LSP). Une adresse distante qui exige une clé et pour laquelle aucune clé ne correspond est refusée avec un message qui nomme la variable. **À vérifier** : `CODEBUDDY_VIDEO_ANALYSIS_API_KEY` demande maintenant `CODEBUDDY_VIDEO_ANALYSIS_BASE_URL`.
 - `CODEBUDDY_LOCAL_ONLY` : seul cet ordinateur est accepté. Un Ollama distant, un nom `.local` ou une adresse du réseau privé est refusé, aussi pour le repli entre fournisseurs.
 - **À vérifier** : `buddy server` répond avec le modèle enregistré pour son fournisseur, comme la ligne de commande. Avec une clé cloud, il prenait toujours le modèle par défaut. La variable du fournisseur (`OPENAI_MODEL`…) passe avant.
 - Un modèle enregistré par `buddy --setup` avec l’adresse d’un serveur n’est plus envoyé à un autre fournisseur. Changer de fournisseur ou d’adresse garde le modèle du précédent.
@@ -87,11 +131,11 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 - `buddy doctor --fix` ne remplace plus une adresse enregistrée par `buddy --setup` ou `--save-settings`, et `buddy doctor` signale une clé enregistrée pour une autre adresse.
 - `GROK_MODEL` ne remplace plus le modèle d’un autre fournisseur ni celui choisi avec `-m` ou `/model` dans les fonctions annexes et le serveur ; un avertissement dit quelle variable utiliser. **À vérifier** : `buddy server` avec Ollama lit `OLLAMA_MODEL`.
 - Plusieurs sessions dans un même processus (serveur, tâches planifiées, agents secondaires) gardent chacune leur fournisseur et leur modèle.
-- Les fonctions annexes suivent le modèle, l’adresse et la clé de la session, pris ensemble : sous-agents, `/think` et `reason`, `/agents`, `/swarm`, `/team`, réparation automatique, `/parallel research`, scripts, OCR par un modèle, analyse vidéo, agent du serveur MCP, tâches planifiées. Avec Ollama, ChatGPT ou un autre fournisseur, elles demandaient un modèle Grok ou refusaient sans `GROK_API_KEY`. Une vraie absence de fournisseur donne un message qui dit quoi régler, jamais un autre fournisseur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/fournisseur-auxiliaire.md)).
-- Le modèle par défaut d’un fournisseur se règle à un seul endroit (`~/.codebuddy/models/provider-models.json`) pour la CLI, le démarrage guidé, la flotte et le serveur. Les défauts livrés restent les mêmes, sauf le démarrage guidé de Gemini : `gemini-2.5-flash`, car `gemini-2.0-flash` est arrêté par Google. Sans choix de votre part, Ollama et LM Studio utilisent un modèle réellement installé.
-- Nouveaux modèles : `/model` et Cowork proposent la liste réelle du fournisseur en cours, lue à l’ouverture du menu, et un modèle sorti après cette version fonctionne avec le contexte, la sortie, la vision, les outils et le prix annoncés par son fournisseur ou par le catalogue public models.dev. Rien ne change le modèle choisi. Un prix inconnu s’affiche « unknown » au lieu de 3 $ / 15 $. Un seul fichier permet de tout régler, et `buddy models show` donne la provenance de chaque valeur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/catalogue-modeles.md)).
+- Les fonctions annexes suivent le modèle, l’adresse et la clé de la session, pris ensemble : sous-agents, `/think` et `reason`, `/agents`, `/swarm`, `/team`, réparation automatique, `/parallel research`, scripts, OCR par un modèle, analyse vidéo, agent du serveur MCP, tâches planifiées. Avec Ollama, ChatGPT ou un autre fournisseur, elles demandaient un modèle Grok ou refusaient sans `GROK_API_KEY`. Une vraie absence de fournisseur donne un message qui dit quoi régler, jamais un autre fournisseur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/fournisseur-auxiliaire.md)).
+- Le modèle par défaut d’un fournisseur se règle à un seul endroit (`~/.codebuddy/models/provider-models.json`) pour la CLI, le démarrage guidé, la flotte et le serveur. Les défauts livrés restent les mêmes, sauf le démarrage guidé de Gemini : `gemini-2.5-flash`, car `gemini-2.0-flash` est arrêté par Google. Quand leur liste de modèles est accessible, Code Buddy peut recommander un modèle installé pour Ollama ou LM Studio.
+- Nouveaux modèles : `/model` et Cowork proposent la liste réelle du fournisseur en cours, lue à l’ouverture du menu, et peuvent utiliser les limites, capacités et prix connus des nouveaux modèles. Les données disponibles dépendent du fournisseur et du catalogue public models.dev. Un prix inconnu s’affiche « unknown » au lieu de 3 $ / 15 $. Un seul fichier permet de tout régler, et `buddy models show` donne la provenance de chaque valeur ([règle](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/catalogue-modeles.md)).
 - Cowork : les listes et les défauts viennent des mêmes données que la CLI, et le menu de l’en-tête ne propose que les modèles du fournisseur de la session.
-- Une clé ou une connexion trouvée sur la machine ne sert plus qu’avec son propre service. Avec `--base-url`, `git commit-and-push`, `/grill`, `buddy try`, `models refresh`, les commandes sans session (`goal`, `loop`, `dev`, `research`, `flow`, `papers`, `acp`…), ou un alias ou un profil qui nomme une autre adresse, donner la clé avec `-k` ; sinon la commande s’arrête sans rien envoyer. **Changement pour `--profile` et `baseURL` dans `config.toml`** : la clé de `GROK_API_KEY` ou la clé enregistrée n’accompagne plus l’adresse d’un autre service. Un profil peut écrire `provider` à côté de `baseURL` pour utiliser la clé de ce fournisseur ; la clé d’environnement du service qui a cette adresse est reconnue seule, et un serveur local ou privé n’en demande pas. Une clé enregistrée garde l’adresse pour laquelle elle a été enregistrée, même après `--save-settings`, `buddy onboard`, `buddy --setup`, `buddy doctor --fix`, `buddy provider use` ou `GROK_BASE_URL`. **À faire si une version plus ancienne a enregistré votre clé** : quand rien ne dit à quel service elle est, elle n’est plus envoyée et un message demande de la saisir une fois de plus. Un profil peut aussi nommer une connexion par abonnement (`chatgpt`, `xai`) ou un fournisseur dont la clé est enregistrée. `/grill`, `buddy grill` et `--list-models` suivent maintenant `--profile`, et les commandes sans session suivent aussi `--base-url`, `-k`, les alias et `config.toml` au lieu de les ignorer.
+- Une clé ou une connexion trouvée sur la machine ne sert plus qu’avec son propre service. Avec `--base-url`, `git commit-and-push`, `/grill`, `buddy try`, `models refresh`, les commandes sans session (`goal`, `loop`, `dev`, `research`, `flow`, `papers`, `acp`…), ou un alias ou un profil qui nomme une autre adresse, donner la clé avec `-k` si le service distant en exige une et qu’aucune clé ne correspond. **Changement pour `--profile` et `baseURL` dans `config.toml`** : la clé de `GROK_API_KEY` ou la clé enregistrée n’accompagne plus l’adresse d’un autre service. Un profil peut écrire `provider` à côté de `baseURL` pour utiliser la clé de ce fournisseur ; la clé d’environnement du service qui a cette adresse est reconnue seule, et un serveur local ou privé n’en demande pas. Une clé enregistrée garde l’adresse pour laquelle elle a été enregistrée, même après `--save-settings`, `buddy onboard`, `buddy --setup`, `buddy doctor --fix`, `buddy provider use` ou `GROK_BASE_URL`. **À faire si une version plus ancienne a enregistré votre clé** : quand rien ne dit à quel service elle est, elle n’est plus envoyée et un message demande de la saisir une fois de plus. Un profil peut aussi nommer une connexion par abonnement (`chatgpt`, `xai`) ou un fournisseur dont la clé est enregistrée. `/grill`, `buddy grill` et `--list-models` suivent maintenant `--profile`, et les commandes sans session suivent aussi `--base-url`, `-k`, les alias et `config.toml` au lieu de les ignorer.
 - `buddy provider use claude-cli` et `agy-cli` ne s’arrêtent plus sur une erreur, et la session suivante les utilise quand aucun autre fournisseur n’est trouvé.
 - **Dossier de projet non approuvé** : son `.env` et les réglages de son `.codebuddy/` ne sont plus appliqués, sauf l’affichage (`theme`, `[ui]`). Une ligne par fichier le dit. Un dossier approuvé garde son comportement. Un modèle choisi avec `buddy provider model` ou `/new <modèle>` dans un dossier non approuvé est enregistré dans vos réglages personnels.
 - Un modèle Ollama avec étiquette (`deepseek-r1:8b`, `mistral:7b`) reste sur Ollama, même si un fournisseur distant porte le même nom de famille.
@@ -102,19 +146,19 @@ Première version publiée depuis 2.2.0 (17/09/2026). Les numéros 2.3.0 et 2.4.
 - Un fichier de réglages ou d’identifiants abîmé est conservé dans une copie `.corrupt.<date>` avant d’être remplacé ; un journal n’est plus remplacé par une copie plus courte.
 - Modèles : le fournisseur enregistré passe avant la famille que le nom évoque. `qwen3:8b` ou `llama3.3:70b` restent sur LM Studio, vLLM, Lemonade, OpenRouter ou Ollama Cloud quand ils sont enregistrés, et `org/modele` n’est plus pris pour un modèle Ollama.
 - Telegram, Discord et Slack : après un redémarrage, le message de groupe d’une personne déjà appairée n’est plus ignoré.
-- Sessions : plus de messages perdus entre deux écritures simultanées ; un message ajouté depuis un autre appareil reste quand la conversation est enregistrée ; une session occupée par un autre processus est attendue quelques secondes. Base SQLite : une migration interrompue est annulée, et une base restée bloquée est réparée.
+- Sessions : les écritures simultanées sur disque local sont coordonnées par un verrou. L’enregistrement tient compte des messages ajoutés entre-temps. Si un autre processus occupe la session, l’attente est limitée à trois secondes. Ne partagez pas un profil actif entre machines. Base SQLite : une migration interrompue est annulée, et une base restée bloquée est réparée.
 - Délégations isolées dans le CLI. En cas d’échec, le résultat affiche la cause et le chemin du worktree conservé. Après Échap, Ctrl+C ou SIGINT, le terminal indique où retrouver les modifications de l’enfant. Les requêtes des enfants sont comptées dans le coût de la session.
 - Édition de fichiers : `str_replace` et `multi_edit` refusent un texte présent plusieurs fois au lieu de modifier la première occurrence ; les fins de ligne et l’indentation sont conservées.
 - `buddy -p -m <modèle>` pose bien le modèle demandé ; `buddy -p` sort en code 1 quand le garde-boucle arrête le tour.
 - Cache de prompt : le préfixe envoyé reste stable d’un tour à l’autre (89,5 % des jetons d’entrée lus en cache sur la mesure de 2.3.0).
 - Claude 5.5 : modèle par défaut `claude-sonnet-5-5`, paramètres refusés par ces modèles retirés.
-- Modèles OpenAI (famille GPT-6) : défauts remplacés par `gpt-6.1-terra` (défaut), `gpt-6-luna` (rapide), `gpt-6.2-sol` (raisonnement et architecte) et `openai/gpt-6.1-terra` (onboarding OpenRouter) ; tarifs officiels vérifiés ajoutés dans `src/config/data/model-prices.json` ; `acceptsTemperature: false` et vision déclarés pour GPT-5/GPT-6 ; paramètres API adaptés dans `OpenAIProvider` et routage vers `/v1/responses` pour les appels avec outils de `gpt-5.6`/`gpt-6+` sur l’API officielle OpenAI.
+- Modèles OpenAI (famille GPT-6) : défauts remplacés par `gpt-6.1-terra` (défaut), `gpt-6-luna` (rapide), `gpt-6.2-sol` (raisonnement et architecte) et `openai/gpt-6.1-terra` (onboarding OpenRouter) ; tarifs de référence ajoutés dans `src/config/data/model-prices.json` ; `acceptsTemperature: false` et vision déclarés pour GPT-5/GPT-6 ; paramètres API adaptés dans `OpenAIProvider` et routage vers `/v1/responses` pour les appels avec outils de `gpt-5.6`/`gpt-6+` sur l’API officielle OpenAI.
 - Sur Ollama, une commande ponctuelle (`buddy dev explain`, `research`, `flow`) avec `CODEBUDDY_PROVIDER=ollama` utilise le modèle enregistré par l’accueil au lieu du modèle par défaut du catalogue ; `buddy dev explain` sort en code 1 quand le tour échoue.
 - `buddy server` avertit au démarrage quand le modèle Ollama retenu n’est pas installé, et ne démarre le pont canal→A2A que si un canal est connecté.
 - Aperçu de confirmation d’une commande shell : plus de « No changes detected. » ; en-têtes de diff sans double barre pour un chemin absolu.
 - Matrix : le bot ignore l’historique des salons qu’il rejoint, puis reçoit les nouveaux messages même s’ils viennent d’autres serveurs. Un filtre propre à chaque client évite les rejeux dus au cache de Synapse au démarrage et à la reconnexion après une erreur de synchronisation.
-- Paquet npm : plus de tests compilés dans `dist/`. Attestation renforcée de la candidate installable (C001) : `codebuddy-runtime.json` atteste désormais l’empreinte SHA-256 des binaires CLI (`distribution.bins`), `check:package` contrôle la provenance du manifeste et des binaires (`--strict-provenance` dans `prepack`), `buddy runtime status [--json] [--expected-version …] [--expected-revision …] [--check]` affiche l’identité et les écarts entre paquet, manifeste, code exécuté et guide d’installation, `npm run verify:candidate` (`scripts/verify-candidate-package.mjs`) vérifie le tarball, l’installation isolée et une fixture de manifeste divergent, et `.github/workflows/release.yml` empaquette et vérifie le tarball avant publication avec `--provenance` et empreinte `.tgz.sha256`. `Dockerfile` aligné sur `2.4.0`.
-- Gros projets : une demande de code échouait dès que le projet dépassait 20 000 entrées (« project scan limit exceeded »), y compris avec un simple `.venv/` ignoré par Git. Dans un dépôt Git, la protection des données utilisateur s’appuie maintenant sur `git ls-files` et n’examine plus ce que Git ignore, sauf les fichiers de données ignorés, qui restent protégés. Les dossiers de dépendances et de construction (`.venv`, `venv`, `target`, `__pycache__`, `.next`, `.tox`…) ne sont jamais parcourus. La limite passe à 100 000 entrées (`src/config/data/user-data-scope.json`), `CODEBUDDY_USER_DATA_SCAN_LIMIT` la règle, et le refus la nomme.
+- Paquet npm : plus de tests compilés dans `dist/`. Attestation renforcée de la candidate installable : `codebuddy-runtime.json` atteste désormais l’empreinte SHA-256 des binaires CLI (`distribution.bins`), `check:package` contrôle la provenance du manifeste et des binaires (`--strict-provenance` dans `prepack`), `buddy runtime status [--json] [--expected-version …] [--expected-revision …] [--check]` affiche l’identité et les écarts entre paquet, manifeste, code exécuté et guide d’installation, `npm run verify:candidate` (`scripts/verify-candidate-package.mjs`) vérifie le tarball, l’installation isolée et une fixture de manifeste divergent, et `.github/workflows/release.yml` empaquette et vérifie le tarball avant publication avec `--provenance` et empreinte `.tgz.sha256`. `Dockerfile` aligné sur `2.4.0`.
+- Gros projets : une demande de code échouait dès que le projet dépassait 20 000 entrées (« project scan limit exceeded »), y compris avec un simple `.venv/` ignoré par Git. La protection des données utilisateur s’appuie sur `git ls-files` quand cet inventaire est disponible. Elle conserve les fichiers de données ignorés et revient au parcours du dossier si Git ne peut pas dresser la liste. Les dossiers de dépendances et de construction (`.venv`, `venv`, `target`, `__pycache__`, `.next`, `.tox`…) sont exclus du recensement. La limite passe à 100 000 entrées (`src/config/data/user-data-scope.json`), `CODEBUDDY_USER_DATA_SCAN_LIMIT` la règle, et le refus la nomme.
 - `buddy install-gui` n’annonce plus une interface qu’il n’a pas installée. Depuis le paquet npm (sans `cowork/`), il s’arrête tout de suite en code de sortie 1 et explique que Cowork s’installe depuis les sources ou une AppImage. Depuis les sources, un échec d’electron-rebuild, un exécutable Electron absent ou une construction ratée arrêtent aussi la commande, sans la ligne « installed successfully ». Il n’installe plus Electron à la racine du paquet et construit Cowork par `npm run build:vite`.
 - Dialogue de confirmation d’une modification : l’aperçu dit « Proposed change to … » tant que rien n’est écrit, et non plus « Updated … », qui faisait croire à une écriture déjà faite, même après un refus. « Updated » reste le résultat après l’écriture (`str_replace_editor`, remplacement de lignes, insertion, `multi_edit`).
 - Restauration de checkpoints (`/restore`, `/undo`, `/redo`) : lorsqu’un fichier modifié par l’agent a ensuite été retouché par un tiers (contenu ou permissions POSIX), la restauration préserve ses octets et son mode au lieu de les écraser (y compris après un appel d’outil en échec, un auto-checkpoint ou la restauration du point de sécurité), crée un point de sécurité préalable conservé lors des checkpoints suivants et affiche son identifiant ainsi que la liste des fichiers en conflit.
@@ -129,7 +173,7 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 
 ### Corrections et changements de compatibilité
 
-- L’outil `git` vérifie séparément l’auteur et le committer selon les priorités de Git, y compris les clés `author.*`, `committer.*` et les réglages `GIT_CONFIG_*` de l’opérateur. Seules les valeurs effectives comptent. Les inclusions actives, le dépôt et le worktree peuvent faire refuser une identité, sans jamais la fournir. Le refus indique comment retrouver et corriger le réglage, sans en citer la valeur. Voir [l’identité Git native](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/security.md#native-git-identity).
+- L’outil `git` vérifie séparément l’auteur et le committer selon les priorités de Git, y compris les clés `author.*`, `committer.*` et les réglages `GIT_CONFIG_*` de l’opérateur. Seules les valeurs effectives comptent. Les inclusions actives, le dépôt et le worktree peuvent faire refuser une identité, sans jamais la fournir. Le refus indique comment retrouver et corriger le réglage, sans en citer la valeur. Voir [l’identité Git native](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/security.md#native-git-identity).
 - Ce contrôle précède l’indexation par `autoCommit`, le commit, la création d’une remise et tout `pull` susceptible de créer une fusion. Il s’applique aussi aux avances rapides, car la décision précède le téléchargement. Un `cherry-pick` avec commit conserve l’auteur et vérifie uniquement le committer.
 - Le recensement des données utilise de nouveau les configurations Git système et globale, notamment `safe.directory` et `core.longpaths`. Il ignore `core.worktree` et `core.excludesFile`, y compris dans le dépôt, ainsi que le fichier d’exclusions par défaut de Git (XDG). Les fichiers exclus uniquement à ces endroits comptent dans la limite de parcours. Les règles `.gitignore` restent actives et les données des dépôts imbriqués dans un dossier ignoré restent protégées.
 - Le recensement et l’outil `git` résolvent les chemins de `GIT_CEILING_DIRECTORIES` avant la recherche du dépôt, y compris les noms courts de Windows. Le recensement écarte les autres variables `GIT_*` héritées. Sous Windows, le filtre ignore la casse.
@@ -142,7 +186,7 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - **Changement de compatibilité** pour `buddy autonomous-code`. Le crochet `AfterRunComplete` se lance dans le dépôt du contrat uniquement si cet appel a appliqué des éditions autorisées avec `--apply-edits`, sans échec ni retour arrière. Les autres commandes ne changent pas.
 - `buddy autonomous-code --resume` garde les contrôles, l’approbation exigée et les budgets du travail enregistré. Avant, il les perdait et pouvait annoncer « prêt » alors que des modifications attendaient. Un préréglage nommé à la reprise ne relève plus ces budgets : seules les options explicites les changent.
 - `buddy autonomous-code` ne remise plus les modifications d’un travail interrompu sur Code Buddy lui-même quand vous le reprenez. Sans `--apply-edits`, il ne change plus de branche. Une branche `tmp-self-improve-*` existante n’est jamais remplacée.
-- `npm run validate` construit d’abord le produit, vérifie qu’il vient du commit courant, puis essaie la première heure d’utilisation sur ce produit. Lancé seul, l’essai utilise encore les sources.
+- Après le lint, la vérification des types et le contrôle du verrou npm, `npm run validate` construit le produit. Il vérifie que le produit vient du commit courant avant de le confier aux essais de première utilisation. Si cette vérification échoue, la validation échoue même si les étapes suivantes se poursuivent. Lancé seul, l’essai utilise encore les sources.
 - Si Cowork reste ouvert après son nettoyage, il se ferme seul au bout de 5 secondes et écrit la raison dans son journal. Aucun programme extérieur ne l’arrête : si l’application ne répond plus du tout, il faut la forcer à quitter. La construction pour Mac exige maintenant l’icône de barre des menus dans ses deux tailles.
 - **Changement de compatibilité** pour les hooks de commande. Code Buddy n’insère plus aucune valeur dans une commande : un modèle avec `${file}`, `{file}`, `{files}`, `{command}`, `{{file}}`… est refusé avant le lancement, même sans valeur pour cet événement. Lisez la valeur dans un script, par exemple `node .codebuddy/hooks/lint.cjs` avec `JSON.parse(process.env.HOOK_INPUT).file`. Sous Windows, une commande de hook qui contient `%` ou `!` est refusée, quel que soit le texte : `cmd.exe` pouvait y mettre une valeur. Exemple complet dans `docs/hooks.md`.
 - **Changement de compatibilité** pour les hooks intégrés `lint-on-edit`, `format-on-edit` et `test-on-edit`. Ils lancent ESLint, Prettier ou Jest du projet sans shell ni npm, et refusent un fichier hors du projet. `test-on-edit` ne passe plus par `npm test`.
@@ -155,24 +199,23 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - **Changement de compatibilité** pour `lint_project`, `format_project`, `test_runner` et `build_project`. Ils suivent les mêmes règles que `/lint` : ESLint et Prettier doivent être installés dans le projet ou son dépôt, sans lien vers l’extérieur, `npm` ne vient pas du projet, et les outils reçoivent l’environnement filtré, sans clés ni jetons. Un script de construction ou d’essai qui lit une clé dans l’environnement ne la reçoit donc plus. Quand l’outil ne démarre pas, l’erreur dit pourquoi.
 - Les outils du projet ne reçoivent plus les variables `GIT_*` et `NPM_CONFIG_*` de votre terminal (sous Windows, quelle que soit la casse du nom) : placez ces réglages dans `.npmrc` ou dans la configuration de Git. Le contrôle des fichiers d’identifiants suivis ne lance plus un `git` du projet placé dans `PATH`.
 - Le script de suggestion de fichiers reçoit votre recherche comme dernier argument, sans qu’un shell la lise. Une recherche comme `--aide` peut donc être une option pour ce script. La commande vient de vos réglages : elle garde tout l’environnement et n’est pas limitée au projet. Sous Windows, elle doit lancer un `.exe`, par exemple `node script.cjs` ; un `.cmd` ou un `.bat` ne se lance plus. Comme pour `cmd.exe`, seul le guillemet double y garde les espaces ; une apostrophe dans un chemin est une lettre.
-- Dans un grand projet, le démarrage n’attend plus la lecture de tous les fichiers : Code Buddy déduit le style du code de 200 fichiers répartis dans le projet.
+- Dans un grand projet, le démarrage n’attend plus la lecture de tous les fichiers : Code Buddy déduit le style du code d’un échantillon de 200 fichiers au maximum répartis dans le projet.
 - `git branch --show-current` ne demande plus d’accord : cette commande affiche seulement le nom de la branche.
 - Quand une commande demande votre accord, la question dit maintenant, avant votre réponse, si elle nomme un secret ou si l’analyse PowerShell a dépassé 4 secondes. Les décisions et le délai ne changent pas.
-- **Windows, analyse des commandes PowerShell** : elle ne parcourt plus tous les modules installés sur la machine. Avec beaucoup de modules, elle dépassait son délai de 4 secondes et la commande demandait un accord.
 - `buddy spec next --story <id>` reprend une story déjà en cours quand vous la nommez. La commande conseillée est complète : une vérification par `--verify`, avec ses guillemets et vos autres options. Au terminal, l’accord demandé avant de modifier le dossier courant s’affiche ; la commande se terminait sans rien dire.
-- Quitter Cowork ne perd plus un message de la conversation partagée quand la voix ou Telegram écrit au même moment. Le message en attente est gardé sur le disque dès le début de la fermeture et ajouté une seule fois au lancement suivant. Si la fermeture dure, une notification le dit.
+- À la fermeture de Cowork, les messages en attente de la conversation partagée avec la voix et Telegram sont copiés sur disque pour être repris sans doublon à la prochaine ouverture. Si la copie échoue, Cowork attend jusqu’à 35 secondes que le journal enregistre ces messages. Une notification signale une fermeture prolongée.
 - Les bacs Linux démarrent en présence d’un lien vers un secret absent, d’un lien vers un dossier ou de `/var/run/user`. Les identifiants d’un dossier `.aws`, `.ssh`, `.kube` ou `.gnupg` du projet sont masqués à toute profondeur.
 - Un refus de l’opérateur reste valable quand les options sont regroupées, déplacées ou abrégées et quand un chemin est écrit autrement. Un changement de dossier dont la destination n’est pas écrite demande un accord.
 - Le cache des symboles masque les chaînes associées aux noms sensibles simples ou composés, y compris dans les signatures et les types en union. Les nombres, les booléens et les types de retour publics restent lisibles.
 - Sous Windows, un démarrage tardif ne lance plus de commande après expiration du délai. En cas de dépassement du tampon, la commande rend les sorties déjà reçues et signale `ENOBUFS`. Un dossier absent ne désactive plus le superviseur et un hook qui quitte avec succès peut ignorer son entrée.
 - La recherche Windows distingue une exclusion de dossier pointé ou imbriqué suivie d’un motif générique d’une inclusion contenant une virgule littérale.
-- Sous Windows, les commandes restent disponibles si le superviseur ne peut pas démarrer. Code Buddy signale le repli une fois par processus et utilise `taskkill /T` pour arrêter les descendants encore rattachés au parent. Une commande lancée ne repart pas.
+- Sous Windows, les commandes restent disponibles si le superviseur ne peut pas démarrer. Code Buddy signale le repli une fois par processus et tente d’utiliser `taskkill /T` pour arrêter les descendants encore rattachés au parent. Une commande lancée ne repart pas.
 - Les annulations des fournisseurs CLI conservent leur cause et attendent la fin du processus dans une limite de temps. La narration attend également l’arrêt après expiration du délai.
 - Le cache des symboles filtre les valeurs privées dans toute la structure. Une fin de bloc isolée après un bloc fermé laisse les lignes publiques visibles. Un début sans fin protège la suite du fichier, même en commentaire.
 - La recherche vérifie les fichiers UTF‑8 et UTF‑16 avec marque d’encodage et reconnaît les listes de dossiers Windows. Les diagnostics d’édition ignorent les lignes blanches et l’indentation pour calculer la ressemblance. Les noms de scripts comme `next-auth:check` restent visibles.
 - Le journal d’apprentissage et les exports filtrent les valeurs privées avant la mise en texte et la coupe, y compris les noms de champs, le JSON imbriqué, les tampons et les blocs de clé incomplets. Le texte public voisin reste lisible.
 - Le contrôle et l’extraction TAR utilisent le même exécutable système et le même contenu. Une modification de l’archive ou un inventaire ambigu interrompt l’opération.
-- Les commandes à durée limitée partagent la procédure d’arrêt. Sous Windows, un Job Object suit les descendants après la fin du parent et distingue un délai d’une sortie 1. Le premier lancement tente d’utiliser le compilateur local du .NET Framework.
+- Les commandes à durée limitée partagent la procédure d’arrêt. Sous Windows, quand la supervision est disponible, un Job Object suit les descendants après la fin du parent et distingue un délai d’une sortie 1. Le premier lancement tente d’utiliser le compilateur local du .NET Framework.
 - Les crochets de commande et HTTP respectent les refus explicites dans les deux modes. Le mode strict bloque aussi les erreurs de transport et les réponses illisibles.
 - La fermeture d’une exécution imbriquée restaure le journal encore actif. Les compteurs de récupération suivent le projet et la séance du tour, en excluant les annulations.
 
@@ -180,7 +223,7 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - La recherche respecte les virgules dans les chemins et les jokers Windows. L’audit de licences signale les manifestes liés et les chaînes de liens de lanceurs, tout en comptant les espaces de travail pnpm.
 - Les aperçus préservent les noms de scripts npm et les URL publiques voisines. Les longues déclarations TypeScript sont analysées en un seul passage.
 
-- Une commande qui ferme son entrée trop tôt ne fait plus tomber la séance. Sous Windows, à l’expiration du délai, les crochets arrêtent l’arbre lancé et libèrent les flux. En mode strict, les erreurs et expirations bloquent l’action.
+- Une commande qui ferme son entrée trop tôt ne fait plus tomber la séance. Sous Windows, à l’expiration du délai, les crochets tentent d’arrêter l’arbre lancé et libèrent les flux. En mode strict, les erreurs et expirations bloquent l’action.
 - Les archives TAR utilisent le binaire système de Windows et de macOS avec les options de bsdtar.
 - Les aperçus masquent les valeurs ambiguës de `package.json` et les blocs de clés privées avant de découper une recherche, une lecture, une comparaison ou un journal de processus. Les commandes et références npm reconnues, les imports CDN et les adresses voisines en JSON ou HTML restent lisibles.
 - La recherche respecte les virgules échappées dans les sous-dossiers. L’audit des licences reconnaît les lanceurs derrière un dossier parent lié et signale les liens vers un manifeste. Les hooks de commande reçoivent aussi `HOOK_INPUT` sous Linux et macOS.
@@ -202,10 +245,10 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - La sélection et la recherche d’outils reconnaissent mieux les demandes en français et en anglais, les pluriels et X. L’aide signale une option éteinte même si une autre fonction correspond aussi à la demande.
 - La mémoire protège les fichiers illisibles et conserve les étiquettes lors de l’archivage. La restauration distingue un dossier absent d’un dossier illisible. Les chemins relatifs, les exclusions d’archive, l’analyse des commandes et le nettoyage des erreurs sont corrigés. L’audit laisse les liens de côté et `buddy speak` essaie les lecteurs de secours.
 - Cowork reconnaît « étude complète » et signale les validations en attente. Les captures annulées restent écartées, les favoris en échec gardent leur état et les tâches distantes cessent leurs tentatives après dix minutes de sondage.
-- Documentation de sécurité : seules les protections réellement branchées sont décrites.
+- La documentation de sécurité précise la portée et les limites des protections actives.
 - Reprises de relecture : fichiers de mémoire rechargés avant toute réécriture ; cibles racine et dossier personnel reconnues entre guillemets ou avec joker ; cause des erreurs nettoyée et conservée ; réglages `auth_*` courants lisibles dans les exports ; une règle d'autorisation prioritaire ne redemande plus ; `security-audit --fix` laisse les liens symboliques.
 - Mémoire : les entrées promues restent lisibles sans doublon ; un fichier illisible arrête les écritures sans bloquer les lectures et se dit « illisible » ; un fichier abîmé est copié avant réécriture ; une nouvelle valeur et les candidats restants ne sont plus perdus.
-- Commandes : une copie de descripteur ne découpe plus une commande autorisée ; les substitutions sur plusieurs lignes et tous les arguments d'`eval` sont vérifiés ; la suppression récursive de la racine ou du dossier personnel est reconnue où qu'elle soit.
+- Commandes : une copie de descripteur ne découpe plus une commande autorisée ; les substitutions sur plusieurs lignes et tous les arguments d'`eval` sont vérifiés ; la suppression récursive de la racine ou du dossier personnel est détectée dans les commandes analysées.
 - Règles et dossiers : les exclusions et confirmations `**` couvrent toutes les profondeurs ; un dossier système ou d'identifiants sous un autre nom reste protégé ; un nom de fichier d'essai ne masque plus le reste d'une commande.
 - Secrets : davantage de clés et de mots de passe sont masqués dans les journaux, les erreurs et les exports ; le balayage lit aussi les commentaires.
 - Archives, points de reprise et audits : motifs mal formés refusés, historique vide et fermeture corrigés, `security-audit --fix` referme le dossier d'identifiants, un `SKILL.md` posé à la racine est analysé.
@@ -215,7 +258,7 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - La liste des archives `tar.xz` et `tar.bz2` ne coupe plus le décompresseur avant la fin.
 - `# <instruction>` ne réécrit plus un `.codebuddyrules` qu'il ne sait pas lire, et garde les commentaires.
 - La page d'autorisation MCP est ouverte sans passer par un interpréteur de commandes.
-- Les extensions isolées enregistrent de nouveau leurs commandes et leurs outils, et se chargent depuis n'importe quel chemin.
+- Les extensions isolées enregistrent de nouveau leurs commandes et leurs outils, et se chargent aussi depuis un chemin contenant des espaces.
 - `POST /api/memory/clear` respecte la catégorie avec `olderThanDays` et refuse un âge illisible.
 - Les réponses en flux de `/api/chat/completions` demandent la portée `chat:stream`.
 - Sur WebSocket, un jeton expiré ou révoqué ne reçoit plus rien et l'agent d'une connexion fermée est libéré. `/desktop` applique les limites de connexions et de taille, refuse `allowedTools` qu'il ne sait pas appliquer, n'annonce plus de dossier de travail et signale `idle` à la fin réelle du tour.
@@ -238,17 +281,15 @@ Le détail suit : d’abord les changements faits après la candidate 2.4.0-rc.1
 - Points de reprise : chaque opération attend la lecture de l'index. Une annulation atteint aussi les commandes hors bac à sable.
 - Mémoire : une lecture ou une écriture ratée laisse le fichier et la mémoire en l'état ; titres à plusieurs mots lus, résumé illisible conservé ; verrou d'extraction d'un autre travailleur respecté ; inférences non enregistrées signalées ; faits réconciliés contrôlés comme une écriture directe.
 
-### Confidentialité du shell dans un dépôt Git (chantier 2.3.1)
+### Confidentialité du shell dans un dépôt Git
 
-Le shell, GitTool, `app_server`, les lanceurs de build, de test et de formatage, Docker, Kubernetes et le déploiement refusent les commandes lorsque le workspace suit un chemin d’identifiant classé dans l’index ou HEAD. Le registre refuse aussi les nouveaux outils dans ce cas. Cinq opérations natives de fichiers et leurs alias restent disponibles. Un inventaire illisible ferme les lanceurs. Les autres branches, les copies, les dépôts extérieurs et les processus préexistants restent hors garantie. [Périmètre, plateformes et tests](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/securite/secret-suivi-2-3-1.md).
+Le shell, GitTool, `app_server`, les lanceurs de build, de test et de formatage, Docker, Kubernetes et le déploiement refusent les commandes lorsque le workspace suit un chemin d’identifiant classé dans l’index ou HEAD. Le registre refuse aussi les nouveaux outils dans ce cas. Cinq opérations natives de fichiers et leurs alias restent disponibles. Un inventaire illisible ferme les lanceurs. Les autres branches, les copies, les dépôts extérieurs et les processus préexistants restent hors garantie. [Périmètre, plateformes et tests](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/securite/secret-suivi-2-3-1.md).
 
-Les [notes vérifiées du candidat C08 du 4 novembre](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/releases/c08-notes-candidat-2026-11-04.md)
-sont conservées séparément avec leur périmètre historique ; la version de cette
-branche et les correctifs réunis ci-dessous restent inchangés.
+Les [notes historiques du candidat du 4 novembre](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/releases/notes-candidat-2026-11-04.md) restent disponibles séparément.
 
 ### Sécurité — failles bloquantes de l'audit du 21/10/2026
 
-Chaque correction a un test de reproduction sous `tests/security/audit-2026-10-21/`, rouge sur la candidate `2.4.0-rc.1` et vert ensuite.
+Les tests de reproduction de cet audit figurent dans `tests/security/audit-2026-10-21/`.
 
 - **Confiance par dossier (n° 1)** : ouvrir un dépôt n'exécute plus sa configuration. Les hooks de `.codebuddy/hooks.json` (tous les systèmes de hooks), les serveurs MCP de `.codebuddy/mcp.json` et de `settings.json` `mcpServers`, les règles `permissions.allow`, `trustedPlugins` et `autonomy.json` du projet ne sont chargés que d'un dossier approuvé ; `permissions.deny` s'applique toujours. En terminal interactif, Code Buddy pose la question une fois en listant les commandes déclarées ; la réponse « oui » est enregistrée hors du dépôt (`~/.codebuddy/trusted-projects.json`, par chemin réel, sous-dossiers compris). Hors terminal (`-p`, `buddy server`, flotte), la configuration est ignorée avec un avertissement. Approuver à l'avance : `buddy trust [dossier]` (`--list`, `--revoke`), ou `CODEBUDDY_TRUST_PROJECT=true` pour un processus (CI). Seule la valeur posée par l'opérateur compte : la CLI la mémorise avant de lire le moindre `.env` et retire de `process.env` celle qu'un `.env` aurait posée (quelle que soit sa syntaxe, `=` ou `:`, et quel que soit le `.env` chargé : dossier de lancement, `--directory`, `buddy dev`, `buddy goal`), pour qu'un dépôt ne puisse pas s'approuver lui-même. `/` et HOME ne peuvent pas être approuvés ; `~/.codebuddy` reste la configuration globale, toujours chargée. Effet sur ce dépôt même : son `.codebuddy/mcp.json` (Code Explorer) et son `autonomy.json` ne sont plus chargés tant que le dossier n'est pas approuvé.
 - **Outil `export` (n° 5)** : le format pdf appelle `wkhtmltopdf` sans shell (`execFileSync`), le chemin de sortie n'est plus interpolé dans une commande. Le chemin de sortie de tous les formats passe par la porte d'écriture des outils de fichiers : hors du workspace, sur un fichier d'identifiants ou sur un chemin protégé du projet (`.git`, `.codebuddy/hooks.json`…), l'export est refusé.
@@ -262,7 +303,7 @@ Chaque correction a un test de reproduction sous `tests/security/audit-2026-10-2
 - **`buddy daemon` et `buddy server --no-auth` (n° 6)** : sans authentification, chaque requête du bouclage est un admin anonyme ; une page web ouverte dans le navigateur de l'opérateur pouvait donc exécuter des outils par un formulaire inter-sites, et lire la réponse après rebinding DNS. Le serveur HTTP refuse désormais (403 `BROWSER_REQUEST_REFUSED`) un `Host` qui n'est ni le bouclage ni l'hôte d'écoute, un `Origin` qui n'est ni le serveur lui-même ni une origine CORS autorisée (`null` compris), et, sans `Origin`, un `Sec-Fetch-Site` autre que `same-origin`/`none`. curl, les scripts, le processus principal de Cowork et les pages servies par le serveur ne sont pas concernés. Le serveur authentifié ne change pas.
 - **Canal WebChat (n° 7)** : écoute par défaut sur `127.0.0.1` (au lieu de `0.0.0.0`) et refuse de démarrer sur une autre interface sans `authToken` dans son entrée de `channels.json` (`CODEBUDDY_ALLOW_UNAUTHENTICATED_NETWORK=true` force, comme pour `buddy server`). Le WebSocket et l'API HTTP refusent (403) une page d'un autre site et un `Host` étranger ; la page du canal et les clients locaux sans `Origin` fonctionnent comme avant. `corsOrigins` ne vaut plus `['*']` par défaut mais aucune origine supplémentaire. `allowedUsers` s'applique à l'identité de la trame `auth` (donc seulement avec `authToken`) au lieu de l'UUID tiré au sort par connexion, qui n'admettait personne ; la liste blanche de `channels.json` parvient désormais au canal. Quand `allowedUsers` est posé, la page du canal demande un nom d'utilisateur en plus du jeton, et un message d'un utilisateur hors liste reçoit une explication au lieu d'être ignoré en silence. Ce nom est déclaré par le détenteur du jeton : la liste blanche trie parmi les détenteurs du jeton, la frontière reste le jeton.
 - **Groupes Telegram, guildes Discord, salons Slack (n° 8)** : avec l'appairage (actif par défaut) et sans liste blanche statique — le cas d'un simple `TELEGRAM_BOT_TOKEN` —, un message de groupe n'est plus approuvé d'office. Seul un expéditeur déjà appairé (ou sur la liste blanche du canal) atteint l'agent ; les autres sont ignorés sans réponse dans le groupe et sans code d'appairage. Pour utiliser le bot dans un groupe, appairez d'abord chaque personne en message privé, ou posez `allowedUsers` dans l'entrée du canal de `channels.json`.
-- **Imports `@` et fichiers d'identité (n° 17)** : un import de `CODEBUDDY.md` (et des règles, d'`AGENTS.md`…) dans le dépôt est toujours lu ; hors du dépôt (`@~/…`, `@//…`, `@../…`, ou un lien symbolique qui sort), seulement si le dossier est approuvé (`buddy trust`) ou si le fichier qui importe est à vous (`~/.codebuddy`, `~/.claude`). Un fichier d'identifiants n'est jamais importé. Même règle pour les fichiers d'instructions eux-mêmes livrés comme liens symboliques : `CODEBUDDY.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTEXT.md`, `INSTRUCTIONS.md` (et leurs variantes), `.codebuddy/CODEBUDDY.md`, `.codebuddy/rules/*.md`, `.codebuddy/docs/*.md` du contexte JIT, `.codebuddy/SOUL.md`, `USER.md`… Un import refusé laisse la ligne `<!-- import refused (…) -->` et un avertissement.
+- **Imports `@` et fichiers d'identité (n° 17)** : un import de `CODEBUDDY.md` (et des règles, d'`AGENTS.md`…) dans le dépôt peut être lu dans les limites du chargeur ; hors du dépôt (`@~/…`, `@//…`, `@../…`, ou un lien symbolique qui sort), seulement si le dossier est approuvé (`buddy trust`) ou si le fichier qui importe est à vous (`~/.codebuddy`, `~/.claude`). Un fichier d'identifiants n'est jamais importé. Même règle pour les fichiers d'instructions eux-mêmes livrés comme liens symboliques : `CODEBUDDY.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `CONTEXT.md`, `INSTRUCTIONS.md` (et leurs variantes), `.codebuddy/CODEBUDDY.md`, `.codebuddy/rules/*.md`, `.codebuddy/docs/*.md` du contexte JIT, `.codebuddy/SOUL.md`, `USER.md`… Un import refusé laisse la ligne `<!-- import refused (…) -->` et un avertissement.
 - **Chargeurs du prompt initial (reprise du n° 17)** : la même garde couvre désormais le chargeur principal des règles, les deux lecteurs de documentation (initialisation et rechargement), `Knowledge.md`, `.codebuddy/knowledge/*.md`, les docs reprises comme connaissances et les sources de l'intro Moltbot. Les fichiers ordinaires du projet et l'intro globale de l'opérateur restent disponibles. `.codebuddy/moltbot-hooks.json` est contrôlé avant lecture ; un JSON invalide est ignoré avec avertissement, sans restauration automatique d'un `.bak` ou temporaire non contrôlé. Le rechargement documentaire retrouve correctement la racine du projet.
 - **Identifiants et prompt automatique** : `CODEBUDDY_ALLOW_SECRET_FILE_READ` reste une option des outils de lecture explicite. Elle n'autorise plus un chargeur d'instructions à injecter des identifiants, même dans un dossier approuvé ou lorsqu'un `.env` du dépôt active cette option.
 
@@ -272,12 +313,12 @@ Candidat de réunion, non publié. TypeScript reste en 5.9 ; le correctif de typ
 
 ### Nouveautés réunies
 
-- Auto-amélioration : Harness² B propose et compose des stratégies sous les portes existantes. Memento permet de reprendre une boucle CLI avec un carnet de faits masqués. Le lot D contrôle les compétences créées par l’agent (scripts réellement fournis, chemins confinés, absence de marqueurs de correcteur). **Le lot C reste à réaliser** après la réunion de Memento : cette branche ne le contenait pas.
+- Auto-amélioration : Harness² propose et compose des stratégies sous les portes existantes. Memento permet de reprendre une boucle CLI avec un carnet de faits masqués. Le système contrôle les compétences créées par l’agent (scripts réellement fournis, chemins confinés, absence de marqueurs de correcteur). L’intégration de Harness² reste partielle.
 - Outils : les écarts Hermes réunissent notamment l’analyse CSV et les diagnostics de requêtes JSON.
 - MCP : découverte compacte et appel générique disponibles sur activation explicite. Les hooks respectent les décisions JSON ; leur mode strict reste facultatif.
-- Cowork : réunion des lots E6 à E9 et missions V1 (navigation, langues, fil de travail, versions et annulation par session), du transport pi ChatGPT Responses et de l’affichage des erreurs fournisseur. La bulle vide observée pendant les essais n’est pas déclarée expliquée.
-- Mobile Lisa : visualisation 3D et repli selon les cadences observées. Vision : réactions mieux bornées selon le contexte. Les ateliers D2, hybride et StableGen sont inclus comme outils de préparation ; leurs candidats ne remplacent pas l’avatar distribué.
-- Computer use : observations de fenêtre et bancs Cowork/gpu-worker réunis ; leur validation PRÊT porte sur des résultats encore partiels, sans promettre une autonomie générale.
+- Cowork : navigation, langues, fil de travail, versions et annulation par session, transport pi ChatGPT Responses et affichage des erreurs fournisseur. La bulle vide observée pendant les essais n’est pas déclarée expliquée.
+- Mobile Lisa : visualisation 3D et repli selon les cadences observées. Vision : réactions mieux bornées selon le contexte. Les ateliers de préparation hybride et StableGen sont inclus comme outils de préparation ; leurs candidats ne remplacent pas l’avatar distribué.
+- Computer use : observations de fenêtre et bancs Cowork/gpu-worker réunis ; les résultats partiels ne démontrent pas une autonomie générale.
 
 ### Fiabilité réunie
 
@@ -293,13 +334,13 @@ Candidat de réunion, non publié. TypeScript reste en 5.9 ; le correctif de typ
 - Les documents et scripts de QA réunis utilisent des chemins configurables et des noms d’hôtes génériques. Les juges visuels demandent un serveur d’inférence explicite ; aucun gros modèle local n’est choisi par défaut. Les preuves et l’inventaire opérationnel détaillé restent hors du paquet public.
 - Le verrou de dépendances `undici` est réconcilié pour permettre une installation propre avec `npm ci`, sans dépendre des modules installés dans un autre worktree.
 - Reprise après relecture : chaque confirmation d’outil conserve sa clé liée aux arguments et au répertoire. En mode `default`, les drapeaux larges de session posés par le headless ou les boucles ne valent pas approbation pour un outil dont les métadonnées demandent confirmation ; sans canal d’approbation, l’appel est refusé.
-- Arbitrage entre les lots fiabilité et MCP compact : une règle explicite `confirm` reste obligatoire. Pour une confirmation issue des seules métadonnées (`source: default`), `dontAsk`, `bypassPermissions` et l’opt-in `CODEBUDDY_AUTO_CONFIRM=true` conservent leur autorité explicite, comme dans la référence ; ils ne désactivent pas les refus de mode, les règles `deny`, le confinement ni les chemins protégés. Cet arbitrage doit être relu dans l’audit de sécurité en cours. `acceptEdits` autorise les éditions réversibles connues ; son refus injustifié provenait déjà du lot fiabilité avant la réunion.
+- Avec MCP compact, une règle explicite `confirm` reste obligatoire. Pour une confirmation issue des seules métadonnées (`source: default`), `dontAsk`, `bypassPermissions` et l’opt-in `CODEBUDDY_AUTO_CONFIRM=true` conservent leur autorité explicite, comme dans la référence ; ils ne désactivent pas les refus de mode, les règles `deny`, le confinement ni les chemins protégés. Cet arbitrage doit être relu dans l’audit de sécurité en cours. `acceptEdits` autorise les éditions réversibles connues ; son refus injustifié provenait déjà du lot fiabilité avant la réunion.
 
 ### Avant une sortie
 
 - Terminer l’audit de sécurité en cours et traiter ses conclusions ; ce candidat ne vaut pas avis de sécurité.
 - Décisions sur le nom du produit, l’adoption de TypeScript 7, puis la fusion et la release.
-- Achever le lot C Harness² et les validations de plateforme et d’interface non rejouées ; consulter le rapport du candidat pour les échecs préexistants et nouveaux mesurés.
+- Achever l’intégration de Harness² et les validations de plateforme et d’interface encore en attente.
 
 ### Correctifs déjà présents dans la référence
 
@@ -350,9 +391,9 @@ Candidat de réunion, non publié. TypeScript reste en 5.9 ; le correctif de typ
 
 - **Claude CLI — reprise de revue du 13/10/2026** : l'environnement enfant utilise une liste blanche (les secrets des autres fournisseurs/services ne passent plus, même via `extraEnv`) ; le registre actif et ses consommateurs excluent `claude-cli` sans sélection explicite, tout en conservant les chaînes de repli explicitement déclarées. Le guide distingue les hooks utilisateur/projet désactivés des greffons intégrés et de leur activité de démarrage résiduelle.
 
-- **Fournisseur Claude Code CLI (13/10/2026)** : `CODEBUDDY_PROVIDER=claude-cli` utilise le binaire officiel `claude -p` avec son abonnement, sans clé API Code Buddy. Conversation JSON/stream-JSON, aucun outil natif/MCP/Code Buddy, prompt sur stdin fermé ; modèle configurable sans version imposée, délai et annulation bornés, classification des erreurs pour le repli. [Guide et source officielle](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/claude-cli-provider.md), politique Anthropic mise à jour le 07/10 et vérifiée le 13/10. Essai Linux sous HOME isolé : refus propre de connexion ; compte abonné et autres OS non validés.
+- **Fournisseur Claude Code CLI (13/10/2026)** : `CODEBUDDY_PROVIDER=claude-cli` utilise le binaire officiel `claude -p` avec son abonnement, sans clé API Code Buddy. Conversation JSON/stream-JSON, aucun outil natif/MCP/Code Buddy, prompt sur stdin fermé ; modèle configurable sans version imposée, délai et annulation bornés, classification des erreurs pour le repli. [Guide et source officielle](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/claude-cli-provider.md), politique Anthropic mise à jour le 07/10 et vérifiée le 13/10. Essai Linux sous HOME isolé : refus propre de connexion ; compte abonné et autres OS non validés.
 
-- **Dépendances (audit 10/10/2026) — paquet installé sans avis haut** : `@browserbasehq/stagehand` et `pptxgenjs` deviennent des dépendances pairs optionnelles, comme `node-llama-cpp` : `npm install -g @phuetz/code-buddy` ne les installe plus. Le tarball installé dans un dossier vierge passe de 5 paquets hauts (6 avis GHSA) à **0 haut, 0 critique** selon `npm audit`. Pour l'opérateur de navigateur (`browser_operator`, smoke Browserbase) : `npm install -g "@browserbasehq/stagehand@^3.6.0"` (Node ^20.19 ou ≥ 22.12) ; pour la sortie PPTX de `generate_document` : `npm install -g "pptxgenjs@^4.0.1"` (sans `-g` pour une installation locale ; `--prefix ~/.codebuddy/npm-global` si l'installeur a utilisé son préfixe utilisateur). Sans eux, l'outil répond par cette commande ; un module manquant à l'intérieur d'un paquet installé reste une vraie erreur. Les installer réintroduit leurs avis : Stagehand 3 tire `undici` 5 et `@fastify/busboy` 2 par le SDK `ai` 5 ; PptxGenJS 4.0.1, dernière version publiée, déclare `image-size` 1.x sans jamais le charger. Stagehand 4.2 retire la chaîne mais exige Node ≥ 22.18 et change toute son API : migration à faire à part. L'application Cowork (`COWORK_REQUIRED_PEER_DEPENDENCIES` dans `prepare-core-runtime`) et l'image Docker (réinstallation après `npm prune --production`) continuent d'embarquer les deux paquets, avec les overrides du dépôt. Documentation : [docs/install.md](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/install.md#optional-features-installed-on-demand).
+- **Dépendances (audit 10/10/2026) — paquet installé sans avis haut** : `@browserbasehq/stagehand` et `pptxgenjs` deviennent des dépendances pairs optionnelles, comme `node-llama-cpp` : `npm install -g @phuetz/code-buddy` ne les installe plus. Le tarball installé dans un dossier vierge passe de 5 paquets hauts (6 avis GHSA) à **0 haut, 0 critique** selon `npm audit`. Pour l'opérateur de navigateur (`browser_operator`, smoke Browserbase) : `npm install -g "@browserbasehq/stagehand@^3.6.0"` (Node ^20.19 ou ≥ 22.12) ; pour la sortie PPTX de `generate_document` : `npm install -g "pptxgenjs@^4.0.1"` (sans `-g` pour une installation locale ; `--prefix ~/.codebuddy/npm-global` si l'installeur a utilisé son préfixe utilisateur). Sans eux, l'outil répond par cette commande ; un module manquant à l'intérieur d'un paquet installé reste une vraie erreur. Les installer réintroduit leurs avis : Stagehand 3 tire `undici` 5 et `@fastify/busboy` 2 par le SDK `ai` 5 ; PptxGenJS 4.0.1, dernière version publiée, déclare `image-size` 1.x sans jamais le charger. Stagehand 4.2 retire la chaîne mais exige Node ≥ 22.18 et change toute son API : migration à faire à part. L'application Cowork (`COWORK_REQUIRED_PEER_DEPENDENCIES` dans `prepare-core-runtime`) et l'image Docker (réinstallation après `npm prune --production`) continuent d'embarquer les deux paquets, avec les overrides du dépôt. Documentation : [docs/install.md](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/install.md#optional-features-installed-on-demand).
 - **Dépendances (audit 09/10/2026)** : `glob` 13 remplace `fast-glob`, en conservant les limites de motifs, les exclusions et les entrées de fichiers utilisées par le CLI. Le repli SQL optionnel utilise désormais SQLite WebAssembly (`sql.js` 1.14) plutôt qu’AlaSQL : sans `better-sqlite3`, les requêtes suivent le dialecte SQLite, pas les extensions JavaScript d’AlaSQL. Cela retire les chaînes runtime `braces` et React Native/Jest/Metro ; 15 exceptions d’audit sont supprimées. Les 12 exceptions de développement/publication restantes ont des revues individuelles les 16, 20 et 23/10.
 - **Correction (09/11/2026) de l’entrée précédente** : depuis la fusion du 25/10/2026, le repli sans `better-sqlite3` est le moteur SELECT minimal (`engine: 'basic'`) ; `SQLAgent` ne charge plus `sql.js`. Les requêtes avec `GROUP BY`, agrégats ou jointures exigent donc `better-sqlite3`.
 - **Skills, injections `!\`cmd\`` (F3)** : elles exigent un fichier source livré avec le paquet ou situé sous un dossier explicitement approuvé via `trust-folders.ts` (`~/.codebuddy/trusted-folders.json`, `folders`). Le cwd, le niveau « bundled » déclaré, le dossier des skills utilisateur et la désactivation du contrôle général ne valent pas approbation. Sinon, remplacement par `<!-- bash blocked -->` et un seul avertissement par source. Pour les injections autorisées, Bubblewrap est utilisé automatiquement lorsqu'il est utilisable, avec un espace PID séparé et un `/proc` privé : les processus de l'hôte, dont Code Buddy, sont invisibles. Si `CODEBUDDY_NATIVE_SANDBOX` exige un confinement et que Bubblewrap n'est pas utilisable, refus sans repli en clair ; Landlock n'est pas substitué, car sa politique shell autorise les lectures du `/proc` de l'hôte. Sans Bubblewrap utilisable et sans confinement demandé, seuls les skills de confiance peuvent exécuter en clair : cette approbation est la barrière contre l'auteur hostile. Le filtrage de l'environnement reste une **hygiène, pas une barrière** contre la lecture des secrets du parent. Un échec de lancement confiné ne provoque aucun nouvel essai non confiné. Les points de montage sous `/tmp` sont créés avant de sceller ce répertoire.
@@ -459,7 +500,7 @@ Candidat de réunion, non publié. TypeScript reste en 5.9 ; le correctif de typ
 - Slash discovery and runtime settings, conversation export/resume, and Cowork Fleet, workflow and skill execution issues.
 - Non-mutating offline doctor diagnostics, explicit project configuration resolution and repeated-task detection that accounts for volatile task IDs.
 
-See [release notes 2.1.0](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/RELEASE-NOTES-2.1.0.md) for setup and known integration limits. Earlier entries below retain their historical dates and validation scope.
+See [release notes 2.1.0](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/RELEASE-NOTES-2.1.0.md) for setup and known integration limits. Earlier entries below retain their historical dates and validation scope.
 
 ### Added
 
@@ -490,17 +531,17 @@ Surveillance cadencée par les battements du système nerveux, durcissement déf
   *Variables d'environnement* : `CODEBUDDY_RUNAWAY_CPU_BASIS` (`core`|`machine`, défaut `core`), `CODEBUDDY_HEARTBEAT_FALLBACK` (`true`), `CODEBUDDY_HEARTBEAT_FALLBACK_MS` (défaut 1000), `CODEBUDDY_HEARTBEAT_FALLBACK_SILENCE_MS` (défaut 15000).
   *Opt-in / défaut* : Strictement opt-in, défaut OFF. Sans `CODEBUDDY_HEARTBEAT_FALLBACK=true`, aucun timer n'est alloué (byte-identique). Seuil sur `core` inchangé sans variable.
   *Fichiers clés* : `src/sensory/system-vitals-emitter.ts`, `src/sensory/heartbeat-fallback.ts`, `src/sensory/sensory-status.ts`, `src/commands/cli/sensory-command.ts`, `src/sensory/sensory-rules-engine.ts`, `src/server/index.ts`.
-  *Preuves* : Suite `tests/sensory` + `tests/cli` à 98 fichiers / 867 tests verts (`f31004d6f`, `62ef2559d`, `1de88f026`). Vérification agy v2 (`docs/reports/2026-09/VERIF-SURV2-AGY.md`) : 38 tests de lecture de queue dans `tests/sensory/rule-runs-tail.test.ts`, validation quota cgroup v2 et bornage [0, 100] (`14296b1c7`, fusion `c89051551`).
+  *Preuves* : Suite `tests/sensory` + `tests/cli` à 98 fichiers / 867 tests verts (`f31004d6f`, `62ef2559d`, `1de88f026`). Vérification complémentaire : 38 tests de lecture de queue dans `tests/sensory/rule-runs-tail.test.ts`, validation quota cgroup v2 et bornage [0, 100] (`14296b1c7`, fusion `c89051551`).
 
 - **Sécurité (`3c50434`, 4 failles B fermées, déobfuscation, chemins d'identifiants, formats de clés)** :
   L'audit défensif de la flotte et du bac à sable ferme 4 failles B : contournement du pare-feu de skills par obfuscation (homoglyphes, césures, zero-width) étendu à toutes les classes de motifs (destructif, exfiltration, réseau, identifiants) par la couche sûre de `src/security/text-deobfuscation.ts` (`deobfuscateSafeForScan`), le décodage agressif Base64/URL restant réservé à l'injection de prompt pour garantir 0 faux positif sur les compétences importées ; lecture de secrets en dur par des outils authored via chemin absolu fermée par le motif `sensitive-credential-path` dans `dangerous-patterns.ts` (`52efd0109`) ; omission des clés OpenAI (`sk-`, `sk-proj-`), Anthropic (`sk-ant-`) et xAI (`xai-`) dans le scanner `scan_secrets` fermée par leur intégration dans `SECRET_PATTERNS` avec ancrage anti faux positifs (`105c10797`). Les surfaces 1 (`peer.tool.invoke` avec vérification de chemin et approbation fail-closed) et 3 (SSRF avec IP obfusquées décimales/hex/octales, métadonnées cloud, pinning DNS et rejet JWT absent en production) sont prouvées solides par des tests de refus (`899149fab`, `545a42621`). La chasse adversariale étendue ferme la déobfuscation pour les homoglyphes grecs (α, ϲ), latin étendu (ă), contrôles bidi `\p{Cf}`, encodage URL `%XX` et Base64 (blobs ≥ 16 car. ASCII) dans `deobfuscateForScan` (`a14d8012b`) ; étend `sensitive-credential-path` à 9 chemins d'identifiants (`~/.config/gh/hosts.yml`, Google gcloud ADC, `~/.azure`, `.terraformrc`, `~/.npmrc`, `~/.cargo/credentials[.toml]`, `~/.pypirc`, `~/.git-credentials`, `baa21afbc`) ; et élargit `SECRET_PATTERNS` aux clés Hugging Face (`hf_`), DigitalOcean (`dop_v1_`), SendGrid (`SG.`), Twilio (`SK`/`AC`), npm (`npm_`), PyPI (`pypi-`), Vercel (`vcp_`/`vci_`...), Supabase (`sb_secret_`/`sb_publishable_`), Azure (`AccountKey=`), Cloudflare (`CF_API_TOKEN=`) et les URI MongoDB SRV (`e1cfda32c`).
   *Variables d'environnement* : Aucune (moteur défensif permanent).
   *Opt-in / défaut* : Actif par défaut sans régression ni faux positif (0 hit sur 2 414 fichiers TS de `src/` et 421 fichiers Markdown de `docs/`).
-  *Fichiers clés* : `src/security/text-deobfuscation.ts`, `src/security/skill-scanner.ts`, `src/security/dangerous-patterns.ts`, `src/security/secret-patterns.ts`, `docs/reports/2026-09/AUDIT-SECURITE-OPUS-2026-09-05.md`, `docs/reports/2026-09/CHASSE-SECU-GROK.md`, `docs/reports/2026-09/VERIF-SECU-GROK-AGY.md`.
-  *Preuves* : `tests/security` 52 fichiers / 977 tests verts (progression de 47/872 à 49/928 puis 52/977), `tests/fleet` 41/645 verts, `tests/server` 61/556 verts ; rejoué par vérification indépendante agy (`7bf2e84fd`), fusionné dans `bcaf88876`.
+  *Fichiers clés* : `src/security/text-deobfuscation.ts`, `src/security/skill-scanner.ts`, `src/security/dangerous-patterns.ts`, `src/security/secret-patterns.ts`.
+  *Preuves* : `tests/security` 52 fichiers / 977 tests verts (progression de 47/872 à 49/928 puis 52/977), `tests/fleet` 41/645 verts, `tests/server` 61/556 verts ; rejoué par vérification indépendante (`7bf2e84fd`), fusionné dans `bcaf88876`.
 
 - **Action `kill_process` bornée (double opt-in, trou A fermé)** :
-  Remédiation automatique de processus emballés exécutable par le moteur de règles via `src/sensory/sensory-action-executor.ts` (`06c287c9b`). Le PID est impérativement extrait du percept `process_runaway` (tout champ `pid` défini dans l'action de la règle est rejeté par `validateRule` et ignoré à l'exécution). La commande ré-authentifie l'identité du processus avant émission de signal (`comm` et `startTime` lus dans `/proc/<pid>/stat` concordant avec le percept) pour interdire toute réutilisation de PID. Refus structurel d'agir sur le serveur (`selfPid`), un ancêtre, PID 1, un UID distinct, un PID négatif ou un groupe de processus. Envoi séquentiel de `SIGTERM`, puis de `SIGKILL` différé sous `escalate:true` après un délai `graceMs` (défaut 5000 ms, borné [1000, 60000]). Notification via percept `process_remediated`. Règle-modèle `process-runaway-kill` livrée (`dryRun:true`, `escalate:false`, cooldown 60 s, `080117da5`). Fermeture du trou A découvert lors du re-audit adverse agy (`ca2c06232`, `VERIF-KILL-AGY.md`) : l'exécuteur restreint l'action aux percepts de modalité `system` et de source interne `system-vitals`, et `validateRule` exige `match.modality: 'system'`, bloquant l'injection de percepts `process_runaway` forgés via le pont WebSocket externe.
+  Remédiation automatique de processus emballés exécutable par le moteur de règles via `src/sensory/sensory-action-executor.ts` (`06c287c9b`). Le PID est impérativement extrait du percept `process_runaway` (tout champ `pid` défini dans l'action de la règle est rejeté par `validateRule` et ignoré à l'exécution). La commande ré-authentifie l'identité du processus avant émission de signal (`comm` et `startTime` lus dans `/proc/<pid>/stat` concordant avec le percept) pour interdire toute réutilisation de PID. Refus structurel d'agir sur le serveur (`selfPid`), un ancêtre, PID 1, un UID distinct, un PID négatif ou un groupe de processus. Envoi séquentiel de `SIGTERM`, puis de `SIGKILL` différé sous `escalate:true` après un délai `graceMs` (défaut 5000 ms, borné [1000, 60000]). Notification via percept `process_remediated`. Règle-modèle `process-runaway-kill` livrée (`dryRun:true`, `escalate:false`, cooldown 60 s, `080117da5`). Fermeture du trou A découvert lors du re-audit adverse agy (`ca2c06232`) : l'exécuteur restreint l'action aux percepts de modalité `system` et de source interne `system-vitals`, et `validateRule` exige `match.modality: 'system'`, bloquant l'injection de percepts `process_runaway` forgés via le pont WebSocket externe.
   *Variables d'environnement* : `CODEBUDDY_RUNAWAY_KILL` (`true`).
   *Opt-in / défaut* : Double opt-in obligatoire : `CODEBUDDY_RUNAWAY_KILL=true` ET `dryRun:false` dans la règle. Sans la variable, `dryRun` est forcé à `true` et `process.kill` est rendu inatteignable par construction (validé par espion de test).
   *Fichiers clés* : `src/sensory/sensory-action-executor.ts`, `src/sensory/sensory-rules-engine.ts`, `src/sensory/rule-templates.ts`, `tests/sensory/kill-process-action.test.ts`.
@@ -514,13 +555,12 @@ Surveillance cadencée par les battements du système nerveux, durcissement déf
   *Preuves* : 3 tests dédiés verts dans `tests/sensory/alerte-runaway-detail.test.ts` (formatage, assainissement, neutralité hors système), fusionné dans `d85d2119a`.
 
 - **Installation testée comme inconnu depuis GitHub** :
-  Validation de prise en main intégrale à l'aveugle par agy sur machine vierge (répertoire de recette temporaire, HOME isolé, profil sans clé API, sans secret ni compte ChatGPT, `f845aa5f6`). Clonage depuis GitHub (`codex/audit-systeme-nerveux-2026-09-01`), `npm install` (1 846 paquets installés, 0 erreur native avec better-sqlite3, sharp et ripgrep), `npm run build` en 37,5 s (compilation TypeScript sans erreur, 8 compétences bundlées, manifeste généré). Exécution sans blocage de `--help`, `--version` (affichant `2.0.0`), `doctor` (code 1 signalant l'absence de modèle sélectionné sans crash ni trace), `whoami`, `sensory status [--json]`, `rules templates`, `improve status`, et `buddy server --port 3457` avec arrêt propre SIGTERM en 11 ms. Alignement documentaire dans `docs/getting-started.md` (remplacement de « 1.0 release-candidate » par « 2.0 ») et neutralisation du prénom de l'auteur dans le rapport (`2ebd40660`).
+  Validation de prise en main intégrale à l'aveugle sur machine vierge (répertoire de recette temporaire, HOME isolé, profil sans clé API, sans secret ni compte ChatGPT, `f845aa5f6`). Clonage depuis GitHub, `npm install` (1 846 paquets installés, 0 erreur native avec better-sqlite3, sharp et ripgrep), `npm run build` en 37,5 s (compilation TypeScript sans erreur, 8 compétences bundlées, manifeste généré). Exécution sans blocage de `--help`, `--version` (affichant `2.0.0`), `doctor` (code 1 signalant l'absence de modèle sélectionné sans crash ni trace), `whoami`, `sensory status [--json]`, `rules templates`, `improve status`, et `buddy server --port 3457` avec arrêt propre SIGTERM en 11 ms. Alignement documentaire dans `docs/getting-started.md` (remplacement de « 1.0 release-candidate » par « 2.0 »).
   *Variables d'environnement* : Aucune variable requise.
   *Opt-in / défaut* : Parcours standard d'installation.
-  *Fichiers clés* : `docs/getting-started.md`, `docs/reports/2026-09/INSTALL-INCONNU-AGY.md`.
-  *Preuves* : Rapport `docs/reports/2026-09/INSTALL-INCONNU-AGY.md` documentant chaque code de sortie (0 erreur).
+  *Fichiers clés* : `docs/getting-started.md`.
 
-### CIFIX2 — la CI GitHub redevient verte sans désactiver un seul test (5 septembre 2026)
+### La CI GitHub redevient verte sans désactiver un seul test (5 septembre 2026)
 
 Le run `33911350696` (PR #149) rendait 22 tests rouges sur les deux jambes ubuntu bloquantes,
 tous pour des causes d'environnement et aucune régression produit. `.github/workflows/ci.yml`
@@ -531,35 +571,31 @@ retourner un code de sortie 1 illisible. Les quatre échecs Chromium sont couver
 `npx playwright install --with-deps chromium` sur ubuntu ; ailleurs, un helper unique
 (`tests/helpers/cifix2-dependencies.ts`) garde Chromium, Piper et Ollama en imprimant le motif —
 jamais un `describe.skip` sec, et les assertions `/sendPhoto` et l'envoi multipart sont intactes.
-GK36 épingle l'horloge du foyer et rejoue le même 08:00 sous `TZ=UTC` et `TZ=Europe/Paris`. La
+Le test épingle l'horloge du foyer et rejoue le même 08:00 sous `TZ=UTC` et `TZ=Europe/Paris`. La
 porte `Security Audit` repasse à 0 par bump ciblé (browserslist 4.28.4 → 4.28.9, npm 11.19.0 →
 11.19.1 qui embarque tar 7.5.22, undici 6.27 → 6.28) et l'allowlist tombe de 24 à 10 entrées
-vivantes, sans relâcher le seuil. Mission Codex (GPT-5). Rapport :
-`docs/reports/2026-09/REPARATION-CIFIX2.md`.
+vivantes, sans relâcher le seuil.
 
-### DGM5 — la Darwin-Gödel Machine nourrie avec la journée réelle (4 septembre 2026)
+### La Darwin-Gödel Machine nourrie avec la journée réelle (4 septembre 2026)
 
 La machine tournait à vide faute de matière. Une source d'expérience opt-in lit les journaux de
 délégation (`~/.codebuddy/delegations`, chemin injectable) et en extrait des faits structurés :
 moteur, durée, sortie, ce qui a bougé, échecs nommés (« Maximum tool execution rounds »,
 « Unexpected end of JSON input », « trim is not a function », « peer closed connection », « Turn
-limit ») et les leçons que le pilote avait dû tirer à la main ; le digest les résume avec
+limit ») et les leçons tirées manuellement. Le digest les résume avec
 `provenance: delegation-log`. Première boucle réelle : la machine a écrit seule trois outils
 (`extract_url_statuses`, `audit_ffmpeg_argv`, `find_orphan_temp_files`) validés par les cas
 visibles puis cachés, et deux skills (relecture typographique française, mission-contrat de lane)
-passés au pare-feu et à la couverture, à 0 $ sur le forfait ChatGPT. Mission Gemini 3.8 Flash
-(24 min). Rapport : `docs/reports/2026-09/REPARATION-DGM5.md`.
+passés au pare-feu et à la couverture, à 0 $ sur le forfait ChatGPT.
 
-### DGM4 — nouveauté AST et pénalité de descendance dans l'évolution de code (4 septembre 2026)
+### Nouveauté AST et pénalité de descendance dans l'évolution de code (4 septembre 2026)
 
-Deux manques relevés par l'audit DGM2 : le moteur d'évolution notait des variants identiques à
+Deux problèmes relevés lors de l’audit : le moteur d'évolution notait des variants identiques à
 un espace près, et re-sélectionnait toujours le même parent. Un filtre de nouveauté AST (G0)
 rejette `ast-identical` avant tout scoring (compteur `evaluationsAvoided`), et la sélection de
-parent est pondérée `score × exp(−λ · childrenCount)` avec rotation persistée. Mission luna
-(28 min, quatre commits fonctionnels, 165 tests verts rejoués avec le vrai HOME). Rapport :
-`docs/reports/2026-09/REPARATION-DGM4.md`.
+parent est pondérée `score × exp(−λ · childrenCount)` avec rotation persistée.
 
-### STRAT1d — les stratégies se mesurent aussi en direct (5 septembre 2026)
+### Les stratégies se mesurent aussi en direct (5 septembre 2026)
 
 Le rejeu contrefactuel juge les plafonds ; il ne dit rien des consignes. L'évaluateur live fait
 tourner sept tâches notées deux fois avec le même modèle, sous les consignes de la stratégie mère
@@ -578,28 +614,28 @@ Repli automatique de fournisseur opt-in, profil de canal léger pour les compagn
   *Variables d'environnement* : `CODEBUDDY_PROVIDER_FALLBACK` (`true`), `CODEBUDDY_FALLBACK_CHAIN` (chaîne `provider[:model]>…`), `CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY` (`true`, `provider-failover-policy.ts:32`), `CODEBUDDY_LLM_LOCAL_ONLY` (alias de `CODEBUDDY_LOCAL_ONLY`, `provider-failover-policy.ts:34`).
   *Opt-in / défaut* : Strictement opt-in, défaut OFF. Sans la variable, aucun fichier `provider-health.json` n'est lu ni écrit.
   *Fichiers clés* : `src/codebuddy/client.ts`, `src/codebuddy/provider-error-classifier.ts`, `src/codebuddy/provider-failover-kind.ts`, `src/providers/provider-failover-policy.ts`, `src/providers/provider-health.ts`.
-  *Preuves* : 854 tests nouveaux verts (provider-failover, handoff, policy, health, classifier, kind), rapport `docs/reports/2026-09/PROVIDER-FALLBACK-GROK.md`.
+  *Preuves* : 854 tests nouveaux verts (provider-failover, handoff, policy, health, classifier, kind).
 
 - **Compagnon Telegram / profil de canal** :
   Profil compagnon léger (`CODEBUDDY_CHANNEL_PROFILE=companion`, `src/channels/companion-channel-profile.ts:43-49`) : prompt réduit au `spokenPrompt` de la persona + contexte relationnel + 10 derniers tours, **sans** le prompt système d'agent complet ni le catalogue d'outils. Activation automatique si `CODEBUDDY_COMPANION_PERSONA` est défini et le message n'est pas une commande. Délai de tour configurable `CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS` (défaut 180 000) avec message d'attente honnête sur Telegram après `CODEBUDDY_CHANNEL_WAIT_NOTICE_MS` (défaut 20 000). Échec fournisseur visible via `provider-failure-speech.ts`, fusion `6eee85bd8`.
   *Variables d'environnement* : `CODEBUDDY_CHANNEL_PROFILE` (`companion`), `CODEBUDDY_CHANNEL_TURN_TIMEOUT_MS` (défaut 180000), `CODEBUDDY_CHANNEL_WAIT_NOTICE_MS` (défaut 20000).
   *Opt-in / défaut* : Profil compagnon OFF par défaut ; timeouts toujours actifs.
   *Fichiers clés* : `src/channels/companion-channel-profile.ts`, `src/channels/companion-channel-turn.ts`, `src/channels/provider-failure-speech.ts`, `src/commands/handlers/channel-handlers.ts`.
-  *Preuves* : 261 tests verts, rapport `docs/reports/2026-09/TELEGRAM-COMPAGNON-GROK.md`.
+  *Preuves* : 261 tests verts.
 
 - **Lisa persona copine v1** :
   Persona `copine` (`CODEBUDDY_COMPANION_PERSONA=copine`, `src/companion/personas/copine.ts`) : pools de salutations, `spokenPrompt`, registres « dure journée »/succès, palier adulte inchangé. Mode déplacement Telegram (`CODEBUDDY_COMPANION_AWAY=true` ou persona copine + 24 h sans présence caméra, `src/companion/away-mode.ts:127-133`) : au maximum `CODEBUDDY_COMPANION_AWAY_MAX_PER_DAY` (défaut 3) messages dans `CODEBUDDY_COMPANION_AWAY_HOURS` (défaut `08:30-22:00`) — matin, une pensée, soir. Pause 24 h sur « stop »/« pas maintenant »/« arrête » et variantes. Humeur cohérente (`src/companion/relationship-state.ts`) : inertie + reset doux au réveil (décroissance 0,08, anti-ratchet). `recentSpoken` partagé voix + Telegram, persisté 7 jours (`src/companion/recent-said.ts`), fusion `df3951134`.
   *Variables d'environnement* : `CODEBUDDY_COMPANION_PERSONA` (`copine`), `CODEBUDDY_COMPANION_AWAY` (`true`), `CODEBUDDY_COMPANION_AWAY_MAX_PER_DAY` (défaut 3), `CODEBUDDY_COMPANION_AWAY_HOURS` (défaut `08:30-22:00`), `CODEBUDDY_COMPANION_RELATIONAL` (`true`), `CODEBUDDY_COMPANION_RECENT_SAID_FILE` (`recent-said.ts:29`), `CODEBUDDY_COMPANION_AWAY_STATE_FILE` (`away-mode.ts:153`).
   *Opt-in / défaut* : Tout opt-in, défauts OFF ⇒ byte-identique.
   *Fichiers clés* : `src/companion/personas/copine.ts`, `src/companion/away-mode.ts`, `src/companion/recent-said.ts`, `src/companion/relationship-state.ts`, `src/companion/reply-augment.ts`.
-  *Preuves* : 674 tests verts, rapport `docs/reports/2026-09/LISA-COPINE-V1-GROK.md`.
+  *Preuves* : 674 tests verts.
 
 - **PWA mobile v1** :
   PWA sous `/__codebuddy__/mobile/` (`src/server/index.ts:281`, `src/server/mobile/index.ts`), derrière l'opt-in `CODEBUDDY_MOBILE_PWA=true` (sans le drapeau : 404 avant l'authentification et aucun pont d'approbation installé). Assets (PNG 96/192/512, `index.html`, `manifest.webmanifest`, `styles.css`, `app.js`, `sw.js`) copiés au `npm run build` (`scripts/copy-mobile-pwa-assets.mjs` + `generate-mobile-pwa-icons.mjs`). Client WebSocket sur le protocole réel (`src/server/mobile/assets/app.js`). Pont de confirmation `confirmation_required`/`confirmation_response` branché sur `ConfirmationService` via `confirmation-bridge.ts` (fail-closed, une réponse par id, anti-rejeu). `/api/runs` + `/api/runs/:id/trajectory` (`src/server/routes/runs.ts`) + statut (`src/server/mobile/status.ts`). Jeton jamais en clair (en-tête `Authorization`, `sessionStorage`, `sw.js:47` exclut `/api/`). CSP strict (`src/server/mobile/index.ts:32`), fusion `8a74f4d09`.
   *Variables d'environnement* : `CODEBUDDY_MOBILE_PWA` (défaut absent = PWA et pont désactivés), `CODEBUDDY_MOBILE_CONFIRM_TIMEOUT_MS` (défaut 30000, `confirmation-bridge.ts:19`).
   *Opt-in / défaut* : `CODEBUDDY_MOBILE_PWA=true` — sans le drapeau, `buddy server` est byte-identique (route 404, `setWsApprovalBridge` jamais appelé). Les confirmations ne partent qu'aux sockets authentifiés, non anonymes distants, porteurs de la portée `tools` et déclarés `approvalCapable`.
   *Fichiers clés* : `src/server/mobile/index.ts`, `src/server/mobile/status.ts`, `src/server/mobile/assets/`, `src/server/routes/runs.ts`, `src/server/websocket/confirmation-bridge.ts`, `src/server/websocket/handler.ts`.
-  *Preuves* : 992 tests verts, rapports `docs/reports/2026-09/MOBILE-PWA-V1-GROK.md`, `VERIF-MOBILE-AGY.md`.
+  *Preuves* : 992 tests verts.
 
 - **Correctifs Gemini 3.x** :
   `provider-gemini-native.ts` : nettoyage des mots-clés JSON-Schema (`additionalProperties`, `$schema`, `default`, `const`, `definitions`, `$defs`, `oneOf`, `anyOf`) qui faisaient rejeter **100 % des requêtes avec outils** par Gemini (400 `Unknown name`). Rôle `function` → `user` pour les tool messages (`:331-335`). `thoughtSignature` préservé et renvoyé sur les parties `functionCall` (`:236-243`), sentinelle `'skip_thought_signature_validator'` (`:242`). Commits `b28216f05`, `8c878d393`.
@@ -613,111 +649,111 @@ Repli automatique de fournisseur opt-in, profil de canal léger pour les compagn
   *Variables d'environnement* : `CODEBUDDY_COMFYUI_FALLBACK_URLS` (csv, `media-generation-tool.ts:1480`), alias `COMFYUI_FALLBACK_URLS`.
   *Opt-in / défaut* : Sans les variables, seule `COMFYUI_URL` est considérée.
   *Fichiers clés* : `src/tools/media-generation-tool.ts`.
-  *Preuves* : 173 tests verts, rapport `docs/reports/2026-09/DEBUG-PHOTO-LISA-OPUS.md`.
+  *Preuves* : 173 tests verts.
 
 - **Selfie cache-first (router/ingest/refill)** :
   Router cache-first (`src/companion/lisa-selfie-router.ts`) : réponse IMMÉDIATE avec un selfie du cache du palier autorisé (`CONTENT_TIER` + gate adulte) pour toute demande de photo/selfie/portrait de Lisa (motifs FR/EN, avec ou sans style), avant le LLM, sur Telegram, PWA mobile et voix (`defaultReply` + hybrid). Rotation anti-répétition persistée (`recent-selfies.json`). Ingest (`src/companion/lisa-selfie-ingest.ts`) : copie de tout selfie généré (`lisa_selfie` / `image_generate` Lisa) dans `CODEBUDDY_LISA_SELFIE_CACHE_DIR/<tier>/<style>/` (nom horodaté + hash, sidecar JSON), plafond `CODEBUDDY_LISA_SELFIE_CACHE_MAX` (défaut 200), éviction des plus anciennes non favorites. Refill heartbeat opt-in (`CODEBUDDY_LISA_SELFIE_REFILL=true`) : une image par battement si générateur ComfyUI joignable et load < 4, jusqu'à un minimum par tier/style. Endpoint ComfyUI sain vérifié toutes les 5 min, fusion `533b32d47`.
   *Variables d'environnement* : `CODEBUDDY_LISA_SELFIE_REFILL` (`true`), `CODEBUDDY_LISA_SELFIE_CACHE_DIR` (défaut `~/.codebuddy/companion/lisa/selfie-cache`), `CODEBUDDY_LISA_SELFIE_CACHE_MAX` (défaut 200), `CODEBUDDY_LISA_CONTENT_TIER` (safe/sensual/explicit), `CODEBUDDY_COMFYUI_LORA` / `CODEBUDDY_LISA_COMFYUI_LORA` (endpoint ComfyUI LORA), `CODEBUDDY_LISA_LORA_TRIGGER` (phrase de déclenchement).
   *Opt-in / défaut* : Strictement opt-in pour le refill, défaut OFF. Router cache-first et ingest toujours actifs.
   *Fichiers clés* : `src/companion/lisa-selfie-router.ts`, `src/companion/lisa-selfie-ingest.ts`, `src/companion/lisa-selfie-refill.ts`, `src/server/websocket/handler.ts`.
-  *Preuves* : 167/167 tests ciblés verts, suites `tests/companion` + `tests/channels` + `tests/sensory` + `donnees-personnelles` à 225 fichiers / 2979 tests verts, rapports `docs/reports/2026-09/SELFIE-CACHE-GROK.md` et `VERIF-SELFIE-CACHE-AGY.md`.
+  *Preuves* : 167/167 tests ciblés verts, suites `tests/companion` + `tests/channels` + `tests/sensory` + `donnees-personnelles` à 225 fichiers / 2979 tests verts.
 
 - **@phuetz/companion-core** :
   Extraction du socle relationnel en un paquet réutilisable `@phuetz/companion-core` (TypeScript pur, sans UI, sans réseau, sans dépendance à Code Buddy), étape 1 du plan de partage Lisa ↔ MySoulmate v3. API publique de 15 fonctions injectables (Clock, Rng, KeyValueStore) : `loadPersonaProfile`, `createPersonaRegistry`, `pickGreeting`, `detectEmotion`, `detectRelationalSignal`, `evolveRelationship`, `evolveRelationshipWithDayInertia`, `rapportTier`, `remember`, `recall`, `forget`, `applySoftForgetting`, `planInitiative`, `isPauseRequest`, `applyLimitsContract`, `WhatMattersMemory`. Volume : ~2 060 lignes de source paquet, ~1 000 lignes de tests. Adaptateur opt-in côté Code Buddy (`src/companion/core-adapter.ts`) : `CODEBUDDY_COMPANION_CORE=true` charge dynamiquement le paquet pour persona validation, relationship state evolution, et initiative planning ; sans drapeau, délégation aux modules historiques, byte-identique. Fusion `b5e421795`.
   *Variables d'environnement* : `CODEBUDDY_COMPANION_CORE` (`true`).
   *Opt-in / défaut* : Strictement opt-in, défaut OFF. Sans la variable, le module est chargé mais l'adaptateur délègue au chemin historique.
   *Fichiers clés* : `packages/companion-core/src/`, `src/companion/core-adapter.ts`, `package.json`, `vitest.config.ts`.
-  *Preuves* : 105 tests paquet verts, `tests/companion/core-adapter.test.ts` prouve le byte-identique sur 3 états × 8 signaux, rapports `docs/reports/2026-09/COMPANION-CORE-OPUS.md` et `VERIF-COMPANION-CORE-AGY.md`.
+  *Preuves* : 105 tests paquet verts, `tests/companion/core-adapter.test.ts` prouve le byte-identique sur 3 états × 8 signaux.
 
 - **Pont d'approbation PWA sécurisé (fermeture A-1, B-1, B-2)** :
   Fermeture de trois trous de sécurité du pont d'approbation WebSocket de la PWA mobile : **A-1** — `confirmation_response` acceptait les clients anonymes distants sous `--no-auth` : exposition de `anonymousRemote` dans `WebSocketExtensionPrincipal` (`src/server/websocket/handler.ts`) et refus `UNAUTHORIZED` dans `confirmation-bridge.ts:65`. **B-2** — confirmation diffusée à tous sans liaison : portée `tools` obligatoire (`FORBIDDEN`), `broadcast(..., 'tools', filtre destinataires)`, id lié aux sockets `approvalCapable`, réponse hors destinataires ignorée, repli Telegram si aucun destinataire. **B-1** — PWA et pont montés sans opt-in : drapeau `CODEBUDDY_MOBILE_PWA=true` autour du montage HTTP (`src/server/index.ts:278`) et de `wireMobileConfirmationBridge` (`src/server/websocket/handler.ts:1288`). Sans drapeau : route 404, `setWsApprovalBridge` jamais appelé, byte-identique. Fusion `d00d063ef`.
   *Variables d'environnement* : `CODEBUDDY_MOBILE_PWA` (`true`).
   *Opt-in / défaut* : Strictement opt-in, défaut OFF. Sans la variable, le comportement est byte-identique.
   *Fichiers clés* : `src/server/websocket/confirmation-bridge.ts`, `src/server/websocket/handler.ts`, `src/server/index.ts`.
-  *Preuves* : 667 tests verts / 2 skip, tsc 0, lint 0 erreur, rapports `docs/reports/2026-09/REPARATION-PWA-CONFIRMATION-GROK.md` et `VERIF-PWA-SECU-OPUS.md`.
+  *Preuves* : 667 tests verts / 2 skip, tsc 0, lint 0 erreur.
 
 - **Chat mobile v2 (émojis, réactions, humeur, quick replies, historique local, dictée)** :
   Transformation de la PWA vanilla `/__codebuddy__/mobile/` en vrai chat mobile inspiré de MySoulmate : 10 idées retenues — grille d'émojis (~423 Unicode, 8 catégories, recherche FR/EN), trois points « écrit… » (CSS, dès le premier `stream_chunk`), puce d'humeur dans l'en-tête (`moodBand` si `CODEBUDDY_COMPANION_RELATIONAL=true`), chips de réponses rapides (contextuelles, tap = envoi), réactions locales sous la bulle (❤️😂😮😢👍🔥, localStorage), bulle image + lightbox, avatar + pastille de présence, séparateurs de jour, haptique à l'envoi (`navigator.vibrate(10)`), bulles groupées. Réactions **locales uniquement** (aucun `type: 'reaction'` dans le handler WS). Humeur : champ `companion: { mood, traits, label }` omis si `CODEBUDDY_COMPANION_RELATIONAL` ≠ `true`. Historique : `localStorage` (200 messages, 5 images ≤ 100 Ko). `GET /__codebuddy__/mobile/status` ajouté, même payload que `buildMobileStatus`. Fusion `6569a56af`.
   *Variables d'environnement* : `CODEBUDDY_COMPANION_RELATIONAL` (`true`).
   *Opt-in / défaut* : Humeur opt-in, reste byte-identique sans la variable. Réactions, historique, émojis toujours actifs.
   *Fichiers clés* : `src/server/mobile/assets/{index.html,app.js,styles.css,sw.js}`, `src/server/mobile/status.ts`, `src/companion/relationship-state.ts`.
-  *Preuves* : 4 fichiers / 91 tests verts (dont `donnees-personnelles` 40/40), rapports `docs/reports/2026-09/PWA-CHAT-V2-GROK.md` et `VERIF-PWA-CHAT-AGY.md`.
+  *Preuves* : 4 fichiers / 91 tests verts (dont `donnees-personnelles` 40/40).
 
 - **Pare-feu de skills (déobfuscation toutes classes par couches, balayage fenêtré)** :
-  Fermeture du **trou B-4** de l'audit de release (`docs/audits/2026-09-06-audit-release-opus.md` §B-4) : extension de la déobfuscation par couches dans `src/security/skill-scanner.ts` via `collectDeobfuscatedFindings`. Couche sûre (`deobfuscateSafeForScan` dans `src/security/text-deobfuscation.ts`) : suppression contrôles bidi/format `\p{Cf}`, homoglyphes (grecs/cyrilliques/IPA), normalisation NFKC/NFKD + suppression diacritiques `\p{Mn}`, zero-width, césures inter-lignes, balises/commentaires HTML. Couche agressive (`deobfuscateForScan`) : couche sûre + décodage percent/URL + Base64 strict — réservée à `prompt-injection` uniquement. Le filtre restreignant la déobfuscation à `capability === 'prompt-injection'` est levé pour toutes les classes (filesystem, shell, dynamic-code, network, secrets, prototype-pollution). Drapeau `CODEBUDDY_SKILL_FIREWALL_DEOB_ALL` (défaut `true`). **Correction du bourrage au-delà de 256 Ko** : remplacement de la troncature par un balayage fenêtré (fenêtres de 256 Ko avec recouvrement de 4 Ko) via `windowedDeobfuscateScan` pour éviter les dénis de service sur documents géants. Campagne sur corpus réel de 90 skills (Hermes 75 + bundled 8 + OpenClaw 2 + codebuddy 5) : 0 basculement de verdict, 0 faux positif après affinement du motif `dynamic-import` pour exclure la syntaxe Python multiligne. Fusion `06036279e`.
+  Fermeture du **trou B-4** de l'audit de release : extension de la déobfuscation par couches dans `src/security/skill-scanner.ts` via `collectDeobfuscatedFindings`. Couche sûre (`deobfuscateSafeForScan` dans `src/security/text-deobfuscation.ts`) : suppression contrôles bidi/format `\p{Cf}`, homoglyphes (grecs/cyrilliques/IPA), normalisation NFKC/NFKD + suppression diacritiques `\p{Mn}`, zero-width, césures inter-lignes, balises/commentaires HTML. Couche agressive (`deobfuscateForScan`) : couche sûre + décodage percent/URL + Base64 strict — réservée à `prompt-injection` uniquement. Le filtre restreignant la déobfuscation à `capability === 'prompt-injection'` est levé pour toutes les classes (filesystem, shell, dynamic-code, network, secrets, prototype-pollution). Drapeau `CODEBUDDY_SKILL_FIREWALL_DEOB_ALL` (défaut `true`). **Correction du bourrage au-delà de 256 Ko** : remplacement de la troncature par un balayage fenêtré (fenêtres de 256 Ko avec recouvrement de 4 Ko) via `windowedDeobfuscateScan` pour éviter les dénis de service sur documents géants. Campagne sur corpus réel de 90 skills (Hermes 75 + bundled 8 + OpenClaw 2 + codebuddy 5) : 0 basculement de verdict, 0 faux positif après affinement du motif `dynamic-import` pour exclure la syntaxe Python multiligne. Fusion `06036279e`.
   *Variables d'environnement* : `CODEBUDDY_SKILL_FIREWALL_DEOB_ALL` (`true`).
   *Opt-in / défaut* : Actif par défaut (`true`) sur corpus prouvé sans faux positif.
   *Fichiers clés* : `src/security/skill-scanner.ts`, `src/security/text-deobfuscation.ts`, `tests/security/skill-firewall-deob-all.test.ts`, `scripts/skill-firewall-campaign.ts`.
-  *Preuves* : 78 fichiers / 1 371 tests verts (dont `donnees-personnelles` 40/40), rapports `docs/reports/2026-09/REPARATION-SKILL-FIREWALL-DEOB.md` et `VERIF-SKILL-FIREWALL-OPUS.md`.
+  *Preuves* : 78 fichiers / 1 371 tests verts (dont `donnees-personnelles` 40/40).
 
 - **Audit de release (2 A / 7 B : tous fermés)** :
-  Relecture adverse par Opus (`docs/audits/2026-09-06-audit-release-opus.md`) de 14 fusions / 96 commits / 165 fichiers. **2 trous A** : A-1 — `confirmation_response` acceptait les clients anonymes distants (fermé dans pont PWA sécurisé), A-2 — CHANGELOG manquant pour le 06/09 (fermé par ce commit). **7 trous B** : B-1 — PWA montée sans opt-in (fermé dans pont PWA sécurisé), B-2 — confirmation diffusée à tous (fermé dans pont PWA sécurisé), B-3 — regression crédits vs quota (fermé `ebb82252e`), B-4 — déobfuscation limitée à une classe de motifs (fermé dans pare-feu skills), B-5 — 9 variables non documentées (fermé dans CLAUDE.md/AGENTS.md), B-6 — AGENTS.md version périmée (fermé), B-7 — lint rouge sur HEAD (fermé `07ba0f519`). Régression d'intégration entre repli-fournisseur et compagnon-Telegram corrigée : `out_of_credits` était testé **après** `quota_exhausted` dans `provider-failure-speech.ts`, donc un 403 crédits affichait « quota atteint » au lieu de « plus de crédits ». Déplacement de la branche crédits avant la branche quota (`ebb82252e`). `npm run lint` était rouge sur HEAD à cause de 6 erreurs ESLint dans `src/server/mobile/assets/app.js` (variables inutilisées non préfixées par `_`). Renommage en `_e`/`_err` selon le motif `/^_/u` attendu par la règle (`07ba0f519`).
+  Relecture adverse par Opus de 14 fusions / 96 commits / 165 fichiers. **2 trous A** : A-1 — `confirmation_response` acceptait les clients anonymes distants (fermé dans pont PWA sécurisé), A-2 — CHANGELOG manquant pour le 06/09 (fermé par ce commit). **7 trous B** : B-1 — PWA montée sans opt-in (fermé dans pont PWA sécurisé), B-2 — confirmation diffusée à tous (fermé dans pont PWA sécurisé), B-3 — regression crédits vs quota (fermé `ebb82252e`), B-4 — déobfuscation limitée à une classe de motifs (fermé dans pare-feu skills), B-5 — 9 variables non documentées (fermé dans CLAUDE.md/AGENTS.md), B-6 — AGENTS.md version périmée (fermé), B-7 — lint rouge sur HEAD (fermé `07ba0f519`). Régression d'intégration entre repli-fournisseur et compagnon-Telegram corrigée : `out_of_credits` était testé **après** `quota_exhausted` dans `provider-failure-speech.ts`, donc un 403 crédits affichait « quota atteint » au lieu de « plus de crédits ». Déplacement de la branche crédits avant la branche quota (`ebb82252e`). `npm run lint` était rouge sur HEAD à cause de 6 erreurs ESLint dans `src/server/mobile/assets/app.js` (variables inutilisées non préfixées par `_`). Renommage en `_e`/`_err` selon le motif `/^_/u` attendu par la règle (`07ba0f519`).
   *Variables d'environnement* : Aucune.
   *Opt-in / défaut* : Correctifs toujours actifs.
-  *Fichiers clés* : `src/channels/provider-failure-speech.ts`, `src/server/mobile/assets/app.js`, `docs/audits/2026-09-06-audit-release-opus.md`.
+  *Fichiers clés* : `src/channels/provider-failure-speech.ts`, `src/server/mobile/assets/app.js`.
   *Preuves* : `tests/channels/provider-failure-speech.test.ts` vert (65 fichiers / 1 587 tests), `npx eslint src/server/mobile/assets/app.js` passe de 6 erreurs à 0.
 
 - **Pare-feu de skills (catalogue de motifs C-3 : droppers encodés, exfiltration, imports dynamiques Python, commentaires HTML)** :
-  Fermeture du trou C-3 relevé lors de l'audit de release (`docs/reports/2026-09/VERIF-SKILL-FIREWALL-OPUS.md`) par enrichissement de `DANGEROUS_PATTERNS` dans `src/security/skill-scanner.ts` (commit `597a89729`). Dix nouveaux motifs spécialisés avec justification intégrée : droppers shell encodés (`base64 -d | sh`, `printf '\xNN' | sh`), imports dynamiques Python (`__import__('os')`, `importlib.import_module()`), accès aux clés privées SSH (`~/.ssh/id_*`), lecture de variables d'environnement sensibles (`.env`), accès aux identifiants cloud et profil CodeBuddy (`~/.aws/credentials`, `~/.codebuddy/*.env`), exfiltration réseau active vers endpoints distants (paramètres `@` ou pipes vers `curl`, `wget`, `nc`, `scp`), et neutralisation des injections ou commandes dissimulées dans les commentaires HTML mono-lignes (cas E01 d'Opus et overrides de prompt).
+  Fermeture du trou C-3 relevé lors de l'audit de release par enrichissement de `DANGEROUS_PATTERNS` dans `src/security/skill-scanner.ts` (commit `597a89729`). Dix nouveaux motifs spécialisés avec justification intégrée : droppers shell encodés (`base64 -d | sh`, `printf '\xNN' | sh`), imports dynamiques Python (`__import__('os')`, `importlib.import_module()`), accès aux clés privées SSH (`~/.ssh/id_*`), lecture de variables d'environnement sensibles (`.env`), accès aux identifiants cloud et profil CodeBuddy (`~/.aws/credentials`, `~/.codebuddy/*.env`), exfiltration réseau active vers endpoints distants (paramètres `@` ou pipes vers `curl`, `wget`, `nc`, `scp`), et neutralisation des injections ou commandes dissimulées dans les commentaires HTML mono-lignes (cas E01 d'Opus et overrides de prompt).
   *Variables d'environnement* : Aucune (protection statique fail-closed intégrée au pare-feu de compétences).
   *Opt-in / défaut* : Actif par défaut dans le scanner de compétences.
-  *Fichiers clés* : `src/security/skill-scanner.ts`, `tests/security/skill-firewall-catalogue.test.ts`, `docs/reports/2026-09/REPARATION-SKILL-FIREWALL-CATALOGUE.md`.
+  *Fichiers clés* : `src/security/skill-scanner.ts`, `tests/security/skill-firewall-catalogue.test.ts`.
   *Preuves* : 49 tests neufs passés dans `tests/security/skill-firewall-catalogue.test.ts` ; campagne sur 191 compétences réelles confirmant 0 basculement de verdict (128 allow, 24 review, 39 quarantine identiques), 0 faux positif et détection de 2 vrais positifs documentés (`github-repo-management`) ; médiane d'exécution de 1,36 s (≤ 1,5 s).
 
 - **Mémoire et identité de Lisa (chemin unique compagnon, histoire par connexion)** :
-  Nouveau module `runCompanionTurn` (`src/companion/companion-turn.ts`) comme unique chemin compagnon, distinct de la voie vocale `defaultReply`. Mémoire par connexion WebSocket dans `ConnectionState.companionHistory` (`handler.ts:130`), limitée à 20 tours, texte seul (jamais d'octets d'image), avec marqueur `kind:'selfie'`, purgée au changement d'identité. Persistance légère opt-out (`CODEBUDDY_MOBILE_HISTORY=false`) dans `~/.codebuddy/companion/mobile-history/<sha256>.json` (permissions 0600, dossier 0700), écriture atomique (MEM1), nom de fichier haché pour éviter toute identité en clair. Relances de selfie via `isLisaSelfieContinuationRequest` acceptant huit familles elliptiques avec trois garde-fous (longueur ≤ 8 mots, mots changeant de sujet, validation « photo de X »). Bloc identité `buildCompanionIdentityBlock` dans l'invite système. Telegram enregistre désormais le selfie servi comme tour de conversation via `rememberCompanionChannelTurn`.
+  Nouveau module `runCompanionTurn` (`src/companion/companion-turn.ts`) comme unique chemin compagnon, distinct de la voie vocale `defaultReply`. Mémoire par connexion WebSocket dans `ConnectionState.companionHistory` (`handler.ts:130`), limitée à 20 tours, texte seul (jamais d'octets d'image), avec marqueur `kind:'selfie'`, purgée au changement d'identité. Persistance légère opt-out (`CODEBUDDY_MOBILE_HISTORY=false`) dans `~/.codebuddy/companion/mobile-history/<sha256>.json` (permissions 0600, dossier 0700), écriture atomique, nom de fichier haché pour éviter toute identité en clair. Relances de selfie via `isLisaSelfieContinuationRequest` acceptant huit familles elliptiques avec trois garde-fous (longueur ≤ 8 mots, mots changeant de sujet, validation « photo de X »). Bloc identité `buildCompanionIdentityBlock` dans l'invite système. Telegram enregistre désormais le selfie servi comme tour de conversation via `rememberCompanionChannelTurn`.
   *Variables d'environnement* : `CODEBUDDY_MOBILE_HISTORY` (défaut `true`).
   *Opt-in / défaut* : Persistance opt-out, reste byte-identique si désactivée.
   *Fichiers clés* : `src/companion/companion-turn.ts`, `src/companion/mobile-history.ts`, `src/companion/lisa-selfie.ts`, `src/companion/companion-history.ts`, `src/companion/companion-channel-profile.ts`.
-  *Preuves* : 29 tests neufs (9 mobile-history, 2 companion-ws-memory, 25 lisa-selfie-continuation + 1 channel-ai-handler), 2896 tests verts au total, rapport `docs/reports/2026-09/REPARATION-PWA-COMPAGNON-MEMOIRE-OPUS.md`.
+  *Preuves* : 29 tests neufs (9 mobile-history, 2 companion-ws-memory, 25 lisa-selfie-continuation + 1 channel-ai-handler), 2896 tests verts au total.
 
 - **Audit installateur inconnu — 5 A / 8 B fermés** :
-  Relecture par Opus (`docs/audits/2026-09-06-audit-installateur-inconnu-opus.md`) sur installation npm pack depuis un HOME vide. **5 A bloquants** : A-1 Node 18 annoncé supporté mais CLI meurt (playwright-core `process.exit(1)` sous Node < 20, `b8ee57cb1`), A-2 `buddy -p` 14 min 27 exit 0 sortie vide (réponse vide non traitée comme échec, `9246d7dc0`), A-3 PWA 500 + trace sous dossier caché (`~/.nvm`, `~/.npm-global`, `5f34b0d06`), A-4 transport natif Ollama câblé sur port 11434 (5 endroits, `1eeb2e3f9`), A-5 anti-stall 120 s incompatible voie locale (TTFT 863 s > 120 s, `1d587cf9b`). **8 B frictions** : B-1 flotte 401 → "Lancez-le avec buddy server" (`df3174e36`), B-2 `buddy run` figé [RUNNING] + trajectory vide (`01ed8d75f`), B-3 emballage 2,7 Go / 18 paquets natifs non compilés (documenté), B-4 `doctor` conseille `npm install better-sqlite3` inapplicable en global (`f717d681b`), B-5 `sensory status` sans URL testée (`16ee82923`), B-6 aucun retour visuel pendant 14-17 min (`e52fb2df1`), B-7 traces + chemins exposés par défaut (`a17fcc0bf`), B-8 documentation jeton fleet token manquante (`e5c188fb5`). INSTALL: 5 A, 8 B — tous fermés.
+  Relecture par Opus sur installation npm pack depuis un HOME vide. **5 A bloquants** : A-1 Node 18 annoncé supporté mais CLI meurt (playwright-core `process.exit(1)` sous Node < 20, `b8ee57cb1`), A-2 `buddy -p` 14 min 27 exit 0 sortie vide (réponse vide non traitée comme échec, `9246d7dc0`), A-3 PWA 500 + trace sous dossier caché (`~/.nvm`, `~/.npm-global`, `5f34b0d06`), A-4 transport natif Ollama câblé sur port 11434 (5 endroits, `1eeb2e3f9`), A-5 anti-stall 120 s incompatible voie locale (TTFT 863 s > 120 s, `1d587cf9b`). **8 B frictions** : B-1 flotte 401 → "Lancez-le avec buddy server" (`df3174e36`), B-2 `buddy run` figé [RUNNING] + trajectory vide (`01ed8d75f`), B-3 emballage 2,7 Go / 18 paquets natifs non compilés (documenté), B-4 `doctor` conseille `npm install better-sqlite3` inapplicable en global (`f717d681b`), B-5 `sensory status` sans URL testée (`16ee82923`), B-6 aucun retour visuel pendant 14-17 min (`e52fb2df1`), B-7 traces + chemins exposés par défaut (`a17fcc0bf`), B-8 documentation jeton fleet token manquante (`e5c188fb5`). INSTALL: 5 A, 8 B — tous fermés.
   *Variables d'environnement* : Aucune (correctifs structurels).
   *Opt-in / défaut* : Correctifs toujours actifs, byte-identique.
-  *Fichiers clés* : `src/codebuddy/providers/ollama-native-transport.ts`, `src/cli/headless-options.ts`, `src/index.ts`, `src/commands/cli/sensory-command.ts`, `src/server/index.ts`, `src/fleet/peer-failover-bridge.ts`, `docs/audits/2026-09-06-audit-installateur-inconnu-opus.md`.
-  *Preuves* : 54 fichiers / 330 tests verts (observability, doctor, server/error-handler, server/middleware, commands/sensory, cli), tsc 0, lint 0, rapport `docs/reports/2026-09/REPARATION-INSTALL-B.md`.
+  *Fichiers clés* : `src/codebuddy/providers/ollama-native-transport.ts`, `src/cli/headless-options.ts`, `src/index.ts`, `src/commands/cli/sensory-command.ts`, `src/server/index.ts`, `src/fleet/peer-failover-bridge.ts`.
+  *Preuves* : 54 fichiers / 330 tests verts (observability, doctor, server/error-handler, server/middleware, commands/sensory, cli), tsc 0, lint 0.
 
 - **Voie locale `buddy -p` avec Ollama hors 11434 — routage, réponse vide, stall adaptatif, indicateur** :
   Routage du transport natif Ollama via `isOllamaEndpoint(baseUrl, env)` unifié (commit `1eeb2e3f9`) : 1) `CODEBUDDY_PROVIDER=ollama` → vrai, 2) origine URL = `OLLAMA_HOST`/`OLLAMA_BASE_URL` → vrai, 3) hôte loopback + sonde `GET /api/tags` 200 ≤ 300 ms avec tableau `models` → vrai, 4) sinon faux. Réponse finale vide en `-p` traitée comme échec avec diagnostic stderr « le modèle n'a rien renvoyé ; provider=… modèle=… durée=…s » et exit ≠ 0 (commit `9246d7dc0`). Anti-stall adaptatif : 120 s **après** le premier token pour la voie locale, calcul `max(120000, promptTokens × CODEBUDDY_LOCAL_PROMPT_MS_PER_TOKEN)` avec plafond `CODEBUDDY_STALL_MAX_MS` (commit `1d587cf9b`). Prompt compact pour `-p` local : budget système 1 500 tokens + 8 outils RAG, opt-out `CODEBUDDY_PROMPT_COMPACT=false` (commit `1d587cf9b`). Indicateur TTY sur stderr « évaluation du prompt… (n s) » toutes les 10 s tant qu'aucun token n'est arrivé, silencieux si stdout non-TTY ou `--quiet`/`CODEBUDDY_QUIET` (commit `e52fb2df1`).
   *Variables d'environnement* : `CODEBUDDY_LOCAL_PROMPT_MS_PER_TOKEN` (défaut 200), `CODEBUDDY_STALL_MAX_MS` (défaut 1200000 = 20 min), `CODEBUDDY_PROMPT_COMPACT` (défaut `true` pour local), `CODEBUDDY_QUIET` (défaut `false`).
   *Opt-in / défaut* : Stall adaptatif et prompt compact actifs pour `-p` local uniquement ; indicateur TTY actif par défaut sur TTY.
   *Fichiers clés* : `src/codebuddy/providers/ollama-native-transport.ts`, `src/cli/headless-options.ts`, `src/index.ts`, `src/config/headless-local-prompt.ts`, `src/cli/headless-prompt-progress.ts`, `src/utils/stream-stall-guard.ts`.
-  *Preuves* : Mesure AVANT 14 min 27 exit 0 vide → APRÈS 252 s exit 0 haïku, 64/64 tests verts ( lot Grok), 771 tests verts (codebuddy, cli, services, agent/execution, donnees-personnelles), tsc 0, lint 0, diff --check 0, rapports `docs/reports/2026-09/REPARATION-HEADLESS-LOCAL-GROK.md` et `VERIF-HEADLESS-AGY.md`.
+  *Preuves* : Mesure AVANT 14 min 27 exit 0 vide → APRÈS 252 s exit 0 haïku, 64/64 tests verts, 771 tests verts (codebuddy, cli, services, agent/execution, donnees-personnelles), tsc 0, lint 0, diff --check 0.
 
 - **Tests BashTool — faux positif de déploiement et isolation environnementale** :
   Correction du faux positif dans `PolicyEngine.isSecretsOrDeployment` (`src/security/policy-engine.ts`) : `deployKeywords` n'est plus testé sur le chemin absolu (`pathStr`) mais uniquement sur la ligne de commande (`cmdStr`), et `rawPath` est retiré de `cmdStr` pour éviter les fuites via arguments `git -C <chemin>`. Isolation de `process.env.CODEBUDDY_NATIVE_SANDBOX` via `delete` dans les hooks `beforeEach`/`afterEach` des suites `bash-tool.test.ts`, `bash-execution-policy.test.ts`, `bash-streaming.test.ts`. Sonde dynamique `sandboxAvailable()` dans `tests/helpers/sandbox-availability.ts` détectant bubblewrap/Landlock/Docker, avec test de garde `tests/security/sandbox-guard.test.ts` vérifiant la correspondance entre détection et capacités réelles. Cause racine identifiée : clone `cb-release-audit-2026-09-06` faisait matcher `release` dans le chemin, déclenchant `needs_approval` pour toute commande.
   *Variables d'environnement* : Aucune (isolation interne aux tests).
   *Opt-in / défaut* : Correctifs toujours actifs, 0 régression.
   *Fichiers clés* : `src/security/policy-engine.ts`, `tests/helpers/sandbox-availability.ts`, `tests/security/sandbox-guard.test.ts`, `tests/tools/bash-*.test.ts`.
-  *Preuves* : 117/117 tests BashTool verts (99 + 13 + 5), suite `tests/tools` 184 passés / 1 701 tests, tsc 0, eslint 0, diff --check 0, rapport `docs/reports/2026-09/REPARATION-TESTS-ENV.md`.
+  *Preuves* : 117/117 tests BashTool verts (99 + 13 + 5), suite `tests/tools` 184 passés / 1 701 tests, tsc 0, eslint 0, diff --check 0.
 
 - **Reconnexion PWA et cache SW v4** :
   Cache Service Worker version 4 (`src/server/mobile/assets/sw.js`) avec gestion améliorée des assets et reconnexion transparente. Mémoire de connexion WebSocket restaurée après reconnexion via `ConnectionState.companionHistory` (≤ 20 tours, texte seul, purgée au changement d'identité). Persistance légère opt-out (`CODEBUDDY_MOBILE_HISTORY=false`) pour la mémoire compagnon entre sessions, stockage sécurisé SHA256 en `~/.codebuddy/companion/mobile-history/<sha256>.json` (0600).
   *Variables d'environnement* : `CODEBUDDY_MOBILE_HISTORY` (défaut `true`).
   *Opt-in / défaut* : Persistance opt-out, reconnexion toujours active.
   *Fichiers clés* : `src/server/mobile/assets/sw.js`, `src/server/websocket/handler.ts`, `src/companion/mobile-history.ts`.
-  *Preuves* : Essai headless avec reconnexion : R1 cite le tour précédent (mémoire restaurée), 2896 tests verts incluant reconnexion, rapport `docs/reports/2026-09/REPARATION-PWA-COMPAGNON-MEMOIRE-OPUS.md` §4.2-4.3.
+  *Preuves* : Essai headless avec reconnexion : R1 cite le tour précédent (mémoire restaurée), 2896 tests verts incluant reconnexion.
 
 - **Photos partagées avec Lisa — album, vie privée, vision locale** :
   Partage de photos comme tour compagnon (pas comme analyse d'image) avec réactions authentiques et questions de suivi. Album partagé sous `~/.codebuddy/companion/photos/` (SHA256, permissions 0600, dossier 0700, plafond `CODEBUDDY_SHARED_PHOTOS_MAX` = 500, éviction FIFO préservant les favorites). Vie privée explicite : en mode `CODEBUDDY_COMPANION_PHOTO_VISION=local`, aucune image n'entre dans la requête LLM (preuve formelle via test unitaire). Métadonnées sidecar anonymisées (hash, receivedAt, surface, captionUser, descriptionLisa, mimeType, bytes). Étanchéité mémoire : photos dans `~/.codebuddy/memory.md` via `photos:recent`, le dépôt `.codebuddy/CODEBUDDY_MEMORY.md` reste vierge. Byte-identique sans pièce jointe. Telegram : photos groupées par `media_group_id` (fenêtre 1,5 s), photo sans légende génère message par défaut. Correctif : prise en compte de `OLLAMA_HOST` dans `attached-image-grounding.ts` et repli `/v1` pour requêtes multimodales.
   *Variables d'environnement* : `CODEBUDDY_COMPANION_PHOTO_VISION` (défaut `local`), `CODEBUDDY_SHARED_PHOTOS_MAX` (défaut 500).
   *Opt-in / défaut* : Vision locale opt-in, album et mémoire toujours actifs.
   *Fichiers clés* : `src/companion/companion-photo.ts`, `src/companion/shared-photos.ts`, `src/companion/attached-image-grounding.ts`, `src/channels/telegram/client.ts`, `src/server/mobile/album.ts`.
-  *Preuves* : 308 fichiers / 3 787 tests verts (dont 40/40 donnees-personnelles), essai live avec moondream : description et souvenir vérifiés, 87 tests neufs, rapports `docs/reports/2026-09/PHOTOS-PARTAGEES-OPUS.md` et `VERIF-PHOTOS-AGY.md`.
+  *Preuves* : 308 fichiers / 3 787 tests verts (dont 40/40 donnees-personnelles), essai live avec moondream : description et souvenir vérifiés, 87 tests neufs.
 
 - **Repli de fournisseur vers modèle local — élagage outils, diagnostic, alias** :
   Élagage dynamique des outils au handoff : transmission de ≤ 6 outils au modèle de repli (au lieu de 60k+ tokens de définitions complètes) pour éviter le débordement de contexte sur fenêtre 32k. `ProviderFailoverExhaustedError` expose l'erreur 429 initiale et chaque échec de cible de la chaîne, évitant le masquage derrière le premier échec. Annonce unifiée : PWA et compagnon notifiés une seule fois du basculement via événement structuré. Alias `CODEBUDDY_LLM_FAILOVER` déprécié (un seul avertissement) et redirigé vers `CODEBUDDY_PROVIDER_FALLBACK` (même chemin). Diagnostic amélioré : le stall adaptatif de premier token n'est activé que lorsque la cible effective du repli est locale (`isEffectiveTargetLocal()`), préservant les 120 s pour le cloud et l'interactif.
   *Variables d'environnement* : `CODEBUDDY_PROVIDER_FALLBACK` (défaut `false`), `CODEBUDDY_FALLBACK_CHAIN` (syntaxe `provider[:model]>…`), `CODEBUDDY_LLM_FAILOVER` (dépriorisé, alias de `CODEBUDDY_PROVIDER_FALLBACK`), `CODEBUDDY_PROVIDER_FALLBACK_LOCAL_ONLY` (défaut `false`).
   *Opt-in / défaut* : Strictement opt-in, défaut OFF.
   *Fichiers clés* : `src/codebuddy/client.ts`, `src/codebuddy/provider-handoff.ts`, `src/providers/provider-failover-policy.ts`, `src/agent/execution/agent-executor.ts`, `src/utils/stream-stall-guard.ts`.
-  *Preuves* : 14 fichiers / 232 tests verts (stream-stall-guard, provider-failover, provider-handoff, agent/execution), 228/228 tests CLAUDE.md vérifiés, rapport `docs/reports/2026-09/VERIF-FAILOVER-AGY.md`.
+  *Preuves* : 14 fichiers / 232 tests verts (stream-stall-guard, provider-failover, provider-handoff, agent/execution), 228/228 tests CLAUDE.md vérifiés.
 
 - **Étude OmniRoute 3.8.49 vs Code Buddy — décision : pas de proxy** :
-  Comparaison architecturale (`docs/audits/2026-09-06-etude-omniroute-failover-agy.md`) révélant que Code Buddy implémente une cascade déclarative applicative intégrée au client, tandis qu'OmniRoute agit comme un proxy universel prédictif multi-stratégies. **Décision** : ne pas intégrer OmniRoute comme proxy, mais conserver l'approche native Code Buddy avec 5 améliorations prioritaires identifiées : 1) élagage dynamique des outils au handoff (déjà implémenté, ≤ 6 outils), 2) journalisation enrichie des échecs de fallback (expose chaque tentative), 3) unification des sous-systèmes de repli (`CODEBUDDY_LLM_FAILOVER` → `CODEBUDDY_PROVIDER_FALLBACK`), 4) notification événementielle vers Lisa/Companion, 5) pré-filtrage proactif basé sur la fenêtre de contexte. Détection réactive confirmée : capture du 429 réel et extraction de `resets_in_seconds`, persistance dans `provider-health.json`, réactivation automatique à expiration. Reprise de session et intégrité de flux respectées.
+  Comparaison architecturale révélant que Code Buddy implémente une cascade déclarative applicative intégrée au client, tandis qu'OmniRoute agit comme un proxy universel prédictif multi-stratégies. **Décision** : ne pas intégrer OmniRoute comme proxy, mais conserver l'approche native Code Buddy avec 5 améliorations prioritaires identifiées : 1) élagage dynamique des outils au handoff (déjà implémenté, ≤ 6 outils), 2) journalisation enrichie des échecs de fallback (expose chaque tentative), 3) unification des sous-systèmes de repli (`CODEBUDDY_LLM_FAILOVER` → `CODEBUDDY_PROVIDER_FALLBACK`), 4) notification événementielle vers Lisa/Companion, 5) pré-filtrage proactif basé sur la fenêtre de contexte. Détection réactive confirmée : capture du 429 réel et extraction de `resets_in_seconds`, persistance dans `provider-health.json`, réactivation automatique à expiration. Reprise de session et intégrité de flux respectées.
   *Variables d'environnement* : Aucune (décision architecturale).
   *Opt-in / défaut* : Cascade déclarative existante, améliorations en cours.
-  *Fichiers clés* : `docs/audits/2026-09-06-etude-omniroute-failover-agy.md`, `src/codebuddy/client.ts`, `src/providers/provider-failover-policy.ts`.
+  *Fichiers clés* : `src/codebuddy/client.ts`, `src/providers/provider-failover-policy.ts`.
   *Preuves* : Essai réel avec quota ChatGPT épuisé → bascule vers Ollama en 1,2 s, `provider-health.json` généré atomiquement, compteur `resetsAt` exact, rapports OmniRoute vérifiés.
 
 - **Moteur `qwenflash` dans `scripts/deleguer.sh`** :
@@ -727,20 +763,18 @@ Repli automatique de fournisseur opt-in, profil de canal léger pour les compagn
   *Fichiers clés* : `scripts/deleguer.sh`.
   *Preuves* : Moteur testé et opérationnel, commit `cd3ea2844` « feat(scripts): moteur qwenflash (Qwen 3.8 Flash via OpenRouter) dans deleguer.sh — essai réel agent headless 17 s, outils OK ».
 
-### SCORE1 — les bancs du jour entrent dans le tableau de bord des modèles (4 septembre 2026)
+### Les bancs du jour entrent dans le tableau de bord des modèles (4 septembre 2026)
 
 
 Le Council savait déjà choisir un modèle par type de tâche, mais ses catégories s'arrêtaient à
-code, français, raisonnement et vision, et les mesures de la journée restaient dans la mémoire du
-pilote. Cinq catégories littéraires (`redaction-fr`, `arbitrage-litteraire`, `jugement-litteraire`,
+code, français, raisonnement et vision, sans enregistrer les mesures de la journée. Cinq catégories littéraires (`redaction-fr`, `arbitrage-litteraire`, `jugement-litteraire`,
 `audit-adversarial`, `relecture-typo`), une inférence FR/EN depuis le prompt, `buddy council
 scoreboard import|best`, et onze mesures sourcées (`docs/benchmarks/2026-09-04-bancs-litteraires.jsonl`).
 Preuve sur le registre réel avec `CODEBUDDY_COUNCIL_ROUTING=true` : « écris le chapitre » → luna,
 « tranche cet arbitrage » → Gemini 3.8 Flash, « juge à l'aveugle » → sol, une requête de code
-inchangée ; sans la variable, la façade de routage est un no-op strict. Mission luna (1 h 40).
-Rapport : `docs/reports/2026-09/REPARATION-SCORE1.md`.
+inchangée ; sans la variable, la façade de routage est un no-op strict.
 
-### DGM6 — les journaux de lanes livrent des chiffres au rejeu des stratégies (4 septembre 2026)
+### Les journaux de lanes livrent des chiffres au rejeu des stratégies (4 septembre 2026)
 
 La source « journaux de lanes » ne produisait que des échecs nommés ; le rejeu contrefactuel des
 stratégies devait supposer le plafond de tours. Des parseurs purs (`delegation-facts.ts`, lecture
@@ -748,11 +782,9 @@ bornée à 256 Ko contre les expressions régulières pathologiques) extraient d
 consommés, plafond, coût réel, plafond de coût, modèle effectif et code de sortie, et la source
 les émet en marqueurs explicites `facts: rounds= limit= cost= outcome= failure=`. Preuve réelle
 sur 857 journaux : le rejeu sait maintenant que la plupart des lanes tournaient à 300 tours (elles
-comptent comme égalités) et n'accepte « 75 tours » que sur les quatre lanes coupées à 50. Mission
-Gemini 3.8 Flash en deux temps (timeout d'API à 50 min, travail abrité puis terminé). Rapport :
-`docs/reports/2026-09/REPARATION-DGM6.md`.
+comptent comme égalités) et n'accepte « 75 tours » que sur les quatre lanes coupées à 50.
 
-### PROMPTBUDGET1 — le prompt système passe de 203 674 à 49 489 caractères (4 septembre 2026)
+### Le prompt système passe de 203 674 à 49 489 caractères (4 septembre 2026)
 
 Personne n'avait mesuré ce qui composait le prompt système : `scripts/measure-system-prompt.ts`
 le fait, hors ligne, bloc par bloc. Verdict : `.codebuddy/TOOLS.md` (134 751 caractères, 66 %)
@@ -762,10 +794,9 @@ fichiers d'interopérabilité (`CLAUDE.md`…) restent servis par le JIT ou en o
 `CODEBUDDY_INCLUDE_INTEROP_CONTEXT=true`. La connaissance passe par `knowledge_search` au lieu
 d'être collée. Quand une troncature reste nécessaire, elle retire des blocs ENTIERS par priorité
 (sécurité > workspace > outils > style > contexte > exemples) et journalise les blocs retirés ;
-l'ancienne coupe aveugle au milieu d'une phrase est supprimée. Mission luna (36 min). Rapport :
-`docs/reports/2026-09/REPARATION-PROMPTBUDGET1.md`.
+l'ancienne coupe aveugle au milieu d'une phrase est supprimée.
 
-### HOMEBACKUP1 — sauvegarde du profil `~/.codebuddy` par liste blanche (4 septembre 2026)
+### Sauvegarde du profil `~/.codebuddy` par liste blanche (4 septembre 2026)
 
 Le profil pèse 1,3 To (images, runtimes) et n'avait aucune copie de secours : ce matin un test a
 vidé `user-settings.json`. `buddy backup create|verify|restore --home` (ou `--scope home|both`)
@@ -774,10 +805,9 @@ d'auto-amélioration, registre CKG) avec plafonds de 5 Mo par fichier et 200 Mo 
 motifs secrets même demandés, rapporte ce qui est sauté et pourquoi, et `restore --confirm`
 garde une copie `.bak` avant tout écrasement. Preuve réelle en lecture seule : 32 fichiers, 66 Ko
 retenus, 179 sautés, aucun secret. Première passe Vibe (drapeau en collision avec `--profile`
-global, quatre tests rouges), réparée par Gemini 3.8 Flash. Rapport :
-`docs/reports/2026-09/REPARATION-HOMEBACKUP1.md`.
+global, quatre tests rouges), réparée par Gemini 3.8 Flash.
 
-### AUDIT-STRAT1 — la couche stratégies attaquée, cinq failles fermées (4 septembre 2026)
+### Audit des stratégies, cinq failles fermées (4 septembre 2026)
 
 Audit adversarial confié à Gemini 3.8 Flash une heure après la livraison : onze attaques contre
 les six promesses de la couche. Cinq failles réelles, toutes corrigées avec un test qui les
@@ -786,15 +816,13 @@ rejoue : des consignes poussant à `bypassPermissions`, `--yolo`, `rm -rf` ou à
 le pare-feu (normalisation avant analyse) ; `activeId()` renvoyait un chemin `../` brut ; un fait
 `rounds=` cité dans du texte libre était cru ; un magasin en lecture seule faisait planter le
 cycle. Le gaming du rejeu est mesuré : la porte s'arrête net à 75 tours dès que le plafond
-couvre les runs. Rapport : `docs/reports/2026-09/AUDIT-STRAT1.md`.
+couvre les runs.
 
-### STRAT1 — la Darwin-Gödel Machine fait évoluer la façon d'exécuter (4 septembre 2026)
+### La Darwin-Gödel Machine fait évoluer la façon d'exécuter (4 septembre 2026)
 
 Quatrième surface apprenable après les leçons, les outils et les skills : la **stratégie
 d'exécution** (plafonds de tours et de coût, niveau de raisonnement, exigences de vérification,
-consignes courtes). Ce sont exactement les réglages que le pilote a dû corriger à la main dans la
-journée (limite de 50 tours en headless, « preuve = tests des fichiers touchés », « commiter après
-chaque point »). Une stratégie est un JSON sous `.codebuddy/strategies/`, jamais du code, validé
+consignes courtes). Une stratégie est un JSON sous `.codebuddy/strategies/`, jamais du code, validé
 par un schéma Zod strict où aucun champ ne peut désactiver un garde-fou. Porte à cinq étages :
 schéma → pare-feu des consignes → lignée → inerte → **empirique** (rejeu contrefactuel
 déterministe sur les faits des runs, test de signe bayésien apparié, garde de coût) ; rien n'est
@@ -802,37 +830,33 @@ gardé sur le schéma seul. Consommée uniquement sous `CODEBUDDY_SELF_IMPROVE_S
 le mode headless prend le plafond de tours de la stratégie quand `--max-tool-rounds` est absent et
 reçoit ses consignes en `<execution_strategy>`. CLI `buddy improve strategies [--apply]
 [--experiences fichier.jsonl]` et `strategies-list` ; le déclencheur d'inactivité l'essaie après
-les outils et les skills. Rapport : `docs/reports/2026-09/RAPPORT-STRAT1.md`.
+les outils et les skills.
 
-### DGM3 — la fitness de l'auto-amélioration passe de 3 à 15 scénarios (4 septembre 2026)
+### La fitness de l'auto-amélioration passe de 3 à 15 scénarios (4 septembre 2026)
 
 Le banc de capacités qui sert de « fitness » à la Darwin-Gödel Machine ne comptait que trois
 vérifications de sous-chaînes. Il en compte quinze, chacune fondée sur un invariant documenté
 (`CLAUDE.md`, `docs/agents.md`) avec sa source, un test d'orthogonalité (aucune leçon ne couvre
 deux scénarios) et de non-trivialité ; le proposeur reste un amorçage déterministe à 0 $, avec
 une voie LLM opt-in `CODEBUDDY_SELF_IMPROVE_PROPOSER=llm`. Preuve réelle dans un clone :
-`buddy improve loop --apply` monte de 0/15 à 15/15 en seize cycles puis s'arrête. Première
-mission de code confiée à Gemini 3.8 Flash (10 min, cinq commits, preuves fournies).
-Rapport : `docs/reports/2026-09/REPARATION-DGM3.md`.
+`buddy improve loop --apply` monte de 0/15 à 15/15 en seize cycles puis s'arrête.
 
-### COST1 — le coût headless dit la vérité (4 septembre 2026)
+### Le coût headless dit la vérité (4 septembre 2026)
 
 `"cost":{"total":0.011604}` sortait pour n'importe quel modèle et n'importe quel volume. Le coût
 est désormais calculé sur l'`usage` renvoyé par le fournisseur, avec un tarif par modèle (Mistral
 ajouté), et trois champs honnêtes : `estimated`, `pricing` (`known` / `unknown` / `subscription`)
-et `billing` (`pay-per-use` / `subscription`) — le forfait ChatGPT rapporte `total: 0`. Seconde
-mission de Mistral Vibe : correctif et tests commités par la lane, tombée ensuite sur une coupure
-réseau après 230 messages. Rapport : `docs/reports/2026-09/REPARATION-COST1.md`.
+et `billing` (`pay-per-use` / `subscription`) — le forfait ChatGPT rapporte `total: 0`.
 
-### DGM2 — la Darwin-Gödel Machine face à l'état de l'art (4 septembre 2026)
+### La Darwin-Gödel Machine face à l'état de l'art (4 septembre 2026)
 
 Audit en lecture seule par Gemini 3.8 Flash avec recherche Web (11 sources arXiv vérifiées,
-13 citations de code vérifiées) : `docs/reports/2026-09/AUDIT-DGM2.md`. Verdict : sécurité
+13 citations de code vérifiées). Verdict : sécurité
 solide, mais fitness famélique (3 scénarios déterministes, proposeur à gabarit — un cycle réel
 dure 0 s), pas de pénalité de descendance ni de filtre de nouveauté, pas de couche d'évolution
 sûre hors `src/`. Huit propositions classées ; les trois [A] partent en missions.
 
-### DISCOVERY1 — un catalogue bouchon ne rabaisse plus une déclaration nominative (4 septembre 2026)
+### Un catalogue bouchon ne rabaisse plus une déclaration nominative (4 septembre 2026)
 
 Le `/v1/models` de Mistral déclare 32 768 et toutes les capacités à `false` pour chaque variante
 Medium (bouchon), et cette valeur écrasait la déclaration nominative `mistral-medium*` (128k) :
@@ -841,29 +865,25 @@ vraie est ignorée (`logger.debug`), et un catalogue hébergé ne rabaisse jamai
 nominative — il ne remplace qu'une estimation de famille ; seul un runtime local (Ollama, LM Studio,
 vLLM) peut abaisser. Fixture rejouant Medium (bouchon) et Magistral (sincère) ; le budget système
 de `mistral-medium-latest` revient à 32 000 jetons sans `CODEBUDDY_MAX_CONTEXT`.
-Rapport : `docs/reports/2026-09/REPARATION-DISCOVERY1.md`.
 
-### MODELLABEL1 — en headless, le JSON annonce le modèle qui a vraiment répondu (4 septembre 2026)
+### En headless, le JSON annonce le modèle qui a vraiment répondu (4 septembre 2026)
 
 `buddy -m gpt-6-astra -p …` rendait `"model":"gpt-6-astra"` alors que le provider ChatGPT avait
 remplacé en silence par `gpt-5.6-sol` (avertissement visible seulement sous `VERBOSE`). Le
 provider mémorise désormais le modèle réellement envoyé, le client le lit aussi sur le chemin
 streaming (celui du headless), la sortie JSON porte `model` = effectif et `requestedModel`
-quand ils diffèrent, et le repli est annoncé une fois sur stderr sans mode verbeux. Première
-mission confiée à Mistral Vibe (abonnement Pro, 0 $) — livrée sans commit ni preuve, complétée
-par le pilote. Rapport : `docs/reports/2026-09/REPARATION-MODELLABEL1.md`.
+quand ils diffèrent, et le repli est annoncé une fois sur stderr sans mode verbeux.
 
-### CIFIX1 — la CI de `main` : les deux familles encore rouges partout (4 septembre 2026)
+### La CI de `main` : les deux familles encore rouges partout (4 septembre 2026)
 
 Le balayage d'installation (`scripts/balayage-installation.sh`) résout `node`, `npm`, `env` et
 `sleep` avant `env -i` (le PATH vierge est conservé, les runners GitHub n'ont pas `node` dans
 `/usr/bin`) et remplace `timeout` GNU, absent de macOS, par un chien de garde portable. Le test
 d'injection d'environnement du shell interactif choisit sa fixture (POSIX ou PowerShell) par
 `getShellConfiguration()`, le chemin Windows étant exercé par un mock sans exemption CI. Le
-PTY macOS reste documenté, pas corrigé à l'aveugle. Diagnostic complet des six journaux CI
-dans `docs/reports/2026-09/RAPPORT-CIMAIN1.md`, réparation dans `REPARATION-CIFIX1.md`.
+PTY macOS reste documenté, pas corrigé à l'aveugle.
 
-### TESTWRITE1 — la suite Vitest écrivait dans le `.codebuddy/` réel (4 septembre 2026)
+### La suite Vitest écrivait dans le `.codebuddy/` réel (4 septembre 2026)
 
 Deux coupables mesurés (`strace`) : `tests/memory/memory-provider.test.ts` instanciait les
 adaptateurs réseau sans option, dont le repli local résout le singleton mémoire sur
@@ -873,9 +893,9 @@ mockait `fs` partiellement pendant que `atomic-write.ts` utilisait le vrai `open
 pourtant verts). Le même mécanisme a vidé le `user-settings.json` de l'auteur. Options
 injectables sans changer les défauts, tests sous `mkdtemp`, et un `globalSetup`
 `tests/hygiene/no-repo-writes-global-setup.ts` qui prend l'empreinte des deux fichiers avant
-la suite et rougit si elle change. Rapport : `docs/reports/2026-09/REPARATION-TESTWRITE1.md`.
+la suite et rougit si elle change.
 
-### IDLINKS1 — des dizaines de temporaires `identity-links.json.tmp.*` orphelins (4 septembre 2026)
+### Des dizaines de temporaires `identity-links.json.tmp.*` orphelins (4 septembre 2026)
 
 Trois causes : `IdentityLinker` réécrivait un contenu inchangé à chaque `link()` rapproché
 (jusqu'à seize temporaires concurrents), `writeFileAtomic` ne pouvait pas nettoyer un
@@ -883,18 +903,18 @@ temporaire laissé par un processus tué entre `open` et `rename`, et deux tests
 écrivaient dans le vrai `~/.codebuddy/identity-links.json` de la machine (leurs fixtures s'y
 trouvaient). Désormais : pas d'écriture si le contenu sérialisé est identique, écritures
 coalescées, nettoyage des orphelins au démarrage journalisé une fois, tests isolés sous un
-répertoire temporaire. Rapport : `docs/reports/2026-09/REPARATION-IDLINKS1.md`.
+répertoire temporaire.
 
-### GF3FIX — les deux ouverts de la revue GF3 (4 septembre 2026)
+### Deux points restants de la revue de confidentialité (4 septembre 2026)
 
 La capacité `localGpu` des trois outils vidéo accepte des alias génériques
 (`local_gpu`, `localGpuAvailable`, `local_gpu_available`) — jamais l'ancienne clé
 propre à une machine, qui reste non lue et le dit dans le schéma. Le garde-fou
 données personnelles attrape désormais les adresses privées écrites avec des tirets
 (la forme que `derivePeerId` produit), fixture isolée mutation-testée ; le dépôt
-suivi n'en contient aucune. Rapport : `docs/reports/2026-09/REPARATION-GF3FIX.md`.
+suivi n'en contient aucune.
 
-### PERSONA1 — huit tests rouges qui lisaient l'état réel de la machine (4 septembre 2026)
+### Huit tests rouges qui lisaient l'état réel de la machine (4 septembre 2026)
 
 `tests/enhanced-memory.test.ts`, `tests/persona-manager.test.ts` et `tests/persona-handler.test.ts`
 étaient rouges sur `main` et sur la branche de travail : le magasin de mémoire fixait
@@ -902,9 +922,9 @@ suivi n'en contient aucune. Rapport : `docs/reports/2026-09/REPARATION-GF3FIX.md
 personnalité persistée de l'utilisateur avant celle du test (prouvé par `strace -f -e openat`).
 `EnhancedMemory({ dataDir })` et `PersonaManager({ persistActivePersona: false })` rendent
 les tests hermétiques ; les défauts de production sont inchangés et prouvés tels. Les trois
-fichiers restent verts avec un faux HOME peuplé. Rapport : `docs/reports/2026-09/REPARATION-PERSONA1.md`.
+fichiers restent verts avec un faux HOME peuplé.
 
-### STT2 — sherpa-rs rendait un transcript vide sur le robot (4 septembre 2026)
+### Sherpa-rs rendait un transcript vide sur le robot (4 septembre 2026)
 
 Depuis le 03/09, chaque phrase entendue passait par le repli faster-whisper : le
 routage Rust du capteur rejetait à tort le pin de langue `fr` (jugé « non
@@ -914,21 +934,20 @@ désormais la raison (code de sortie, stderr, durée, signal) et, après trois v
 consécutifs, annonce une seule fois « sherpa-rs inactif » au lieu d'un avertissement
 par phrase. Prouvé sur un WAV réel de 9 s (transcription non vide en 2,0 s) puis en
 production : `STT ready requested=sherpa-rs effective=sherpa-rs language=fr`.
-Rapport : `docs/reports/2026-09/REPARATION-STT2.md`.
 
-### PRIV3 — les résidus « à nettoyer » de la revue AGYSEC2 (4 septembre 2026)
+### Les résidus « à nettoyer » de la revue de sécurité (4 septembre 2026)
 
 Chemins d'espaces de travail privés retirés de 11 documents et 15 commentaires
 source, ancien nom du moteur reformulé dans deux rapports (les identifiants
 réellement exécutés sont signalés, pas touchés), soldes et paliers d'abonnement
 reformulés, dernier fragment tireté d'une adresse du maillage privé corrigé. Le
 garde-fou `tests/security/donnees-personnelles.test.ts` gagne trois motifs et
-retrouve les dix témoins supprimés par PRIV2 (31 tests, chaque témoin
+retrouve les dix témoins supprimés lors de l’anonymisation (31 tests, chaque témoin
 mutation-testé) — il a aussitôt attrapé quatre fichiers ajoutés le matin même
-(rapports GF3 et BASHSTREAM1, table de coordination, fixture de test), nettoyés
-avant fusion. Rapport : `docs/reports/2026-09/REPARATION-PRIV3.md`.
+(deux rapports, table de coordination, fixture de test), nettoyés
+avant fusion.
 
-### BASHSTREAM1 — le premier appel d'outil d'un tour perdait ses arguments sur MiniMax (4 septembre 2026)
+### Le premier appel d'outil d'un tour perdait ses arguments sur MiniMax (4 septembre 2026)
 
 En headless sur MiniMax M3 (GMI), chaque `bash` échouait « Streaming execution
 error: Unexpected end of JSON input » alors que les autres outils passaient.
@@ -938,9 +957,9 @@ appel du tour (bash, par hasard) gardait des arguments vides pendant qu'un objet
 orphelin absorbait les siens. Fusion par index dès le premier chunk ; test qui
 rejoue les deltas réels capturés ; reproduit avant (5 échecs / 7) et après (0 / 5)
 sur GMI. Le trou de tableau laissé en position 0 est compacté par le filtre de
-l'exécuteur avant toute exécution. Rapport : `docs/reports/2026-09/REPARATION-BASHSTREAM1.md`.
+l'exécuteur avant toute exécution.
 
-### DOCTOR1 — `buddy doctor --fix` choisit un modèle Ollama et le justifie (4 septembre 2026)
+### `buddy doctor --fix` choisit un modèle Ollama et le justifie (4 septembre 2026)
 
 `--fix` écrivait le premier modèle listé (un `rag` de 15 Go). Il choisit désormais
 parmi les modèles installés selon un critère explicite — appel d'outils supporté,
@@ -949,12 +968,11 @@ vision seule — et dit pourquoi en une ligne ; sans candidat, il le dit au lieu
 d'écrire un choix. `/batch` (sous-agents multiplexés, `CODEBUDDY_BATCH_CONCURRENCY`)
 et `buddy improve` (opt-in `CODEBUDDY_SELF_IMPROVE`, `propose-only` par défaut)
 entrent dans `README.md` et `docs/getting-started.md`, avec un test de présence.
-Rapport : `docs/reports/2026-09/REPARATION-DOCTOR1.md`.
 
-### GF3 — PRIV2 relu hunk par hunk : trois régressions fermées (4 septembre 2026)
+### Trois régressions corrigées après anonymisation (4 septembre 2026)
 
 Une revue en lecture seule (Claude opus) des 169 hunks de code et de tests
-touchés par PRIV2 en classe 97 tests cohérents, 28 doc, 43 valeurs exécutées
+touchés par l’anonymisation en classe 97 tests cohérents, 28 doc, 43 valeurs exécutées
 dont trois régressions réelles, toutes fermées : le miroir des actifs refuse
 de démarrer si sa destination par défaut n'existe pas et que `MIROIR_DEST`
 n'est pas posé (au lieu de recopier 40 Go dans un arbre neuf) ; les motifs de
@@ -963,10 +981,9 @@ spoke A2A « toujours allumé » se configurent par `CODEBUDDY_A2A_ALWAYS_ON_SPO
 `codebuddy-flow-daily` refuse de démarrer sans `FLOW_PROJECT_URL`
 (`~/.codebuddy/flow.env`) au lieu de viser un projet vide. Restent : la clé
 `capacity.localGpu` sans alias de l'ancien nom (appels privés à mettre à jour) et
-dix témoins du garde-fou données personnelles à restaurer (lane PRIV3).
-Rapport : `docs/reports/2026-09/RAPPORT-GF3.md`.
+dix témoins du garde-fou données personnelles à restaurer.
 
-### IMPROVE2 — les trois ouverts d'IMPROVE1 (4 septembre 2026)
+### Trois corrections de l’auto-amélioration (4 septembre 2026)
 
 `CODEBUDDY_MAX_CONTEXT` est enfin honoré par Ollama : le serveur ignore
 `num_ctx` sur `/v1/chat/completions` et ne l'honore que sur `/api/chat`, d'où
@@ -984,7 +1001,7 @@ Flow » avec espace fine insécable, compositeur hors viewport. Le pilote
 s'adapte (viewport élargi par émulation, projet rétabli avant la lecture du
 compteur, attente de l'éditeur) ; prise réelle vérifiée.
 
-### PRIV2 — plus rien de l'infrastructure de l'auteur dans le dépôt (4 septembre 2026)
+### Plus rien de l'infrastructure de l'auteur dans le dépôt (4 septembre 2026)
 
 130 fichiers : adresses privées remplacées par des plages de documentation ou
 `<ip-du-hub>`, nom de machine devenu `hub` (flotte) ou `localGpu` (média, schémas
@@ -995,42 +1012,42 @@ Le garde-fou gagne cinq motifs, cinq fixtures et une liste d'exemptions nommée 
 réécrit pour les valeurs propres à la branche ; celles présentes dans `main`
 depuis l'été y restent.
 
-### VERIFIX3A — dix-sept harnais qui ne gardaient qu'« un appel » (4 septembre 2026)
+### Dix-sept harnais qui ne gardaient qu'« un appel » (4 septembre 2026)
 
-Les tests réalignés après MEM1 assertent désormais le contrat réel : chemin
+Les tests réalignés après le changement d’écriture atomique assertent désormais le contrat réel : chemin
 exact, contenu sérialisé, mode `0o600`, exception levée, permissions, latence
 mesurée. 72 mutations rouges, 34 tests nets ajoutés, aucun fichier `src/`
 modifié. Trois doubles de test corrigés au passage (un `mode` jeté, un scoreboard
 de latence figé, une contamination d'espions).
 
-### BATCHFIX1 — le résumé de `/batch` dit vrai (4 septembre 2026)
+### Le résumé de `/batch` dit vrai (4 septembre 2026)
 
 Les unités de vérification, qui n'écrivent rien par nature, étaient comptées
 « FAIL » par la garde « pas de done sans fichier modifié ». `BatchUnit.verifyOnly`
 les distingue ; la garde reste stricte pour les écritures. Prouvé sur Ollama :
 « 2/5 (3 failed) » devient « 4/4 (0 failed) ».
 
-### SERV2 — `usage` réel, un seul port, CORS dit vrai (4 septembre 2026)
+### `usage` réel, un seul port, CORS dit vrai (4 septembre 2026)
 
 `/v1/chat/completions` renvoie les compteurs du fournisseur : le flux ne
 demandait jamais `stream_options.include_usage` et jetait le chunk d'usage, ce
-qui laissait aussi les métriques TTFT1 sans `inputTokens`. Repli honnête marqué
+qui laissait aussi les mesures du délai avant le premier jeton sans `inputTokens`. Repli honnête marqué
 `usage.estimated: true` (`CODEBUDDY_STREAM_USAGE=false`). `buddy server` ouvre
 un seul port avec `/ws` dessus : neuf documents corrigés, test qui rougit si
 l'un d'eux redit « 3001 ». Une origine non listée reçoit 200 sans
 `Access-Control-Allow-Origin` ; le 403 n'existe que sur le WebSocket, la doc le
 dit désormais.
 
-### VERIFIX3B / DELEGVERIF — suites de VERIF3 et du juge NVIDIA (4 septembre 2026)
+### Vérification des délégations et du juge NVIDIA (4 septembre 2026)
 
 Dix fixtures isolées supplémentaires pour le garde-fou de données personnelles,
 ordre FIFO discriminé pour `/swarm` et `/team`, argv réels de `worktree add`
 assertés, entrée `git -C` en lecture prouvée utile. Les huit points du juge
-NVIDIA sur DELEG3 ont été vérifiés par un Claude : six faux avec preuve, un vrai
+NVIDIA sur les délégations ont été revus : six faux avec preuve, un vrai
 corrigé — les paramètres du parent ne sont plus transmis tels quels au Verifier
 délégué —, un test de sérialisation renforcé.
 
-### INCONNU1 — installation depuis la branche poussée, à l'aveugle (4 septembre 2026)
+### Installation depuis la branche poussée, à l'aveugle (4 septembre 2026)
 
 Un Claude a rejoué le parcours README + getting-started sur un clone GitHub :
 install, build, typecheck, `buddy doctor`, headless Ollama avec `-o` et
@@ -1040,17 +1057,16 @@ install, build, typecheck, `buddy doctor`, headless Ollama avec `-o` et
 réussies comme « FAIL », `doctor --fix` choisit un modèle de 15 Go sans critère,
 `/batch` et `improve` absents des pages d'entrée.
 
-### VERIF3 — 105 mutations sur les fusions de la nuit (4 septembre 2026)
+### 105 mutations sur les fusions de la nuit (4 septembre 2026)
 
 Vérification adverse par un Claude : 51 mutations rougissent comme attendu,
 54 restent vertes, regroupées en 21 trouvailles. Tiennent : la frontière `ask`
 de `git -C`, l'expansion du tilde, HOME dans Docker, l'override `/swarm`, la
-concurrence 1, l'annulation descendante, dm-pairing fail-closed, l'hermétisme
-BRANCH1. À fermer : onze harnais MEMFIX qui n'assertent qu'« un appel a eu
+concurrence 1, l'annulation descendante, dm-pairing fail-closed, l’isolation des tests Git. À fermer : onze tests de mémoire qui n'assertent qu'« un appel a eu
 lieu », dix motifs du garde-fou sans fixture isolée, le FIFO non discriminé par
-les tests DELEG2 (rapport `docs/reports/2026-09/RAPPORT-VERIF3.md`).
+les tests de délégation.
 
-### DELEG3 — QualityGate et Verifier multiplexés (4 septembre 2026)
+### QualityGate et Verifier multiplexés (4 septembre 2026)
 
 CodeGuardian et SecurityReview tournent en deux délégués parallèles (bornés à
 2), résultats multiplexés et agrégés comme avant ; un délégué qui jette ou
@@ -1058,7 +1074,7 @@ dépasse son budget donne une « revue incomplète », jamais un faux vert. Le
 Verifier passe par un délégué à contexte neuf, budget 6 tours / 0,50 USD /
 16K tokens, et ne confirme toujours pas sans oracle. Prouvé sur Ollama.
 
-### SWARMFIX1 — dernier rouge du balayage et un test qui écrivait dans le dépôt (4 septembre 2026)
+### Dernier rouge du balayage et un test qui écrivait dans le dépôt (4 septembre 2026)
 
 `swarm-handler.test.ts` prouve désormais le routage de `/swarm` par les délégués
 avec l'override de stratégie honoré (mutation rouge). Le test `CC14 SpawnOptions`
@@ -1066,19 +1082,18 @@ omettait `projectRoot` et faisait écrire `completeAgent` dans
 `.codebuddy/agent-memory/alice/MEMORY.md` du dépôt réel : fixture isolée, code
 produit inchangé.
 
-### MEMFIX2 — 32 harnais de tests réalignés sur les écritures atomiques (4 septembre 2026)
+### 32 harnais de tests réalignés sur les écritures atomiques (4 septembre 2026)
 
-Le premier balayage complet depuis MEM1 (~34 800 tests) a trouvé 33 fichiers
+Le premier balayage complet depuis le changement d’écriture atomique (~34 800 tests) a trouvé 33 fichiers
 rouges, tous de la même famille : mocks de `fs` périmés par le passage aux
 écritures atomiques. Réalignés en deux lots, sans affaiblir une assertion
 (mutation prouvée par fichier). Un vrai défaut trouvé au passage : l'appairage
 DM échoue désormais fermé sur une liste d'autorisation corrompue au lieu de la
 considérer vide.
 
-### MEMFIX1 / VERIFIX2 / DOCFIX3 (4 septembre 2026)
+### Écriture atomique, délégation et documentation (4 septembre 2026)
 
-Le harnais de `profile-manager.test.ts` est réaligné sur les écritures atomiques
-de MEM1 (13 échecs, zéro défaut de production). L'admission FIFO des délégués et
+Le harnais de `profile-manager.test.ts` est réaligné sur les écritures atomiques (13 échecs, zéro défaut de production). L'admission FIFO des délégués et
 chaque motif du garde-fou de données personnelles sont désormais couverts
 isolément. Cinq corrections documentaires vérifiées dans le code : `/batch`
 lance des agents complets, le bac à sable natif est opt-in, les variables
@@ -1086,7 +1101,7 @@ lance des agents complets, le bac à sable natif est opt-in, les variables
 `CODEBUDDY_BATCH_MAX_ROUNDS` sont listées, `buddy improve tools|skills` est
 documenté.
 
-### HEADLESS2 — `bash` s'exécute enfin en headless `dontAsk` (4 septembre 2026)
+### `bash` s'exécute enfin en headless `dontAsk` (4 septembre 2026)
 
 Les lectures `git -C <chemin>` étaient classées `ask` par la politique
 d'exécution, donc refusées sans terminal (« Approval requires an interactive
@@ -1096,36 +1111,28 @@ chemins protégés en `~` (`~/.ssh`) sont bloqués après expansion ; le bac à 
 Docker conserve `HOME` et monte les dépendances en lecture seule. Reproduit et
 prouvé sur Ollama, refus dangereux conservés.
 
-### BRANCH1 — un test créait deux copies du dépôt à la racine (4 septembre 2026)
+### Un test créait deux copies du dépôt à la racine (4 septembre 2026)
 
 `worktree-handlers.test.ts` mockait mal `git` et `fs` et laissait `git worktree
 add` créer `branch/` et `feature-branch/` (593 Mo chacun) dans le dépôt réel, ce
 qui faisait ensuite rougir des centaines de tests ramassés en double. Test
 hermétique.
 
-### VERIF2 — mutation des fusions du soir (4 septembre 2026)
+### Mutation des fusions du soir (4 septembre 2026)
 
-Plus de vingt mutations sur DELEG1, SERV1, SANDBOX1, IMPROVE1, TAUTFIX1 et PRIV1.
+Plus de vingt mutations sur les délégations, le serveur, le bac à sable, l’auto-amélioration, les tests et la confidentialité.
 Deux restées vertes, à couvrir : l'ordre FIFO des délégués avec plusieurs
 waiters et chaque motif du garde-fou de données personnelles pris isolément.
 
-### DELEG2 — `/swarm` et `/team` multiplexés (3 septembre 2026)
+### `/swarm` et `/team` multiplexés (3 septembre 2026)
 
-`/swarm` et `/team run` passent par les délégués légers de DELEG1 : flux
+`/swarm` et `/team run` passent par les délégués légers : flux
 étiqueté FIFO, concurrence par défaut inchangée à 1, budgets réduits, annulation
 descendante, un équipier qui jette ne tue pas la session. Endpoint Ollama local
 normalisé. Prouvé sur Ollama avec deux workers chevauchés (45,96 s mur).
 QualityGate et Verifier restent sur l'ancien chemin.
 
-### RANG1 — les rapports de lanes quittent la racine (3 septembre 2026)
-
-121 rapports `RAPPORT-*`, `REPARATION-*`, `REVUE-*`, `AUDIT-*`, `BILAN-*`, `BANC-*`
-déplacés vers `docs/reports/<AAAA-MM>/` selon leur date d'ajout, références
-réparées (docs, tests, scripts, coordination), convention dans
-`docs/reports/README.md`. La racine ne garde que README, CHANGELOG, CLAUDE,
-AGENTS, CONTRIBUTING, SECURITY et CODE_OF_CONDUCT.
-
-### FLOWFIX1 — le pilote Flow/Veo soumet à nouveau (3 septembre 2026)
+### Le pilote Flow/Veo soumet à nouveau (3 septembre 2026)
 
 Cause : le bouton « Créer » reste `aria-disabled="true"` tant que l'éditeur
 Slate n'a pas le prompt dans son propre modèle ; `Input.insertText` ne
@@ -1135,7 +1142,7 @@ no-op. Correctif dans `flow-crame.py` : saisie caractère par caractère via
 épinglé (l'onglet dérivait vers un autre projet), faux « Échec » pendant la
 génération corrigé. Prouvé par deux clips Veo 3.1 Quality réels (8 s, 720p).
 
-### DELEG1 — sous-agents légers multiplexés (3 septembre 2026)
+### Sous-agents légers multiplexés (3 septembre 2026)
 
 `src/agent/delegation/thread-delegation.ts` : un délégué léger par sous-agent
 (contexte borné, canal d'entrée asynchrone, flux de sortie étiqueté et
@@ -1147,7 +1154,7 @@ modèle chargé. Coût honnête : 31 s par agent complet contre 1,5 s en complé
 simple. Le Verifier ne confirme plus depuis la prose du modèle sans oracle
 (fail-closed), test aligné.
 
-### PRIV1 — plus rien de privé dans le dépôt public (3 septembre 2026)
+### Plus rien de privé dans le dépôt public (3 septembre 2026)
 
 200 fichiers assainis : chemins de home en `~/…`, `$HOME` ou `os.homedir()`,
 noms de dépôts privés remplacés par des désignations neutres, test de
@@ -1155,13 +1162,13 @@ documentation MCP généralisé. Le garde-fou `donnees-personnelles` couvre
 désormais les chemins de home et ces noms (rouge sur 196 fichiers avant, vert
 après).
 
-### TAUTFIX1 — trois tests qui ne pouvaient plus rougir (3 septembre 2026)
+### Trois tests qui ne pouvaient plus rougir (3 septembre 2026)
 
 La porte de sécurité relationnelle du compagnon est exercée sur le raffinement
 LLM, la garde « pas de done sans fichier modifié » de `/batch` décide seule, et
 le rendu `▶` du thème actif est assertionné. Chaque contrat prouvé par mutation.
 
-### SERV1 — le serveur branché par un inconnu (3 septembre 2026)
+### Le serveur branché par un inconnu (3 septembre 2026)
 
 `/v1/chat/completions` renvoie des erreurs honnêtes (`max_tokens` absurde, `tools`
 non supportés, modèle inconnu) au lieu d'un 200 avec une excuse dans le texte ; le
@@ -1171,28 +1178,28 @@ recouvre plus un échec par `completed` ; l'AgentCard est publique ; le 429 port
 `Retry-After` et `X-RateLimit-*`. Écarts assumés et documentés : un seul port,
 CORS HTTP sans 403, `usage.prompt_tokens` estimé.
 
-### IMPROVE1 — auto-amélioration en vrai (3 septembre 2026)
+### Auto-amélioration en vrai (3 septembre 2026)
 
 Le pare-feu de compétences met en quarantaine un jailbreak caché dans un
 commentaire HTML ou coupé sur plusieurs lignes ; le proposeur d'outils ne voit
 jamais les cas held-out (prouvé) ; la porte G4 couvre les suites d'espaces ; les
 tests unitaires ne persistent plus d'outils dans le workspace.
 
-### VERIF1 / VERIFIX1 — vérification par mutation des fusions du jour (3 septembre 2026)
+### Vérification par mutation des fusions du jour (3 septembre 2026)
 
-17 mutations sur GK34, GK35, GK36 et FLOTTE1 : 12 rougissent, 5 restaient vertes.
+17 mutations sur quatre groupes de tests : 12 rougissent, 5 restaient vertes.
 Fermées : `verify` du journal de lanes refuse un `prev_hash` faux et deux journaux
 recollés ; le vrai `buddy -p "/batch"` et `/swarm` sont routés sans passer par le
 LLM ; les trois filtres d'accueil (XML, `/100`, auto-évolution) sont testés
 isolément ; l'import MCP prouve l'absence de doublon dans le JSON écrit.
 
-### MCPFIX1 — douze tests MCP dormants (3 septembre 2026)
+### Douze tests MCP dormants (3 septembre 2026)
 
 Douze harnais périmés (`mcp-agent-server`, `client`) réalignés sur les contrats
 actuels, chacun prouvé par un cycle vert → rouge → vert ; aucun défaut de
 production derrière.
 
-### SANDBOX1 — bac à sable noyau pour `bash` (3 septembre 2026)
+### Bac à sable noyau pour `bash` (3 septembre 2026)
 
 `CODEBUDDY_NATIVE_SANDBOX` confine les commandes shell après confirmation,
 sans Docker : Bubblewrap si les user namespaces marchent, sinon Landlock,
@@ -1200,7 +1207,7 @@ sinon `sandbox-exec` sur macOS. Variable absente = spawn inchangé. Variable
 posée et confinement impossible = refus honnête, jamais d'exécution en clair.
 `buddy doctor` affiche une ligne de capacité.
 
-### GK33 — modes de recherche en vrai (3 septembre 2026)
+### Modes de recherche en vrai (3 septembre 2026)
 
 `buddy research --deep/--storm` n’affiche plus le bandeau Wide Research. Les
 `[n]` dont la source ne contient pas l’idée sont retirés ; un dump
@@ -1212,7 +1219,7 @@ hors-sujet (vérifié live, Ollama `qwen3:4b-instruct`, $0).
 
 **« Code Buddy 2 ».** 575 commits depuis la 1.8.0 : 151 fonctionnalités, 158 correctifs,
 219 commits de tests et de documentation. **Aucune rupture de compatibilité** — pas un seul
-`BREAKING CHANGE`, et les dix innovations de la campagne CB2 restent opt-in : sans leur variable
+`BREAKING CHANGE`, et les dix innovations de la version 2 restent opt-in : sans leur variable
 d'environnement, le comportement est identique à celui de la 1.8.0. Le passage à 2.0.0 marque
 un changement de nature, pas d'interface.
 
@@ -1236,8 +1243,8 @@ un « mouvement » toutes les 8 s, un cliché noir décrit par le modèle de vis
   `BUDDY_VISION_PERSON_LOST_SECS` ; cerveau : clichés sombres ignorés, au plus
   `CODEBUDDY_VISION_MAX_ANALYSES_PER_MIN` analyses, percepts sombres jamais promus en mémoire.
 - **Conversation (opt-in)** : fin de tour plus courte, aperçus de transcription, backchannel
-  local annulable, réflexe « pardon ? » sous 0,55 de confiance (CONV1) ; barge-in acoustique
-  avec anti-fuite adaptatif et reprise après interruption (CONV2) ; tampon de gigue (VOIX4).
+  local annulable, réflexe « pardon ? » sous 0,55 de confiance ; barge-in acoustique
+  avec anti-fuite adaptatif et reprise après interruption ; tampon de gigue.
 - **Trous prouvés par revue Gemini puis fermés** : 8 en mémoire/compagnon (photo caméra
   envoyée au mauvais chat, sauvegardes concurrentes fusionnées sous verrou, rappel one-shot,
   préférences épinglées, état relationnel borné…), 8 en sécurité (outil pair hors workspace,
@@ -1370,12 +1377,11 @@ une par une.
   un script narré manquant par une transcription automatique — celle qui écrit « Deeppsych » pour
   DeepSeek. Un pipeline média échoue bruyamment ou produit juste, jamais faux en silence.
 
-## Unreleased — « Code Buddy 2 » campaign (2026-07-16)
+## Unreleased — Code Buddy 2 (2026-07-16)
 
-Ten opt-in innovations landed as one campaign — each spec'd (`docs/specs/cb2/`), developed by an
-autonomous Codex (gpt-5.6-sol) wave in an isolated worktree, independently verified (typecheck +
-209 targeted tests), then merged sequentially. Without their env vars, behavior is unchanged.
-Index: [`docs/cb2/README.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/cb2/README.md).
+Ten opt-in features were tested together (typecheck and 209 targeted tests).
+Without their env vars, behavior is unchanged.
+Index: [`docs/cb2/README.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/cb2/README.md).
 
 ### Features
 
@@ -1675,7 +1681,7 @@ once it reaches `1.0.0`.
 Post-1.0 work tracked in the V1.1 roadmap: OpenAPI spec (WS8-T2),
 GitNexus integration (WS2), central Policy Engine + PII lint (WS5). See
 the private handover repository's proposals and the V1.x roadmap section of
-[`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/fleet-guide.md).
+[`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/fleet-guide.md).
 
 ### Added — Multi-LLM registry: list, auto-failover & ensemble (2026-06-18)
 
@@ -1731,7 +1737,7 @@ the private handover repository's proposals and the V1.x roadmap section of
 - **Screenpipe `screen_memory`** — the client now sends an optional
   `Authorization: Bearer` header (`SCREENPIPE_API_KEY`) required by recent
   Screenpipe `/search`; validated end-to-end (real OCR recall). See
-  [`docs/screen-capture-and-ai.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/screen-capture-and-ai.md).
+  [`docs/screen-capture-and-ai.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/screen-capture-and-ai.md).
 
 ### Added — real channel transports (2026-06-14)
 
@@ -1790,7 +1796,7 @@ the private handover repository's proposals and the V1.x roadmap section of
   dependency); degrades to the honest send-only state when the SDK is absent.
 
 > Parity vs Hermes Agent / OpenClaw: **15 covered / 4 covered-partial / 1 partial
-> / 0 gap** — see [`docs/hermes-openclaw-parity.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/hermes-openclaw-parity.md).
+> / 0 gap** — see [`docs/hermes-openclaw-parity.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/hermes-openclaw-parity.md).
 
 ## [1.1.0] — 2026-06-11
 
@@ -1878,7 +1884,7 @@ The continuity workstream from the modernization plan, V1.1's first lot:
 - **QA report** (retiré de l'arbre public, `f05008ba`) — GA confirmed; open findings: Ollama `num_ctx` guard
   (V1.1), 9 machine-coupled tests to `skipIf` (V1.1).
 - **Docs** — local-model agentic checklist in
-  [`docs/providers.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/providers.md) (provider forcing, `qwen3*`
+  [`docs/providers.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/providers.md) (provider forcing, `qwen3*`
   tool support, Ollama `num_ctx`), FAQ updated to GA status.
 
 ---
@@ -2006,7 +2012,7 @@ Engine) is reclassified to the V1.1 roadmap and no longer blocks the tag.
     mirroring `buddy flow`. Tolerant JSON parsing falls back to one coarse story so
     the command never hard-crashes on model output.
   - 19 new tests (store artifacts/approvals/story-fields, planner personas + parse
-    fallback, CLI phase lifecycle). See [`docs/spec-pipeline.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/spec-pipeline.md).
+    fallback, CLI phase lifecycle). See [`docs/spec-pipeline.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/spec-pipeline.md).
   - **Administrable from Cowork:** the phase machine is extracted to a UI-agnostic
     core runner (`src/spec/spec-plan-runner.ts`) shared by the CLI and a new
     `spec.planStart` / `spec.planContinue` / `spec.planStatus` IPC. The Cowork
@@ -2066,7 +2072,7 @@ Engine) is reclassified to the V1.1 roadmap and no longer blocks the tag.
   - Client convenience: `FleetListener.invokeTool(name, args, opts)` +
     `invokeToolStream(name, args, onChunk, opts)`.
   - Wired alongside `peer-chat-bridge` in `src/server/index.ts`.
-  - Docs: [`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/fleet-guide.md) — section
+  - Docs: [`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/fleet-guide.md) — section
     "`peer.tool.invoke` + `peer.tool.invoke.stream` — Phase (d).23 / V1.3".
   - Out of scope for V1 (kept for future phases): mutating tools
     (Edit/Write/Bash) — require explicit per-call approval; permission
@@ -2103,7 +2109,7 @@ Engine) is reclassified to the V1.1 roadmap and no longer blocks the tag.
   - New module `src/fleet/peer-session-bridge.ts` (~250 LOC),
     17 unit tests in `tests/fleet/peer-session-bridge.test.ts`.
   - Wired alongside `peer-chat-bridge` in `src/server/index.ts`.
-  - Docs: [`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.0/docs/fleet-guide.md) — section
+  - Docs: [`docs/fleet-guide.md`](https://github.com/phuetz/code-buddy/blob/v2.4.1/docs/fleet-guide.md) — section
     "`peer.chat-session.*` V1.2 (Phase d.21)".
   - Limitations carried into V1.3: no tools (separate
     `peer.tool.invoke` design), no cross-restart durability
@@ -2273,8 +2279,7 @@ end-to-end experience trustworthy after the rc.7 ship. Highlights:
 
 - **`@phuetz/ai-providers` inlined** (commit `5757b197`) into
   `src/providers/_shared/`. The workspace symlink was a footgun on
-  any host that didn't have the sibling repo cloned (e.g. fresh
-  Hub Linux): `loadCoreModule('tools/registry/index.js')` failed
+  any host that didn't have the sibling repo cloned: `loadCoreModule('tools/registry/index.js')` failed
   silently because `utils/retry.js` couldn't resolve the import.
 - **Core DB initialization before startServer** (commit `cc2d2260`).
   `ServerBridge.start()` now calls `getDatabaseManager().initialize()`
@@ -2344,7 +2349,7 @@ end-to-end experience trustworthy after the rc.7 ship. Highlights:
 ## [1.0.0-rc.7] — 2026-05-09
 
 **Cowork visual workflows now executable** — closes the gap identified
-by the Cowork audit (`journal/hub-ubuntu-grok-cli.md`). The
+by the Cowork audit. The
 WorkflowEditor saved DAGs but the runtime was a noop. Now wraps the
 core `Orchestrator` (`src/orchestration/orchestrator.ts`) with a
 4-agent pool that fulfils tool/approval steps. Validated end-to-end
@@ -2656,7 +2661,7 @@ existing infrastructure rather than inventing new modules.
 
 - **`Explore` subagent (read-only-strict) + `disallowedTools` field on
   `SubagentConfig`** — implements **Phase A + Phase C** of the Claude Code
-  subagent audit (`AUDIT-CLAUDE-CODE-SUBAGENT-2026-05-04.md`). Reuses the
+  subagent audit. Reuses the
   existing `src/agent/subagents.ts` infrastructure (already had
   `SubagentManager`, `ParallelSubagentRunner`, whitelist filtering — turns
   out Code Buddy's subagent infra was more mature than I'd realized).
@@ -2720,7 +2725,7 @@ be productive in 5 minutes.
   `getCuratedHistory()`** (`d7472e1`) — explicit raw-vs-curated
   distinction at the facade layer (`src/agent/facades/message-history-manager.ts`).
   Closes the **third and final** Gemini CLI audit recommendation
-  (`AUDIT-GEMINI-CLI-AGENTIC-LOOP-2026-05-04.md` reco #3) — all 3 of 3
+  (agentic loop audit, recommendation #3) — all 3 of 3
   recommendations now shipped (recos #1 + #2 closed in rc.2 via
   `cd653ab`/`2a06864`/`7ec4bc0`). Comprehensive returns raw stored
   history (debug, audit). Curated applies `repairToolCallPairs()` from
@@ -2815,7 +2820,7 @@ management ("très important"), and cross-CLI fleet alignment.
   retry-then-succeed, exhaustion, custom predicate, exponential backoff
   timing (with fake timers), abort during retry wait. Derived from the
   comparative audit Gemini CLI vs Code Buddy
-  (`AUDIT-GEMINI-CLI-AGENTIC-LOOP-2026-05-04.md`, recommendation #1).
+  (agentic loop audit, recommendation #1).
 - **`processUserMessageWithStreamingEvents`** (`7ec4bc0`) — new
   collector method on `agent-executor.ts` that returns
   `{ entries, streamingEvents }`, allowing sequential callers to access
@@ -3021,11 +3026,7 @@ mode before apply, M scope) deferred to `1.0.0` final.
 
 ## [0.5.0-fleet-infrastructure] — 2026-05-03
 
-The day the inter-Claude fleet became real. 16 narrow phases shipped
-in a single working day, plus 5 critical-priority test files. The
-hardware setup (GPU_NODE PC 3090, HUB G7 PT, Linux hub Ryzen
-AI 9 HX 470) and Tailscale mesh (`100.x.x.x` private network) became
-the first operational multi-AI hub on the lab.
+The first fleet deployment connected three hosts over Tailscale.
 
 ### Added — Fleet inter-Claude (Phases (d).1 → (d).14)
 
@@ -3170,26 +3171,3 @@ The full pre-0.5 history is preserved in git log; this CHANGELOG
 starts the structured record at 0.5.0.
 
 ---
-
-## Notes for fleet Claudes
-
-When pulling this branch on GPU_NODE / HUB / the Linux hub:
-
-1. `git pull --rebase` to get the latest fleet phases + post-audit fixes
-2. Restart your `codebuddy-a2a.service` (or equivalent) to pick up
-   the new server-side handlers (peer-rpc, peer-chat-bridge,
-   compaction-bridge, heartbeat-broadcaster)
-3. Check the new env vars in `docs/fleet-guide.md` (if you want to
-   activate `peer.chat` as a real LLM endpoint, set
-   `GOOGLE_API_KEY` / `GROK_API_KEY` / `ANTHROPIC_API_KEY` /
-   `OPENAI_API_KEY` or `OLLAMA_HOST`)
-4. Smoke test cross-host: from one peer,
-   `/fleet listen ws://<other-host>:3000/ws --auto-reconnect --api-key $K`
-   then `/fleet send (default) peer.describe` should return the other
-   peer's hostname + provider info.
-
-Fleet is the major V1-defining feature. All other infrastructure is
-mature and stable.
-
-<!-- Historique des formulations conservées lors de la réunion -->
-  Validation de prise en main intégrale à l'aveugle par agy sur machine vierge (`~/DEV/cb-install-test-2026-09-05/`, HOME isolé, profil sans clé API, sans secret ni compte ChatGPT, `f845aa5f6`). Clonage depuis GitHub (`codex/audit-systeme-nerveux-2026-09-01`), `npm install` (1 846 paquets installés, 0 erreur native avec better-sqlite3, sharp et ripgrep), `npm run build` en 37,5 s (compilation TypeScript sans erreur, 8 compétences bundlées, manifeste généré). Exécution sans blocage de `--help`, `--version` (affichant `2.0.0`), `doctor` (code 1 signalant l'absence de modèle sélectionné sans crash ni trace), `whoami`, `sensory status [--json]`, `rules templates`, `improve status`, et `buddy server --port 3457` avec arrêt propre SIGTERM en 11 ms. Alignement documentaire dans `docs/getting-started.md` (remplacement de « 1.0 release-candidate » par « 2.0 ») et neutralisation du prénom de l'auteur dans le rapport (`2ebd40660`).

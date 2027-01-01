@@ -1,6 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { promises as fsPromises } from 'node:fs';
+import fs, { promises as fsPromises } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -16,7 +16,19 @@ import {
   resetAtomicCleanupWarningsForTests,
   resetAtomicReadWarningsForTests,
   writeFileAtomic,
+  writeFileAtomicSync,
+  writeJsonAtomicSync,
 } from '../../src/utils/atomic-write.js';
+
+// Keep the namespace used by the writer connected to these scoped spies.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    renameSync: (...args: Parameters<typeof fs.renameSync>) => fs.renameSync(...args),
+    unlinkSync: (file: fs.PathLike) => fs.unlinkSync(file),
+  };
+});
 
 describe('atomic state writes', () => {
   let tempDir: string;
@@ -31,6 +43,51 @@ describe('atomic state writes', () => {
     vi.restoreAllMocks();
     await rm(tempDir, { recursive: true, force: true });
   });
+
+  it.each(['EPERM', 'EBUSY', 'EACCES'])('retries a synchronous Windows %s with the same temporary', code => {
+    const target = join(tempDir, 'sync.json');
+    fs.writeFileSync(target, 'old');
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'win32' }));
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('locked'), { code });
+    });
+    writeJsonAtomicSync(target, 42);
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(rename.mock.calls[0]).toEqual(rename.mock.calls[1]);
+    expect(fs.readFileSync(target, 'utf8')).toBe('42\n');
+    expect(fs.readdirSync(tempDir)).toEqual(['sync.json']);
+  });
+
+  it('bounds blocking rename and cleanup separately under persistent Windows locks', () => {
+    vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'win32' }));
+    const wait = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+    const denied = Object.assign(new Error('rename failed'), { code: 'EACCES' });
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw denied; });
+    const cleanup = vi.spyOn(fs, 'unlinkSync').mockImplementation(() => {
+      throw Object.assign(new Error('cleanup failed'), { code: 'EBUSY' });
+    });
+    expect(() => writeFileAtomicSync(join(tempDir, 'sync'), 'new')).toThrow(denied);
+    expect(wait.mock.calls.map(call => call[3])).toEqual([10, 25, 50, 100, 200, 10, 25, 50]);
+    expect(cleanup).toHaveBeenCalledTimes(4);
+  });
+
+  it.each([['win32', 'EPERM', 6], ['win32', 'ENOSPC', 1], ['linux', 'EBUSY', 1]] as const)(
+    'bounds synchronous %s %s and preserves the old target', (platform, code, attempts) => {
+      const target = join(tempDir, 'sync');
+      fs.writeFileSync(target, 'old');
+      vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: platform }));
+      const failure = Object.assign(new Error('denied'), { code });
+      const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw failure; });
+      const sleep = vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
+      if (attempts > 1) vi.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      });
+      expect(() => writeFileAtomicSync(target, 'new')).toThrow(failure);
+      expect(rename).toHaveBeenCalledTimes(attempts);
+      expect(sleep.mock.calls.map(call => call[3])).toEqual(attempts === 1 ? [] : [10, 25, 50, 100, 200, 10]);
+      expect(fs.readFileSync(target, 'utf8')).toBe('old');
+      expect(fs.readdirSync(tempDir)).toEqual(['sync']);
+    });
 
   it.each(['EPERM', 'EBUSY', 'EACCES'])('retries transient Windows %s renames without rewriting the temporary', async (code) => {
     const target = join(tempDir, 'retry.json');

@@ -79,6 +79,30 @@ function errorCode(error: unknown): string | undefined {
   return undefined;
 }
 
+function isWindowsLock(error: unknown): boolean {
+  return process.platform === 'win32' && ['EPERM', 'EBUSY', 'EACCES'].includes(errorCode(error) ?? '');
+}
+
+function windowsRetryDelay(error: unknown, retry: number): number | undefined {
+  if (!isWindowsLock(error) || retry >= WIN32_RENAME_ATTEMPTS - 1) return undefined;
+  return WIN32_RENAME_BASE_DELAY_MS * 2 ** retry;
+}
+
+/** Retry just the blocked filesystem operation, never the entire write. */
+export function retryWindowsFileOperationSync(operation: () => void, kind: 'rename' | 'cleanup' = 'cleanup'): void {
+  // Blocking the event loop costs more than delaying an async writer.
+  const delays = kind === 'rename' ? [10, 25, 50, 100, 200] : [10, 25, 50];
+  for (let retry = 0; ; retry++) {
+    try {
+      return operation();
+    } catch (error) {
+      const delay = isWindowsLock(error) ? delays[retry] : undefined;
+      if (delay === undefined) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
+
 function isMissing(error: unknown): boolean {
   return errorCode(error) === 'ENOENT';
 }
@@ -132,13 +156,9 @@ async function writeFileAtomicDirect(
         await fileSystem.rename(temporaryPath, filePath);
         break;
       } catch (error) {
-        if (process.platform !== 'win32' || retry >= WIN32_RENAME_ATTEMPTS - 1 ||
-            !['EPERM', 'EBUSY', 'EACCES'].includes(errorCode(error) ?? '')) {
-          throw error;
-        }
-        await new Promise<void>(resolve => {
-          setTimeout(resolve, WIN32_RENAME_BASE_DELAY_MS * 2 ** retry);
-        });
+        const delay = windowsRetryDelay(error, retry);
+        if (delay === undefined) throw error;
+        await new Promise<void>(resolve => setTimeout(resolve, delay));
       }
     }
     await syncDirectory(filePath, fileSystem);
@@ -190,7 +210,7 @@ export async function writeJsonAtomic<T>(
   await writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
-function writeFileAtomicSyncImpl(filePath: string, data: AtomicData, mode: number): void {
+function writeFileAtomicSyncImpl(filePath: string, data: AtomicData, mode: number, onRenamed?: () => void): void {
   const directory = path.dirname(filePath);
   const temporaryPath = createTemporaryPath(filePath);
   let descriptor: number | undefined;
@@ -203,7 +223,9 @@ function writeFileAtomicSyncImpl(filePath: string, data: AtomicData, mode: numbe
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     closed = true;
-    fs.renameSync(temporaryPath, filePath);
+    retryWindowsFileOperationSync(() => fs.renameSync(temporaryPath, filePath), 'rename');
+    // The target has changed even if directory sync or chmod subsequently fails.
+    onRenamed?.();
     try {
       const directoryDescriptor = fs.openSync(directory, 'r');
       try {
@@ -226,7 +248,7 @@ function writeFileAtomicSyncImpl(filePath: string, data: AtomicData, mode: numbe
       }
     }
     try {
-      fs.unlinkSync(temporaryPath);
+      retryWindowsFileOperationSync(() => fs.unlinkSync(temporaryPath));
     } catch {
       // The rename may already have consumed the temporary file.
     }
@@ -238,9 +260,9 @@ function writeFileAtomicSyncImpl(filePath: string, data: AtomicData, mode: numbe
 export function writeFileAtomicSync(
   filePath: string,
   data: AtomicData,
-  options: Pick<AtomicWriteOptions, 'mode'> = {},
+  options: Pick<AtomicWriteOptions, 'mode'> & { onRenamed?: () => void } = {},
 ): void {
-  writeFileAtomicSyncImpl(filePath, data, options.mode ?? DEFAULT_MODE);
+  writeFileAtomicSyncImpl(filePath, data, options.mode ?? DEFAULT_MODE, options.onRenamed);
 }
 
 export function writeJsonAtomicSync<T>(

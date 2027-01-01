@@ -2,7 +2,10 @@
 
 ## Fichier TOML
 
-`buddy config set`, `buddy config patch` et `buddy config unset` modifient le fichier utilisateur hors session. `--dry-run --json` imprime un rapport `ok`, `operations`, `checks`, `errors` et passe par les mêmes contrôles que l'écriture. Une clé inconnue est refusée. `buddy config validate` vérifie les variables d'environnement et le TOML actif. `buddy config schema` imprime le schéma JSON du TOML et des variables d'environnement. L'exemple commenté, généré depuis ce schéma, est `docs/config.toml.example`. Une référence `${env:NOM}` est enregistrée telle quelle et résolue seulement à l'usage. Chaque écriture valide tourne `.bak`, `.bak.1` et `.last-good`. Une écriture refusée laisse le fichier actif en place et dépose `.rejected.*`. `buddy doctor --fix` restaure `.last-good` quand le fichier actif est illisible ou refusé.
+`buddy config set`, `buddy config patch` et `buddy config unset` modifient le fichier utilisateur hors session. `--dry-run --json` imprime un rapport `ok`, `operations`, `checks`, `errors` et passe par les mêmes contrôles que l'écriture. Une clé inconnue est refusée. `buddy config validate` vérifie les variables d'environnement et le TOML actif. `buddy config schema` imprime le schéma JSON du TOML et des variables d'environnement. L'exemple commenté, généré depuis ce schéma, est `docs/config.toml.example`. Une référence `${env:NOM}` est enregistrée telle quelle et résolue seulement à l'usage. Chaque écriture valide tourne `.bak`, `.bak.1` et `.last-good`. Une écriture refusée laisse le fichier actif en place et dépose `.rejected.*`.
+
+`buddy doctor --fix` restaure `.last-good` quand le fichier actif est illisible ou refusé.
+Arrêter les processus concernés au préalable. [Risque de téléchargement d’un modèle Ollama et de suppression de fichiers `.lock` et `.pid` sans confirmation](install.md#before-automatic-repairs).
 
 ## Sortie de recherche dans le code
 
@@ -377,7 +380,7 @@ billing token counts.
 
 `CODEBUDDY_CONTEXT_ZOOM=true` stays opt-in. It makes compacted tool outputs
 recoverable with `context_expand`; the existing compactor provides the token
-reduction. Offline measurements and limitations: Internal validation record (not included in the public tree).
+reduction. See [Context zoom](cb2/context-zoom.md).
 
 ### Folders you have not approved
 

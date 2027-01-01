@@ -1,9 +1,9 @@
 /**
  * scene-render — premium scene clip: pure argv builders + a real ffmpeg render.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawnSync } from 'child_process';
-import { existsSync } from 'fs';
+import { existsSync, writeFileSync } from 'fs';
 import { mkdtemp, rm, stat, mkdir } from 'fs/promises';
 import { EventEmitter } from 'events';
 import { tmpdir } from 'os';
@@ -239,6 +239,61 @@ describe.runIf(hasFfmpeg)('renderScene — real', () => {
       .trim();
     expect(hasAudio).toBe('audio');
   }, 60_000);
+});
+
+describe('renderScene — ImageMagick selection', () => {
+  it.each(['missing identify', 'system convert', 'magick', 'legacy', 'throwing probe', 'identify magick', 'explicit system', 'bare convert', 'bad banner'])(
+    'selects a complete toolchain for %s', async mode => {
+      const dir = await mkdtemp(join(tmpdir(), 'scene-probe-'));
+      const outPath = join(dir, 'clip.mp4');
+      const calls: string[][] = [];
+      const legacy = 'C:/ImageMagick/convert.exe';
+      const convertBin = ['legacy', 'missing identify', 'bad banner'].includes(mode) ? legacy
+        : mode === 'explicit system' ? 'C:/Windows/System32/convert.exe' : mode === 'bare convert' ? 'convert' : undefined;
+      const identifyBin = mode === 'identify magick' ? 'magick' : undefined;
+      const spawn = ((cmd: string, args: string[]) => {
+        calls.push([cmd, ...args]);
+        if (mode === 'throwing probe' && args.includes('-version')) throw new Error('unavailable');
+        const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+        setImmediate(() => {
+          if (args.includes('-version')) {
+            if ((cmd === 'magick') !== (mode === 'magick' || mode === 'identify magick') || (mode === 'missing identify' && cmd === 'identify')) {
+              child.emit('error', new Error('missing'));
+              return;
+            }
+            child.stdout.emit('data', mode === 'bad banner' && cmd === legacy ? 'Windows utility' : 'Version: ImageMagick 7');
+          } else if (cmd === 'ffprobe') {
+            child.stdout.emit('data', '{"format":{"duration":"1"},"streams":[{"codec_type":"video"}]}');
+          } else if (args.includes('-format')) child.stdout.emit('data', '100 80');
+          else if (args.at(-1) === outPath) writeFileSync(outPath, 'mock clip');
+          child.emit('close', 0);
+        });
+        return child;
+      }) as never;
+      try {
+        vi.stubGlobal('process', Object.defineProperty(Object.create(process), 'platform', { value: 'win32' }));
+        const result = await renderScene({
+          id: 'probe', title: 'Card', duration: 1, outPath, visual: { kind: 'image', imagePath: 'photo.png' },
+        }, { spawn, convertBin, identifyBin });
+        expect(result.ok, result.error).toBe(true);
+        const probes = calls.filter(args => args.includes('-version'));
+        if (mode === 'missing identify') expect(probes).toEqual([['identify', '-version']]);
+        if (mode === 'legacy' || mode === 'bad banner') expect(probes).toEqual([['identify', '-version'], [legacy, '-version']]);
+        if (mode === 'identify magick') expect(probes).toContainEqual(['magick', 'identify', '-version']);
+        expect(calls.some(([bin]) => bin === 'convert' || bin === 'C:/Windows/System32/convert.exe')).toBe(false);
+        const work = calls.filter(args => !args.includes('-version'));
+        if (mode === 'magick' || mode === 'identify magick' || mode === 'legacy') {
+          expect(work[0]?.slice(0, 2)).toEqual([mode === 'legacy' ? legacy : 'magick', 'photo.png']);
+          expect(work[1]?.slice(0, -1)).toEqual([...(mode === 'legacy' ? [] : ['magick']), 'identify', '-format', '%w %h']);
+          if (mode === 'legacy') expect(calls).toContainEqual(['identify', '-version']);
+        } else {
+          expect(work.map(call => call[0])).toEqual(['ffmpeg', 'ffmpeg', 'ffprobe']);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
 });
 
 describe('renderScene — injected artifact guards', () => {

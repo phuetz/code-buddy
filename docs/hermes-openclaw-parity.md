@@ -3,8 +3,7 @@
 > **Frozen audit (2026-07-06) · Hermes v2026.7.1 · OpenClaw 2026.6.11**
 > The coverage counts apply to these versions. The drift notes below record subsequent changes inspected at the time.
 
-**Date: 2026-07-06** (supersedes 2026-06-09/13/14; previous anchor 2026-07-03) · Machine: Hub Linux (Ryzen AI 9
-HX 470, Ollama Vulkan) · Verified against live installs: Hermes Agent `v0.16.0` (2026.6.5), OpenClaw `2026.6.11`
+**Date: 2026-07-06** (supersedes 2026-06-09/13/14; previous anchor 2026-07-03) · Linux, Ollama Vulkan · Verified against live installs: Hermes Agent `v0.16.0` (2026.6.5), OpenClaw `2026.6.11`
 (still npm latest on 2026-07-06 — zero drift).
 
 > **2026-07-06 upstream drift re-audit — Hermes moved 516 commits past v2026.7.1** (`origin/main` `7426c09be`).
@@ -42,8 +41,7 @@ HX 470, Ollama Vulkan) · Verified against live installs: Hermes Agent `v0.16.0`
 > for our verbatim-merge reader. No new code gap vs OpenClaw.
 
 > **2026-07-03 upstream drift re-audit — the parity target moved.** The manifest's audit anchor was
-> `5921d667`/v2026.5.29.2; upstream Hermes is now at **v2026.7.1** (origin/main `1c4cc00f7`, fetched into the local
-> `~/hermes-agent` checkout). The anchor is updated and the new-surface delta is registered per-entry in the manifest
+> `5921d667`/v2026.5.29.2; upstream Hermes is now at **v2026.7.1** (origin/main `1c4cc00f7`). The anchor is updated and the new-surface delta is registered per-entry in the manifest
 > (notes dated 2026-07-03). Outcome, after the same-day fill session: **three new gaps FILLED** —
 > (1) extra HTTP headers for LLM API calls (`CODEBUDDY_LLM_EXTRA_HEADERS` → OpenAI-compat `defaultHeaders`,
 > transport-managed headers dropped, proven with a real loopback HTTP round-trip); (2) **per-channel model +
@@ -62,9 +60,7 @@ HX 470, Ollama Vulkan) · Verified against live installs: Hermes Agent `v0.16.0`
 > the Vertex AI OAuth2 provider (needs a GCP account for any honest validation — not written blind).
 > **Covered by existing machinery:** the MoA advisory-fanout pattern maps to `src/council/` + `buddy llm
 > ensemble` (richer: dual-score judge, scoreboard, deliberation-health ledger) — the per-turn ambient-advisor
-> cadence is an architecture difference, not a missing capability. Also recorded: Telegram is live-validated in
-> production here (the `lisa-telegram` systemd service runs the Code Buddy Telegram channel 24/7 with a real bot
-> token).
+> cadence is an architecture difference, not a missing capability. The Telegram channel was also tested with a live bot.
 
 > **2026-07-03 validation pass — the last `partial` is closed.** The OpenClaw migrator's three unexercised readers
 > (MEMORY/MCP/cron) were finally exercised against the live `~/.openclaw` after populating it **through OpenClaw

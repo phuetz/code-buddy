@@ -77,8 +77,9 @@ Limites : 32 fils/compte, 64 messages/fil, 16 000 caractères/message, 8 parties
 Depuis ce dépôt, avec un petit modèle déjà installé sur l'Ollama local :
 
 ```bash
-HOME="$PWD/_qa/bmp-live/home" \
-BMP_LIVE_QA="$PWD/_qa/bmp-live/rejeu-unique" \
+work=$(mktemp -d "${TMPDIR:-/tmp}/bmp-live.XXXXXXXX") || exit 1
+HOME="$work/home" \
+BMP_LIVE_QA="$work/rejeu" \
 BMP_LIVE_MODEL='<modèle local installé de 4B maximum>' \
 node scripts/verify-bmp-live.mjs
 ```
@@ -134,8 +135,9 @@ requête, y compris leurs valeurs répétées ou structurées, sans modifier la 
 Recette sécurité sans appel de modèle :
 
 ```bash
-HOME="$PWD/_qa/bmp-security/home" \
-BMP_SECURITY_QA="$PWD/_qa/bmp-security/run-unique" \
+work=$(mktemp -d "${TMPDIR:-/tmp}/bmp-security.XXXXXXXX") || exit 1
+HOME="$work/home" \
+BMP_SECURITY_QA="$work/rejeu" \
 node scripts/verify-bmp-security-live.mjs
 ```
 

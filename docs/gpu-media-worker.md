@@ -6,6 +6,9 @@ HTTP address.
 
 ## Configuration
 
+Replace the example address `192.0.2.42` with the worker's private IP and adapt
+the Windows and WSL paths. Allow only the directories needed for job data.
+
 ```bash
 export CODEBUDDY_GPU_WORKER_URL=http://192.0.2.42:4310
 export CODEBUDDY_GPU_WORKER_TOKEN='use-a-random-secret-reference'
@@ -22,13 +25,13 @@ reference deployment keeps PanoWorld in WSL2 and Node on Windows:
 ```powershell
 $env:CODEBUDDY_GPU_WORKER_TOKEN = '<secret-from-a-secret-store>'
 $env:CODEBUDDY_PANOWORLD_RUNNER = 'C:\Windows\System32\wsl.exe'
-$env:CODEBUDDY_PANOWORLD_RUNNER_ARGS = '["-d","Ubuntu-22.04","--","bash","/mnt/d/DEV/code-buddy-gpu-worker/scripts/gpu-runners/panoworld-wsl.sh"]'
+$env:CODEBUDDY_PANOWORLD_RUNNER_ARGS = '["-d","Ubuntu-22.04","--","bash","/mnt/c/Example/code-buddy/scripts/gpu-runners/panoworld-wsl.sh"]'
 $env:WSLENV = 'CODEBUDDY_GPU_JOB_REQUEST/p:CODEBUDDY_GPU_JOB_RESULT/p:CODEBUDDY_GPU_JOB_ID'
 $env:CODEBUDDY_LONGCAT_RUNNER = 'C:\Windows\System32\wsl.exe'
-$env:CODEBUDDY_LONGCAT_RUNNER_ARGS = '["-d","Ubuntu-22.04","--","bash","/mnt/d/DEV/code-buddy-gpu-worker/scripts/gpu-runners/longcat-wsl.sh"]'
+$env:CODEBUDDY_LONGCAT_RUNNER_ARGS = '["-d","Ubuntu-22.04","--","bash","/mnt/c/Example/code-buddy/scripts/gpu-runners/longcat-wsl.sh"]'
 
 buddy gpu-worker --host 192.0.2.42 --port 4310 `
-  --root D:\DEV D:\LisaMedia --state-dir D:\CodeBuddyData\gpu-worker
+  --root C:\Example\Media --state-dir C:\Example\State\gpu-worker
 ```
 
 Install either official checkpoint with a resumable download that checks both the
@@ -108,11 +111,11 @@ unpublished floorplan/style generator is not represented as available.
     "profile": "single-2048",
     "panoramas": [
       {
-        "imagePath": "D:\\captures\\living-room.jpg",
+        "imagePath": "C:\\Example\\Media\\captures\\living-room.jpg",
         "roomId": "living-room"
       }
     ],
-    "outputDir": "D:\\DEV\\PanoWorld\\outputs\\living-room"
+    "outputDir": "C:\\Example\\Media\\PanoWorld\\outputs\\living-room"
   }
 }
 ```
@@ -172,8 +175,8 @@ without waiting for it; the MP4 can be added later to the same channel conversat
   "kind": "avatar_video_render",
   "payload": {
     "turnId": "telegram-1234",
-    "audioPath": "D:\\lisa\\turn-1234.wav",
-    "referenceImagePath": "D:\\lisa\\portrait.png",
+    "audioPath": "C:\\Example\\Media\\audio\\turn-1234.wav",
+    "referenceImagePath": "C:\\Example\\Media\\audio\\portrait.png",
     "prompt": "Lisa répond calmement face caméra.",
     "resolution": "480p",
     "channelTarget": {
@@ -247,7 +250,7 @@ a distinct measured profile.
 
 `start-gpuNode-worker.ps1` does not advertise `avatar_video_render` merely because files
 were downloaded. LongCat is enabled only when a successful real smoke render writes a
-JSON `D:\CodeBuddyData\gpu-worker\longcat-ready` marker containing the exact runner,
+JSON `C:\Example\State\gpu-worker\longcat-ready` marker containing the exact runner,
 upstream and two checkpoint revisions. The current hardened contract requires
 `runnerVersion: "2"`; a stale or incompatible marker fails closed.
 Removing the marker and restarting the scheduled task rolls the capability back without

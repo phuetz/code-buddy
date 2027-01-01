@@ -40,15 +40,19 @@ it.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))(
         writeFileSync(join(cwd, name), '#!/bin/sh\nprintf "%s\\t%s\\t%s\\t%s\\n" "${0##*/}" "$#" "$1" "$2" >>trace\n', { mode: 0o755 });
       }
       const inputs = corpus();
-      const script = inputs.map(line => '(' + line + ') || exit 1').join('\n');
       for (const shell of ['/bin/sh', '/bin/bash']) {
         writeFileSync(join(cwd, 'trace'), '');
-        const actual = spawnSync(shell, [], {
-          cwd, env: { PATH: '.:/usr/bin:/bin', WITNESS: 'cb-left', HOME: cwd },
-          input: script, encoding: 'utf8', timeout: 27000,
-        });
-        expect(actual.error).toBeUndefined();
-        expect(actual.status, actual.stderr).toBe(0);
+        // Thousands of subshells plus witnesses can exceed a single spawn
+        // deadline on Darwin. Keep the whole ordered trace across batches.
+        for (let offset = 0; offset < inputs.length; offset += 256) {
+          const script = inputs.slice(offset, offset + 256).map(line => '(' + line + ') || exit 1').join('\n');
+          const actual = spawnSync(shell, [], {
+            cwd, env: { PATH: '.:/usr/bin:/bin', WITNESS: 'cb-left', HOME: cwd },
+            input: script, encoding: 'utf8', timeout: 27000,
+          });
+          expect(actual.error, shell + ' at ' + offset).toBeUndefined();
+          expect(actual.status, actual.stderr).toBe(0);
+        }
         const rows = readFileSync(join(cwd, 'trace'), 'utf8').trimEnd().split('\n');
         expect(rows).toHaveLength(inputs.length);
         let checked = 0;
@@ -69,7 +73,7 @@ it.skipIf(process.platform === 'win32' || !existsSync('/bin/bash'))(
         expect(checked).toBeLessThan(inputs.length);
       }
     } finally { removeTmpDir(cwd); }
-  }, onWindows(180_000, 60_000));
+  }, process.platform === 'darwin' ? 240_000 : onWindows(180_000, 60_000));
 
 const witness = 'node tests/bash/argv-witness.cjs';
 const cmdFacts: [string, string[], boolean][] = [
