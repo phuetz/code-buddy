@@ -297,6 +297,36 @@ describe('LSPClient', () => {
     client = new LSPClient();
   });
 
+  afterEach(async () => {
+    await client.stopAll();
+  });
+
+  // A minimal LSP server. The suite must not depend on the language servers
+  // installed on the machine: a real rust-analyzer can take longer than a test.
+  const fakeServer = (language: 'python' | 'go' | 'rust') => ({
+    language,
+    command: process.execPath,
+    args: ['-e', `
+      let input = Buffer.alloc(0);
+      process.stdin.on('data', (data) => {
+        input = Buffer.concat([input, data]);
+        for (;;) {
+          const end = input.indexOf('\\r\\n\\r\\n');
+          if (end < 0) return;
+          const size = Number(/Content-Length: (\\d+)/.exec(input.subarray(0, end).toString())[1]);
+          if (input.length < end + 4 + size) return;
+          const message = JSON.parse(input.subarray(end + 4, end + 4 + size).toString());
+          input = input.subarray(end + 4 + size);
+          if (message.method === 'exit') process.exit(0);
+          if (message.id === undefined) continue;
+          const result = message.method === 'initialize' ? { capabilities: {} } : null;
+          const reply = JSON.stringify({ jsonrpc: '2.0', id: message.id, result });
+          process.stdout.write('Content-Length: ' + Buffer.byteLength(reply) + '\\r\\n\\r\\n' + reply);
+        }
+      });
+    `],
+  });
+
   it('should initialize with no registered servers', () => {
     expect(client.getRegisteredLanguages()).toHaveLength(0);
     expect(client.getActiveServerCount()).toBe(0);
@@ -427,12 +457,15 @@ describe('LSPClient', () => {
   });
 
   it('should start a registered server', async () => {
-    client.registerServer({ language: 'python', command: 'pylsp', args: [] });
-    // In test env, the actual LSP binary likely doesn't exist
-    // So startServer may return false (spawn fails)
-    const result = await client.startServer('python');
-    // Either true (binary exists) or false (binary not found) — both valid
-    expect(typeof result).toBe('boolean');
+    client.registerServer(fakeServer('python'));
+    expect(await client.startServer('python')).toBe(true);
+    expect(client.getActiveServerCount()).toBe(1);
+  });
+
+  it('should report a server whose command is missing', async () => {
+    client.registerServer({ language: 'python', command: 'codebuddy-missing-lsp', args: [] });
+    expect(await client.startServer('python')).toBe(false);
+    expect(client.getActiveServerCount()).toBe(0);
   });
 
   it('should not start unregistered server', async () => {
@@ -441,21 +474,15 @@ describe('LSPClient', () => {
   });
 
   it('should return true when starting already-running server', async () => {
-    client.registerServer({ language: 'go', command: 'gopls', args: [] });
-    const started = await client.startServer('go');
-    const result = await client.startServer('go');
-    if (started) {
-      expect(result).toBe(true);
-      expect(client.getActiveServerCount()).toBe(1);
-    } else {
-      expect(result).toBe(false);
-      expect(client.getActiveServerCount()).toBe(0);
-    }
+    client.registerServer(fakeServer('go'));
+    expect(await client.startServer('go')).toBe(true);
+    expect(await client.startServer('go')).toBe(true);
+    expect(client.getActiveServerCount()).toBe(1);
   });
 
   it('should stop a running server', async () => {
-    client.registerServer({ language: 'rust', command: 'rust-analyzer', args: [] });
-    await client.startServer('rust');
+    client.registerServer(fakeServer('rust'));
+    expect(await client.startServer('rust')).toBe(true);
     await client.stopServer('rust');
     expect(client.getActiveServerCount()).toBe(0);
   });
@@ -466,8 +493,11 @@ describe('LSPClient', () => {
   });
 
   it('should stop all servers', async () => {
-    // In test env without real LSP binaries, servers may not start
-    // But stopAll should always succeed
+    client.registerServer(fakeServer('go'));
+    client.registerServer(fakeServer('rust'));
+    await client.startServer('go');
+    await client.startServer('rust');
+    expect(client.getActiveServerCount()).toBe(2);
     await client.stopAll();
     expect(client.getActiveServerCount()).toBe(0);
   });

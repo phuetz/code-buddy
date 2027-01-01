@@ -38,6 +38,51 @@ describe('PolicyEngine', () => {
     ).toBe('needs_approval');
   });
 
+  it.each([
+    ['node /workspace/secret.js', '/workspace/sec'], ['ls /workspace/private', '/workspace/priv'],
+    ['cat /private/etc/hosts', '/p'], ['cat /etc/.env', '/etc/.e'],
+    ['ls C:\\private-keys\\file', 'C:\\priv'],
+    ['ls /other/tmp/token-ws/file', '/tmp/token-ws'],
+    ['ls "/tmp/token-ws/file"', '/tmp/token-ws'],
+    ['ls /tmp/token-ws/file && pwd', '/tmp/token-ws'],
+    ['ls /tmp/token-ws/file x\\ y', '/tmp/token-ws'],
+    ['ls /tmp/token-ws/../file', '/tmp/token-ws'],
+    ['ls /tmp/token-ws/secret.js', '/tmp/token-ws'],
+    ['ls /tmp/token-ws/--release', '/tmp/token-ws'],
+  ])('checks whole path components in %s (cwd %s)', (command, cwd) => {
+    for (const detail of [{ command, cwd }, { command, path: cwd }]) {
+      expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail }).decision).toBe('needs_approval');
+    }
+  });
+
+  it('checks every prefix of every sensitive word on POSIX and Windows', () => {
+    const words = ['secret', 'credential', 'token', 'key', 'password', 'private',
+      'deploy', 'publish', 'release', 'prod', 'production', 'kube', 'docker'];
+    for (const word of ['.env', ...words, ...words.filter(w => w !== 'key' && w !== 'prod').map(w => w + 's')]) {
+      for (const root of ['/workspace/', 'C:\\workspace\\', 'C:/workspace/']) {
+        const command = 'node ' + root + word + '.js';
+        for (let length = 1; length <= word.length; length++) {
+          for (const end of ['', root.slice(-1)]) {
+            const cwd = root + word.slice(0, length) + end;
+            expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail: { command, cwd } }).decision,
+              JSON.stringify({ command, cwd })).toBe('needs_approval');
+          }
+        }
+      }
+    }
+  });
+
+  it.each([
+    ['cat /tmp/token-ws/README.md', '/tmp/token-ws'],
+    ['ls /tmp/token-ws', '/tmp/token-ws/'],
+    ['node C:/Users/u/token-ws/app.js', 'C:/Users/u/token-ws'],
+    ['node C:\\Users\\u\\token-ws\\app.js', 'C:/Users/u/token-ws/'],
+    ['node C:/Users/u/token-ws/app.js', 'C:\\Users\\u\\token-ws'],
+  ])('recognizes a complete workspace in %s (cwd %s)', (command, cwd) => {
+    expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail: { command, cwd } }).decision)
+      .toBe('allow');
+  });
+
   it.each(['src/security/secret-files.ts', 'src/daemon/private-home-bootstrap.ts', 'src/keys.ts'])(
     'allows a checked peer code path %s only after every gate', (path) => {
       const detail = { path, fleetSafe: true, readOnly: true, scopeAuthorized: true, workspaceRestricted: true, secretFileChecked: true };

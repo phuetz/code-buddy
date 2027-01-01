@@ -208,11 +208,9 @@ export class PolicyEngine {
     // read: a directory named token-ws must not flag every command.
     const workspace = String(detail.cwd || '');
     const pathStr = rawPath.toLowerCase().replace(/^\/private(?=\/|$)/, '');
-    let cmdStr = withoutReadableFiles(String(detail.command || ''), workspace).toLowerCase();
-    const strip = rawPath || workspace;
-    if (strip) {
-      cmdStr = cmdStr.split(strip.toLowerCase()).join('');
-    }
+    const command = String(detail.command || '');
+    const checked = withoutReadableFiles(command, workspace);
+    const cmdStr = this.commandOutsideCwd(command, checked, workspace).toLowerCase();
     const peerIdStr = String(detail.peerId || '').toLowerCase();
 
     const secretWords = ['secret', 'credential', 'token', 'key', 'password', 'private'];
@@ -238,6 +236,24 @@ export class PolicyEngine {
     const hasDeploy = this.mentionsWord(commandForDeploy, deployWords);
 
     return hasSecret || hasDeploy;
+  }
+
+  /** Ignore only complete cwd components at the start of literal path arguments.
+   * Keep the separator so a file named --release cannot become a build flag. */
+  private commandOutsideCwd(command: string, checked: string, cwd: string): string {
+    const windows = /^[a-z]:[/\\]/i.test(cwd);
+    if (!windows && !cwd.startsWith('/')) return checked;
+    const literal = windows ? /^(?:[a-z]:[/\\][\w./\\+@-]*|[\w./+@-]+)$/i : /^[\w./+@-]+$/;
+    const slash = (value: string) => windows ? value.replaceAll('\\', '/') : value;
+    const simple = (word: string) => literal.test(word) && !/(?:^|\/)\.{1,2}(?:\/|$)/.test(slash(word));
+    if (!simple(cwd) || command.split(/[ \t]+/).some(word => word && !simple(word))) return checked;
+    const base = slash(cwd).replace(/\/$/, '');
+    if (!base.includes('/') || this.mentionsWord(base.toLowerCase(), ['private'])) return checked;
+    return checked.split(/[ \t]+/).map(word => {
+      const file = slash(word);
+      if (file === base) return '';
+      return file.startsWith(base + '/') ? file.slice(base.length) : word;
+    }).join(' ');
   }
 
   /** `.env` as its own file name, not a prefix of `.environment`. */
