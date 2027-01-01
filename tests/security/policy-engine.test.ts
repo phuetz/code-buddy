@@ -55,6 +55,28 @@ describe('PolicyEngine', () => {
     }
   });
 
+  it('reads the macOS temporary folder alike under both of its names', () => {
+    const real = '/private/var/folders/df/x/T';
+    const decide = (command: string, cwd: string) => policyEngine.evaluate({
+      capability: 'shell:safe', risk: 'low', detail: { command, cwd },
+    }).decision;
+    for (const command of [
+      `ls ${real}/ws/scripts`, `ls "${real}/ws/scripts"`, `ls ${real}/ws/scripts/*.sh`,
+      `cat <<EOF\nbash ${real}/ws/run.sh\nEOF`, `cat <${real}/ws/a.txt`, `ls ${real}/other`,
+    ]) {
+      expect(decide(command, real + '/ws'), command).toBe('allow');
+      expect(decide(command.replaceAll('/private/var', '/var'), '/var/folders/df/x/T/ws'), command).toBe('allow');
+    }
+    expect(decide('ls /private/tmp/ws/a', '/private/tmp/ws')).toBe('allow');
+    for (const [command, cwd] of [
+      [`ls ${real}/ws/private/a`, real + '/ws'], [`cat ${real}/ws/secret.js`, real + '/ws'],
+      [`cat ${real}/ws/.env`, real + '/ws'], [`ls "${real}/token-ws/a"`, real + '/token-ws'],
+      ['cat /private/etc/hosts', real + '/ws'], ['ls /private/variant/a', real + '/ws'],
+      ['ls /home/u/private/var/a', real + '/ws'], ['ls /private', real + '/ws'],
+      [`ls ${real}/ws/a`, '/home/u/ws'], ['ls /private/variant/a', '/private/variant'],
+    ] as const) expect(decide(command, cwd), `${command} (cwd ${cwd})`).toBe('needs_approval');
+  });
+
   it('checks every prefix of every sensitive word on POSIX and Windows', () => {
     const words = ['secret', 'credential', 'token', 'key', 'password', 'private',
       'deploy', 'publish', 'release', 'prod', 'production', 'kube', 'docker'];

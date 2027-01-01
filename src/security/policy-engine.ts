@@ -210,7 +210,11 @@ export class PolicyEngine {
     const pathStr = rawPath.toLowerCase().replace(/^\/private(?=\/|$)/, '');
     const command = String(detail.command || '');
     const checked = withoutReadableFiles(command, workspace);
-    const cmdStr = this.commandOutsideCwd(command, checked, workspace).toLowerCase();
+    // macOS resolves /var and /tmp to /private/var and /private/tmp. Only under such
+    // a working directory, read both spellings alike: every other name still counts.
+    const alias = /^\/private(?=\/(?:var|tmp)(?:\/|$))/.test(workspace);
+    const plain = (text: string) => alias ? text.replace(/(?<![^\s"'=<>])\/private(?=\/(?:var|tmp)(?:\/|$))/g, '') : text;
+    const cmdStr = this.commandOutsideCwd(plain(command), plain(checked), plain(workspace)).toLowerCase();
     const peerIdStr = String(detail.peerId || '').toLowerCase();
 
     const secretWords = ['secret', 'credential', 'token', 'key', 'password', 'private'];
