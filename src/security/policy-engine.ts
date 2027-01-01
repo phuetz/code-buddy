@@ -25,6 +25,36 @@ function withoutReadableFiles(command: string, cwd: string): string {
   })].join(' ')).join('\n');
 }
 
+/** Remove only the system component of an absolute macOS temporary path.
+ * Never normalize a user path into an exemption, or hide the rest of the name. */
+function withoutMacTempPrefix(file: string): string {
+  if (process.platform !== 'darwin' || !/^\/private\/(?:var\/folders|tmp)\//.test(file)
+    || path.posix.normalize(file) !== file) return file;
+  return file.slice('/private'.length);
+}
+
+/** Check the original spelling before any reader, cwd or filename exception. */
+function macTempCommand(command: string): string | null {
+  if (/[^\w./+@ \t-]/.test(command) || /(?:^|[/ \t])\.{1,2}(?=$|[/ \t])/.test(command)) return null;
+  const words = command.split(/[ \t]+/);
+  for (const [index, word] of words.entries()) {
+    const stripped = withoutMacTempPrefix(word);
+    if (stripped === word) continue;
+    // A link anywhere below the temporary root can point outside it.
+    let prefix = '';
+    try {
+      for (const part of word.split('/').slice(1)) {
+        prefix += '/' + part;
+        const entry = fs.lstatSync(prefix, { throwIfNoEntry: false });
+        if (!entry) break;
+        if (entry.isSymbolicLink()) return null;
+      }
+    } catch { return null; }
+    words[index] = stripped;
+  }
+  return words.join(' ');
+}
+
 export type Capability =
   | 'fs:read'
   | 'fs:write:scoped'
@@ -207,14 +237,12 @@ export class PolicyEngine {
     // `cwd` is the working directory of a shell command. It is not a file being
     // read: a directory named token-ws must not flag every command.
     const workspace = String(detail.cwd || '');
-    const pathStr = rawPath.toLowerCase().replace(/^\/private(?=\/|$)/, '');
+    const pathStr = withoutMacTempPrefix(rawPath).toLowerCase();
     const command = String(detail.command || '');
-    const checked = withoutReadableFiles(command, workspace);
-    // macOS resolves /var and /tmp to /private/var and /private/tmp. Only under such
-    // a working directory, read both spellings alike: every other name still counts.
-    const alias = /^\/private(?=\/(?:var|tmp)(?:\/|$))/.test(workspace);
-    const plain = (text: string) => alias ? text.replace(/(?<![^\s"'=<>])\/private(?=\/(?:var|tmp)(?:\/|$))/g, '') : text;
-    const cmdStr = this.commandOutsideCwd(plain(command), plain(checked), plain(workspace)).toLowerCase();
+    const checked = process.platform === 'darwin' && /\/private\/(?:tmp|var\/folders)\//.test(command)
+      ? macTempCommand(command) : withoutReadableFiles(command, workspace);
+    if (checked === null) return true;
+    const cmdStr = this.commandOutsideCwd(command, checked, withoutMacTempPrefix(workspace)).toLowerCase();
     const peerIdStr = String(detail.peerId || '').toLowerCase();
 
     const secretWords = ['secret', 'credential', 'token', 'key', 'password', 'private'];

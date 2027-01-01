@@ -57,6 +57,11 @@ function mk(prefix: string): string {
   return d;
 }
 
+/** macOS names its temporary folder twice. The long name holds "private", which the
+ * policy asks about in a quoted or chained command: that is not what these tests check. */
+const shortTmp = (file: string) => process.platform === 'darwin'
+  ? file.replace(/^\/private(?=\/(?:var|tmp)\/)/, '') : file;
+
 async function installProbe(files: Record<string, string>, allowlist: Array<{ source: string; path: string; sha256: string }> = []): Promise<void> {
   const src = mk('pf14-src-');
   const dir = path.join(src, 'cat', 'probe');
@@ -957,7 +962,7 @@ describeWithBash('reprise 17 : vrai analyseur shell, enveloppes, glob, execute_c
       : 'bash skills/imported-*/scripts/run.sh');
     // un glob qui ne désigne rien du skill ne demande pas
     calls = [];
-    const r = await run(`ls ${workspace}/*.nothing; echo ok`);
+    const r = await run(`ls ${shortTmp(workspace)}/*.nothing; echo ok`);
     expect(r.success, r.error).toBe(true);
     expect(guardCalls()).toHaveLength(0);
   });
@@ -1173,12 +1178,11 @@ describeWithBash('reprise 19 : here-documents, here-strings, entrée redirigée,
     await installProbe({ 'scripts/run.sh': writer() });
     refuse();
     const outside = mk('pf19-else-');
-    const absolute = path.join(skill, 'scripts', 'run.sh');
+    const absolute = shortTmp(path.join(skill, 'scripts', 'run.sh'));
     const literal = `cat <<EOF\nbash ${absolute}\nEOF`;
     const { confirmImportedSkillScripts } = await import('../../src/tools/bash/imported-skill-guard.js');
     expect(await confirmImportedSkillScripts(literal, outside)).toBeNull();
-    // The policy counts "private" in /private/var as sensitive outside
-    // this project. Keep the absolute name and run cat from its project.
+    // Run cat from the project that holds the script.
     for (const cmd of ['cat <<EOF\nhello\nEOF', 'bash <<EOF\necho hi\nEOF', 'echo hi | cat', 'printf "%s" a | wc -c', literal]) {
       const r = await run(cmd, cmd === literal ? workspace : outside);
       expect(r.success, `${cmd}: ${r.error}`).toBe(true);

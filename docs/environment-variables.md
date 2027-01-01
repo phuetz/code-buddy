@@ -865,8 +865,8 @@ Variables distinctes trouvées : **1306** (calculées par la commande ci-dessus)
 | `CODEBUDDY_JOKES_TOPUP` | [src/server/index.ts:2281](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/server/index.ts#L2281) |
 | `CODEBUDDY_JOKES_TOPUP_EVERY` | [src/server/index.ts:2282](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/server/index.ts#L2282) |
 | `CODEBUDDY_KANBAN_BOARD` | [src/kanban/kanban-board-registry.ts:151](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/kanban/kanban-board-registry.ts#L151) |
-| `CODEBUDDY_KILL_SWITCH` | [src/security/policy-engine.ts:89](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/security/policy-engine.ts#L89) |
-| `CODEBUDDY_KILL_SWITCH_REASON` | [src/security/policy-engine.ts:93](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/security/policy-engine.ts#L93) |
+| `CODEBUDDY_KILL_SWITCH` | [src/security/policy-engine.ts:119](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/security/policy-engine.ts#L119) |
+| `CODEBUDDY_KILL_SWITCH_REASON` | [src/security/policy-engine.ts:123](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/security/policy-engine.ts#L123) |
 | `CODEBUDDY_LANE_READ_TIMEOUT_MS` | [src/config/data/client-runtime.json:136](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/config/data/client-runtime.json#L136) |
 | `CODEBUDDY_LANE_TOOL_TIMEOUT_MS` | [src/config/data/client-runtime.json:137](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/config/data/client-runtime.json#L137) |
 | `CODEBUDDY_LEARNING_AGENT` | [src/agent/learning-agent.ts:648](https://github.com/phuetz/code-buddy/blob/v2.4.1/src/agent/learning-agent.ts#L648) |

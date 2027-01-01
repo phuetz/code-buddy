@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { PolicyEngine, SECRET_OR_DEPLOYMENT_APPROVAL_REASON, type Capability } from '../../src/security/policy-engine.js';
 import { ViewFileTool } from '../../src/tools/registry/text-editor-tools.js';
 import { getWorkspaceIsolation, resetWorkspaceIsolation } from '../../src/workspace/workspace-isolation.js';
@@ -19,7 +19,9 @@ describe('PolicyEngine', () => {
     policyEngine.releaseKillSwitch();
   });
 
-  it('does not mistake the macOS /private system prefix for a secret path', () => {
+  it('does not mistake the macOS /private system prefix for a secret path', ({ onTestFinished }) => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    onTestFinished(() => { platform.mockRestore(); });
     // /private/var/folders/… is the realpath of $TMPDIR on macOS
     expect(
       policyEngine.evaluate({
@@ -38,6 +40,93 @@ describe('PolicyEngine', () => {
     ).toBe('needs_approval');
   });
 
+  it('only exempts canonical macOS temporary prefixes in paths and command arguments', () => {
+    const decide = (detail: Record<string, string>) =>
+      policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail }).decision;
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      for (const file of ['/private/tmp/out', '/private/var/folders/ab/cd/T/file']) {
+        expect(decide({ path: file })).toBe('allow');
+        expect(decide({ command: `ls ${file}`, cwd: '/Users/u/repo' })).toBe('allow');
+      }
+      for (const file of [
+        '/private/etc/hosts', '/private/var/log/file', '/private/tmp2/file', '/private/tmp/../etc/file',
+        '/home/u/private-keys', '/home/u/private/tmp/file', './private/tmp/file', '/private/tmp/private/file',
+        '/private/tmp/.env', '/private/var/folders/a/token', '/Private/tmp/file',
+      ]) {
+        expect.soft(decide({ path: file }), file).toBe('needs_approval');
+        expect.soft(decide({ command: `ls "${file}"`, cwd: '/home/u' }), file).toBe('needs_approval');
+      }
+      expect(decide({ command: 'ls "/home/u"/private/tmp/file' })).toBe('needs_approval');
+      expect(decide({ command: 'ls /home/private/tmp/file', cwd: '/home/private' })).toBe('needs_approval');
+      expect(decide({ command: 'ls /private/tmp/file && echo deploy' })).toBe('needs_approval');
+      for (const os of ['linux', 'win32'] as const) {
+        platform.mockReturnValue(os);
+        expect(decide({ command: 'ls /private/tmp/file' })).toBe('needs_approval');
+        expect(decide({ path: '/private/tmp/file' })).toBe('needs_approval');
+      }
+    } finally { platform.mockRestore(); }
+  });
+
+  it.each([
+    "cat /private/tmp/'..'/etc/hosts", 'cat /private/tmp/".."/etc/hosts',
+    'cat /private/tmp/\\../etc/hosts', "cat /private/tmp/''../etc/hosts",
+    'cat "/private/tmp/".."/etc/hosts"', "ls /private/var/folders/'..'/'..'/etc",
+    'ls /private/tmp/..>out.txt', 'ls /private/tmp/..>/dev/null',
+    'echo $(ls /private/tmp/..)', 'cat /private/tmp/$(echo ..)/etc/hosts',
+    'ls "/private/tmp/out"', "ls '/private/tmp/out'", 'ls /private/tmp/out a/./b',
+    'ls /private/tmp/out ../other', 'ls /private/tmp/out 2>/dev/null',
+    'ls /private/tmp/out && pwd', 'ls /private/tmp/out\n', 'ls /private/tmp/out; pwd',
+    ...Array.from('"`\'\\$(){}[]<>*?~&|#=\r', ch => `ls /private/tmp/out x${ch}y`),
+  ])('checks the complete unmodified Darwin command %j', command => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      expect(policyEngine.evaluate({
+        capability: 'shell:safe', risk: 'low', detail: { command, cwd: '/private/tmp/work' },
+      }).decision).toBe('needs_approval');
+    } finally { platform.mockRestore(); }
+  });
+
+  it('keeps the warning for a symbolic link under the Darwin temporary prefix', () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    const stat = vi.spyOn(fs, 'lstatSync').mockImplementation(file =>
+      ({ isSymbolicLink: () => file === '/private/tmp/link' }) as fs.Stats);
+    try {
+      expect(policyEngine.evaluate({
+        capability: 'shell:safe', risk: 'low', detail: { command: 'ls /private/tmp/link/child' },
+      }).decision).toBe('needs_approval');
+    } finally { stat.mockRestore(); platform.mockRestore(); }
+  });
+
+  it.each([
+    ['cat /.env', '/.'], ['cat /etc/.env', '/etc/.'],
+    ['ls /home/private-keys/file', '/home/private-keys'],
+    ['ls C:\\private-keys\\file', 'C:\\private-keys'],
+  ])('preserves sensitive words in %s with cwd %s', (command, cwd) => {
+    expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail: { command, cwd } }).decision)
+      .toBe('needs_approval');
+  });
+
+  it.each(['cat /etc/.env', 'cat /secret/a', 'ls /private/etc/hosts'])(
+    'retains word separators at the filesystem root for %s', command => {
+      for (const detail of [{ command, cwd: '/' }, { command, path: '/' }]) {
+        expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail }).decision).toBe('needs_approval');
+      }
+    },
+  );
+
+  it.each(['/private/tmp/', '/tmp/'])('checks siblings under the Darwin alias %s', root => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      for (const [command, name] of [
+        ['ls /private/tmp/private/file', 'priv'], ['cat /private/tmp/secret/notes.txt', 'sec'],
+      ] as const) {
+        expect.soft(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low',
+          detail: { command, cwd: root + name } }).decision).toBe('needs_approval');
+      }
+    } finally { platform.mockRestore(); }
+  });
+
   it.each([
     ['node /workspace/secret.js', '/workspace/sec'], ['ls /workspace/private', '/workspace/priv'],
     ['cat /private/etc/hosts', '/p'], ['cat /etc/.env', '/etc/.e'],
@@ -53,28 +142,6 @@ describe('PolicyEngine', () => {
     for (const detail of [{ command, cwd }, { command, path: cwd }]) {
       expect(policyEngine.evaluate({ capability: 'shell:safe', risk: 'low', detail }).decision).toBe('needs_approval');
     }
-  });
-
-  it('reads the macOS temporary folder alike under both of its names', () => {
-    const real = '/private/var/folders/df/x/T';
-    const decide = (command: string, cwd: string) => policyEngine.evaluate({
-      capability: 'shell:safe', risk: 'low', detail: { command, cwd },
-    }).decision;
-    for (const command of [
-      `ls ${real}/ws/scripts`, `ls "${real}/ws/scripts"`, `ls ${real}/ws/scripts/*.sh`,
-      `cat <<EOF\nbash ${real}/ws/run.sh\nEOF`, `cat <${real}/ws/a.txt`, `ls ${real}/other`,
-    ]) {
-      expect(decide(command, real + '/ws'), command).toBe('allow');
-      expect(decide(command.replaceAll('/private/var', '/var'), '/var/folders/df/x/T/ws'), command).toBe('allow');
-    }
-    expect(decide('ls /private/tmp/ws/a', '/private/tmp/ws')).toBe('allow');
-    for (const [command, cwd] of [
-      [`ls ${real}/ws/private/a`, real + '/ws'], [`cat ${real}/ws/secret.js`, real + '/ws'],
-      [`cat ${real}/ws/.env`, real + '/ws'], [`ls "${real}/token-ws/a"`, real + '/token-ws'],
-      ['cat /private/etc/hosts', real + '/ws'], ['ls /private/variant/a', real + '/ws'],
-      ['ls /home/u/private/var/a', real + '/ws'], ['ls /private', real + '/ws'],
-      [`ls ${real}/ws/a`, '/home/u/ws'], ['ls /private/variant/a', '/private/variant'],
-    ] as const) expect(decide(command, cwd), `${command} (cwd ${cwd})`).toBe('needs_approval');
   });
 
   it('checks every prefix of every sensitive word on POSIX and Windows', () => {
